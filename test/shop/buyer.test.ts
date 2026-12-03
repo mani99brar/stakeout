@@ -49,6 +49,7 @@ describe('the buyer\'s limits', () => {
       [{ amount: '0' }, /cap is/],
       [{ amount: '-5' }, /not a whole number/],
       [{ amount: '1e3' }, /not a whole number/],
+      [{ extra: { feePayer: '0.0.6001' } }, /network fee/],
     ];
     for (const [over, why] of refused) {
       await expect(guarded.createPartiallySignedTransferTransaction(quote(over)), JSON.stringify(over)).rejects.toThrow(why);

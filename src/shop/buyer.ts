@@ -31,6 +31,9 @@ export function limitSigner(signer: ClientHederaSigner, limits: Pick<BuyerOption
       if (!/^\d+$/.test(requirements.amount)) throw new Error(`refusing a quote whose amount is not a whole number: ${requirements.amount}`);
       const amount = BigInt(requirements.amount);
       if (amount <= 0n || amount > limits.maxAmount) throw new Error(`refusing to pay ${amount}: the cap is ${limits.maxAmount}`);
+      // The network fee belongs to the facilitator. A quote naming the buyer as fee payer would add
+      // that fee to what leaves the buyer's account, on top of the capped amount.
+      if (requirements.extra?.feePayer === signer.accountId) throw new Error('refusing a quote that makes the buyer pay the network fee as well');
       return signer.createPartiallySignedTransferTransaction(requirements);
     },
   };

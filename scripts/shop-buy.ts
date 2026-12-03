@@ -37,6 +37,8 @@ const quotedPayTo = asString(field(discovery, 'payTo'));
 if (quotedPayTo !== seller) throw new Error(`the shop asks to be paid at ${quotedPayTo}, not ${seller}`);
 const venue = arg('venue') ?? asString(field(asArray(field(discovery, 'venues'))[0], 'id'));
 if (!venue) throw new Error('the shop lists no venue; pass --venue');
+// The id becomes one segment of the URL that is paid for, so it may not carry a character that changes the path.
+if (!/^[A-Za-z0-9:._-]+$/.test(venue)) throw new Error(`refusing venue id ${JSON.stringify(venue)}: only letters, digits and : . _ - are allowed`);
 
 // The signer gives the account id that belongs to the key; its network clients are not needed here.
 const signer = await signerFromKeyring(network, KEY_NAMES.agent);
@@ -72,7 +74,8 @@ if (receipt) {
     console.log(`link    ${txUrl(network, settle.transaction)} (the mirror node had not shown it yet)`);
   }
 } else {
-  console.log('paid    nothing: the response carries no payment receipt');
+  // No receipt is not proof that nothing was paid: a settlement can go through and its answer be lost.
+  console.log(`paid    unknown: the response carries no payment receipt; look at ${signer.accountId} on HashScan before buying again`);
 }
 console.log('body');
 try {
