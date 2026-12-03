@@ -4,6 +4,7 @@
 // nothing, and is killed if it runs past its time. Its output is a stream of JSON events: the first says
 // which tools it has, the last carries the answer.
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 
 export interface RunRequest {
   bin: string;
@@ -20,6 +21,7 @@ export interface RunResult {
   exitCode: number | null;
   timedOut: boolean;
   spawnError?: string;
+  tooMuchOutput?: boolean; // the child was stopped for writing more than it may; what was read is not complete
 }
 
 export type Runner = (req: RunRequest) => Promise<RunResult>;
@@ -32,12 +34,17 @@ export const spawnRunner: Runner = (req) =>
     let stderr = '';
     let bytes = 0;
     let timedOut = false;
+    let tooMuchOutput = false;
     let done = false;
+    // One decoder per stream: a character whose bytes arrive in two chunks is still read as one character.
+    const decoders = { out: new StringDecoder('utf8'), err: new StringDecoder('utf8') };
     const finish = (r: Partial<RunResult>) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      resolve({ stdout, stderr, exitCode: null, timedOut, ...r });
+      stdout += decoders.out.end();
+      stderr += decoders.err.end();
+      resolve({ stdout, stderr, exitCode: null, timedOut, ...(tooMuchOutput ? { tooMuchOutput } : {}), ...r });
     };
 
     let child: ReturnType<typeof spawn>;
@@ -66,9 +73,12 @@ export const spawnRunner: Runner = (req) =>
 
     const take = (which: 'out' | 'err') => (chunk: Buffer) => {
       bytes += chunk.length;
-      if (bytes > MAX_OUTPUT_BYTES) return kill();
-      if (which === 'out') stdout += chunk.toString('utf8');
-      else stderr += chunk.toString('utf8');
+      if (bytes > MAX_OUTPUT_BYTES) {
+        tooMuchOutput = true;
+        return kill();
+      }
+      if (which === 'out') stdout += decoders.out.write(chunk);
+      else stderr += decoders.err.write(chunk);
     };
     child.stdout?.on('data', take('out'));
     child.stderr?.on('data', take('err'));
@@ -84,7 +94,9 @@ const errorName = (e: unknown): string => (e instanceof Error ? ((e as NodeJS.Er
 // ---------- reading the event stream ----------
 
 export interface StreamReport {
+  // Every tool and server named by any start-up event: a second event can add to the list, never clear it.
   init?: { tools: string[]; mcpServers: string[]; model: string };
+  conflict?: string; // set when the stream says two different things, so neither can be trusted
   toolCalls: string[]; // the name of every tool the model called
   result?: {
     isError: boolean;
@@ -103,7 +115,11 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const names = (v: unknown): string[] =>
   Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : isObject(x) ? str(x.name) || 'unnamed' : 'unnamed')) : ['unreadable'];
 
-/** Reads the CLI's stream-json output. Lines that are not JSON are skipped; a missing event stays missing. */
+/**
+ * Reads the CLI's stream-json output. Lines that are not JSON are skipped; a missing event stays missing.
+ * A later event never quietly replaces an earlier one: tool lists add up, and two start-up events that name
+ * different models, or two result events, are reported as a conflict.
+ */
 export function readStream(stdout: string): StreamReport {
   const report: StreamReport = { toolCalls: [] };
   for (const line of stdout.split('\n')) {
@@ -117,12 +133,20 @@ export function readStream(stdout: string): StreamReport {
     }
     if (!isObject(ev)) continue;
     if (ev.type === 'system' && ev.subtype === 'init') {
-      report.init = { tools: names(ev.tools), mcpServers: names(ev.mcp_servers), model: str(ev.model) };
+      const next = { tools: names(ev.tools), mcpServers: names(ev.mcp_servers), model: str(ev.model) };
+      if (!report.init) {
+        report.init = next;
+      } else {
+        if (next.model !== report.init.model) report.conflict = 'two start-up events name different models';
+        report.init.tools = [...new Set([...report.init.tools, ...next.tools])];
+        report.init.mcpServers = [...new Set([...report.init.mcpServers, ...next.mcpServers])];
+      }
     } else if (ev.type === 'assistant' && isObject(ev.message) && Array.isArray(ev.message.content)) {
       for (const part of ev.message.content) {
         if (isObject(part) && typeof part.type === 'string' && part.type.endsWith('tool_use')) report.toolCalls.push(str(part.name) || 'unnamed');
       }
     } else if (ev.type === 'result') {
+      if (report.result) report.conflict = 'more than one result event';
       report.result = {
         isError: ev.is_error !== false,
         subtype: str(ev.subtype),

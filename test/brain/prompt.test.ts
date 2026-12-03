@@ -87,6 +87,13 @@ describe('what the model may name', () => {
     expect(renderPrompt(template, 'screen', input).text).toContain('"hedera:held-off-leash"');
   });
 
+  it('does not count a venue as held once a newer record shows its position closed', () => {
+    const input = decisionInput({
+      positions: [position('hedera:left', 300, { at: '2026-12-04T09:00:00Z' }), position('hedera:left', 0, { at: '2026-12-04T09:30:00.250Z' })],
+    });
+    expect(venuesInPlay(input)).toEqual([POOL, STABLE]);
+  });
+
   it('may cite the links of signals, profile factors and last calls, and they are listed inside the fence', () => {
     const input = decisionInput();
     expect([...linksInInput(input).keys()]).toEqual([LINK_FREEZE, LINK_PROFILE, LINK_NOTICE]);

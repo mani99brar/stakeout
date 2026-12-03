@@ -1,6 +1,7 @@
 // What the agent says when the model cannot answer: a labelled rule decision that changes nothing.
 // It never guesses a judgement. The plain rules (range, loss stop, slow log) keep running elsewhere.
-import type { Decision, DecisionInput } from '../types.js';
+import { isLater } from '../leash/value.js';
+import type { Decision, DecisionInput, PositionState } from '../types.js';
 import type { Mode } from './prompt.js';
 
 export type FailureCause =
@@ -30,9 +31,18 @@ const CAUSE_WORDS: Record<FailureCause, string> = {
   internal: 'the request could not be built',
 };
 
-/** The venue a rule decision is filed under: where the most money is, else the first venue the leash lists. */
+/**
+ * The venue a rule decision is filed under: where the most money is now, else the first venue the leash lists.
+ * Only the newest record of each position counts, so a position that has closed since is not where the money is.
+ */
 export function fallbackVenue(input: DecisionInput): string {
-  const open = (input.positions ?? []).filter((p) => p?.open);
+  const newest = new Map<string, PositionState>();
+  for (const p of input.positions ?? []) {
+    if (!p || typeof p.venueId !== 'string') continue;
+    const seen = newest.get(p.venueId);
+    if (!seen || isLater(p.at, seen.at)) newest.set(p.venueId, p);
+  }
+  const open = [...newest.values()].filter((p) => p.open);
   if (open.length) {
     open.sort((a, b) => (finite(b.valueUsd) - finite(a.valueUsd)) || (a.venueId < b.venueId ? -1 : a.venueId > b.venueId ? 1 : 0));
     return open[0]!.venueId;

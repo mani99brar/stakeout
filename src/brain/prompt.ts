@@ -2,6 +2,7 @@
 // fingerprint, so a change to the wording is a change anyone can see on the public log.
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { latestPositions } from '../leash/value.js';
 import type { DecisionInput } from '../types.js';
 
 export type Mode = 'screen' | 'review';
@@ -23,10 +24,13 @@ export function toJson(value: unknown): string {
   return JSON.stringify(value, (_key, v: unknown) => (typeof v === 'bigint' ? v.toString() : v));
 }
 
-/** Venues the model may answer for: the ones the leash allows, and the ones the agent holds money in. */
+/**
+ * Venues the model may answer for: the ones the leash allows, and the ones the agent holds money in.
+ * "Holds" is read from the newest record of each position: one that was open once and has closed since is not held.
+ */
 export function venuesInPlay(input: DecisionInput): string[] {
   const ids = new Set<string>(input.leash.allowedVenues);
-  for (const p of input.positions) if (p.open) ids.add(p.venueId);
+  for (const p of latestPositions(input.positions).values()) if (p.open) ids.add(p.venueId);
   return [...ids];
 }
 

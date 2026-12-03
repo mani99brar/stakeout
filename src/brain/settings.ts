@@ -34,6 +34,11 @@ const num = (v: string | undefined, fallback: number): number => {
   const n = v === undefined || v === '' ? NaN : Number(v);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 };
+// For settings where zero is a real choice (no reward, a market that costs nothing): a written 0 stays 0.
+const numOrZero = (v: string | undefined, fallback: number): number => {
+  const n = v === undefined || v.trim() === '' ? NaN : Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+};
 
 /** Reads settings from the environment, falling back to the defaults above. */
 export function settingsFromEnv(env: Record<string, string | undefined> = process.env): BrainSettings {
@@ -48,10 +53,10 @@ export function settingsFromEnv(env: Record<string, string | undefined> = proces
     reviewTimeoutMs: num(env.STAKEOUT_REVIEW_TIMEOUT_MS, d.reviewTimeoutMs),
     login: login ?? d.login,
     ask: {
-      marketCostUsd: num(env.STAKEOUT_MARKET_COST_USD, d.ask.marketCostUsd),
-      rewardShare: num(env.STAKEOUT_REWARD_SHARE, d.ask.rewardShare),
-      maxRewardUsd: num(env.STAKEOUT_MAX_REWARD_USD, d.ask.maxRewardUsd),
+      marketCostUsd: numOrZero(env.STAKEOUT_MARKET_COST_USD, d.ask.marketCostUsd),
+      rewardShare: numOrZero(env.STAKEOUT_REWARD_SHARE, d.ask.rewardShare),
+      maxRewardUsd: numOrZero(env.STAKEOUT_MAX_REWARD_USD, d.ask.maxRewardUsd),
     },
-    hoursOutIfLeaving: num(env.STAKEOUT_HOURS_OUT_IF_LEAVING, d.hoursOutIfLeaving),
+    hoursOutIfLeaving: numOrZero(env.STAKEOUT_HOURS_OUT_IF_LEAVING, d.hoursOutIfLeaving),
   };
 }

@@ -80,6 +80,15 @@ describe('how the child is started', () => {
     expect(() => settingsFromEnv({ STAKEOUT_CLAUDE_LOGIN: 'anything' })).toThrow();
   });
 
+  it('keeps a written zero for the market settings instead of putting the default back', () => {
+    const s = settingsFromEnv({ STAKEOUT_MAX_REWARD_USD: '0', STAKEOUT_MARKET_COST_USD: '0', STAKEOUT_REWARD_SHARE: '0', STAKEOUT_HOURS_OUT_IF_LEAVING: '0' });
+    expect(s.ask).toEqual({ marketCostUsd: 0, rewardShare: 0, maxRewardUsd: 0 });
+    expect(s.hoursOutIfLeaving).toBe(0);
+    // Not a number, negative or empty: the default.
+    const d = settingsFromEnv({ STAKEOUT_MAX_REWARD_USD: 'lots', STAKEOUT_MARKET_COST_USD: '-1', STAKEOUT_REWARD_SHARE: '' });
+    expect(d.ask).toEqual({ marketCostUsd: 0.5, rewardShare: 0.5, maxRewardUsd: 25 });
+  });
+
   it('gives each mode its own time limit', async () => {
     const { brain, recorded } = brainWith([reply()], { settings: { screenTimeoutMs: 1000, reviewTimeoutMs: 9000 } });
     await brain.screen(decisionInput());
@@ -177,6 +186,13 @@ describe('the model is unavailable: a rule decision, never a guess', () => {
     ['the child never reports its tools', reply({ noInit: true }), 'tools-present'],
     ['the model calls a tool', reply({ toolCalls: ['Bash', 'StructuredOutput'] }), 'tools-present'],
     ['another model answered in place of the configured one', reply({ model: 'claude-test-1', models: ['claude-test-1', 'claude-other-2'] }), 'other-model'],
+    ['a good-looking answer is followed by a failed exit', { ...reply(), exitCode: 2 }, 'cli-error'],
+    ['a good-looking answer comes from a child that was killed', { ...reply(), exitCode: null }, 'cli-error'],
+    ['the child was stopped for writing too much, with an answer already read', { ...reply(), tooMuchOutput: true }, 'cli-error'],
+    ['the output carries two results', { stdout: stream({ structured: answer({ word: 'LEAVE' }) }) + stream({ noInit: true, toolCalls: [] }) }, 'cli-error'],
+    ['a second start-up event names another model', { stdout: stream({ model: 'claude-other-2', noResult: true, toolCalls: [] }) + stream() }, 'cli-error'],
+    ['a second start-up event adds a tool', { stdout: stream({ tools: ['Bash'], noResult: true, toolCalls: [] }) + stream() }, 'tools-present'],
+    ['a later start-up event adds a tool server', { stdout: stream({ noResult: true, toolCalls: [] }) + stream({ mcpServers: ['files'] }) }, 'tools-present'],
     ['there is no structured answer', reply({ structured: undefined }), 'no-answer'],
     ['the word is not one of the four', reply({ structured: answer({ word: 'HOLD' }) }), 'invalid-answer'],
     ['the venue is neither allowed nor held', reply({ structured: answer({ venueId: 'hedera:elsewhere' }) }), 'invalid-answer'],
@@ -205,6 +221,28 @@ describe('the model is unavailable: a rule decision, never a guess', () => {
     const quiet = decisionInput({ signals: [signal({ severity: 'routine' })] });
     expect((await brainWith([{ timedOut: true }]).brain.screen(quiet)).needsDeepReview).toBeUndefined();
     expect((await brainWith([{ timedOut: true }]).brain.review(decisionInput())).needsDeepReview).toBeUndefined();
+  });
+
+  it('checks the answer against the records the model was shown, not against ones added while it ran', async () => {
+    const input = decisionInput();
+    const late = 'https://hashscan.io/testnet/transaction/added-while-the-child-ran';
+    const { brain, traces } = brainWith([
+      () => {
+        input.signals.push(signal({ id: 'late:1', evidence: [{ what: 'Added later', url: late }] }));
+        return reply({ structured: answer({ evidence: [late] }) });
+      },
+    ]);
+    isRuleFallback(await brain.review(input));
+    expect(traces[0]!.cause).toBe('invalid-answer');
+  });
+
+  it('files the rule decision by the newest record of each position: a closed one is not where the money is', async () => {
+    const positions = [
+      position(STABLE, 500, { at: '2026-12-04T09:00:00Z' }),
+      position(STABLE, 0, { at: '2026-12-04T09:30:00.250Z' }),
+      position(POOL, 50),
+    ];
+    expect((await brainWith([{ timedOut: true }]).brain.screen(decisionInput({ positions }))).venueId).toBe(POOL);
   });
 
   it('never throws, even on an input it cannot read', async () => {
@@ -275,7 +313,7 @@ describe('when the model cannot tell', () => {
     expect(d.decidedBy.by).toBe('model');
     // The call says in fixed words why it is PARTIAL, then gives the model's own sentences.
     expect(d.reason).toBe(
-      'I cannot tell, and a better answer is worth paying for: a market is open for one hour and at least half comes out while it runs. ' +
+      'I cannot tell, and a better answer is worth paying for: I am asking a market, open for one hour, and at least half comes out while it runs. ' +
         'What the model saw: The freeze was on one unrelated account; nothing can take the money.',
     );
     expect(d.askPlan).toMatchObject({ worthAsking: true, valueUsd: 40, marketCostUsd: 0.5, rewardUsd: 19.75 });

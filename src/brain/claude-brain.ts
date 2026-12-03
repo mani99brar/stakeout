@@ -10,6 +10,7 @@ import type { Brain, Decision, DecisionInput, PositionState } from '../types.js'
 import { type FailureCause, ruleDecision } from './fallback.js';
 import { hashTemplate, loadTemplate, type Mode, renderPrompt, venuesInPlay } from './prompt.js';
 import { type Runner, readStream, spawnRunner, type StreamReport } from './runner.js';
+import { isLater } from '../leash/value.js';
 import { answerSchema } from './schema.js';
 import { type BrainSettings, DEFAULT_SETTINGS } from './settings.js';
 import { checkAnswer } from './validate.js';
@@ -48,7 +49,7 @@ export interface ClaudeBrainOptions {
 const ANSWER_TOOL = 'StructuredOutput';
 const MARKET_OPEN_MS = 60 * 60 * 1000; // a question stays open one hour
 const HALF_BPS = 5000; // while a market runs, half comes out
-const UNSURE_NOTE = 'I cannot tell, and a better answer is worth paying for: a market is open for one hour and at least half comes out while it runs.';
+const UNSURE_NOTE = 'I cannot tell, and a better answer is worth paying for: I am asking a market, open for one hour, and at least half comes out while it runs.';
 // Variables a network may need to reach the provider. Nothing else of the parent's environment passes.
 const NETWORK_VARS = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'];
 const TOKEN_VAR = 'CLAUDE_CODE_OAUTH_TOKEN';
@@ -121,7 +122,10 @@ export class ClaudeBrain implements Brain {
     return decision;
   }
 
-  private async ask(mode: Mode, input: DecisionInput, trace: BrainTrace): Promise<BrainDecision> {
+  private async ask(mode: Mode, given: DecisionInput, trace: BrainTrace): Promise<BrainDecision> {
+    // The answer is checked against the records the model was shown, so they are copied before the child
+    // starts: a record the caller adds while the child runs is not one the model may cite.
+    const input = snapshot(given);
     const prompt = renderPrompt(this.template, mode, input);
     const schema = JSON.stringify(answerSchema(venuesInPlay(input)));
     const model = mode === 'screen' ? this.settings.screenModel : this.settings.reviewModel;
@@ -189,6 +193,7 @@ export class ClaudeBrain implements Brain {
       const run = await this.runner({ bin: this.settings.bin, args, stdin, env, cwd, timeoutMs });
       if (run.spawnError) throw new Failed('spawn-failed', run.spawnError);
       if (run.timedOut) throw new Failed('timeout', `no answer within ${Math.round(timeoutMs / 1000)} s`);
+      if (run.tooMuchOutput) throw new Failed('cli-error', 'the child was stopped for writing too much');
 
       const report = readStream(run.stdout);
       trace.childTools = report.init?.tools ?? [];
@@ -206,6 +211,9 @@ export class ClaudeBrain implements Brain {
         if (r.apiStatus === 429 || LIMIT.test(said)) throw new Failed('usage-limit', 'the provider reported a limit');
         throw new Failed('cli-error', `the CLI reported an error (${r.subtype || 'no subtype'})`);
       }
+      // An answer counts only from a run that ended cleanly and told one story.
+      if (run.exitCode !== 0) throw new Failed('cli-error', `the CLI gave a result and then exited with code ${run.exitCode}`);
+      if (report.conflict) throw new Failed('cli-error', `the CLI's output contradicts itself: ${report.conflict}`);
       // The child must be in its no-tools shape, and must say so itself.
       if (!report.init) throw new Failed('tools-present', 'the child never reported its tools');
       const extraTools = report.init.tools.filter((t) => t !== ANSWER_TOOL);
@@ -286,15 +294,24 @@ export class ClaudeBrain implements Brain {
 
 function latestPosition(positions: PositionState[], venueId: string): PositionState | undefined {
   let best: PositionState | undefined;
-  for (const p of positions) if (p.venueId === venueId && (!best || p.at > best.at)) best = p;
+  for (const p of positions) if (p.venueId === venueId && (!best || isLater(p.at, best.at))) best = p;
   return best;
+}
+
+/** A copy the caller cannot change afterwards. Records that cannot be copied are used as they are. */
+function snapshot(input: DecisionInput): DecisionInput {
+  try {
+    return structuredClone(input);
+  } catch {
+    return input;
+  }
 }
 
 function feesPerHourFromLastCall(venueId: string, input: DecisionInput): number {
   let best: { at: string; fees: number } | undefined;
   for (const c of input.lastCalls) {
     const fees = c.expects?.feesGivenUpPerHourUsd;
-    if (c.venueId === venueId && typeof fees === 'number' && Number.isFinite(fees) && (!best || c.at > best.at)) best = { at: c.at, fees };
+    if (c.venueId === venueId && typeof fees === 'number' && Number.isFinite(fees) && (!best || isLater(c.at, best.at))) best = { at: c.at, fees };
   }
   return best?.fees ?? 0;
 }

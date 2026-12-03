@@ -112,6 +112,20 @@ describe('the runner', () => {
     expect(Date.now() - started).toBeLessThan(4000); // stdout closes only once the grandchild is gone too
   });
 
+  it('reads a character whose bytes arrive in two pieces as one character', async () => {
+    // The euro sign is three bytes; the child writes two, waits, then writes the third.
+    const script = 'const b=Buffer.from("a\u20acb");process.stdout.write(b.subarray(0,3),()=>setTimeout(()=>process.stdout.write(b.subarray(3)),150))';
+    const r = await spawnRunner({ ...base, args: ['-e', script], stdin: '' });
+    expect(r.stdout).toBe('a\u20acb');
+  });
+
+  it('says so when it stops a child for writing too much', async () => {
+    const script = 'const big=Buffer.alloc(1024*1024,120);const more=()=>{while(process.stdout.write(big));process.stdout.once("drain",more)};more()';
+    const r = await spawnRunner({ ...base, args: ['-e', script], stdin: '' });
+    expect(r.tooMuchOutput).toBe(true);
+    expect(r.exitCode).not.toBe(0);
+  });
+
   it('survives a child that exits without reading its input', async () => {
     const r = await spawnRunner({ ...base, args: ['-e', 'process.exit(0)'], stdin: 'x'.repeat(2_000_000) });
     expect(r.exitCode).toBe(0);
