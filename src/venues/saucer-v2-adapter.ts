@@ -36,7 +36,15 @@ export interface SaucerV2AdapterOptions {
   simulate?: boolean; // dry-run every contract call before sending it (default true)
   pause?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** The most the venue may charge for a mint, in tinycents (1 cent = 100,000,000). Above it, enter is refused. */
+  maxMintFeeTinycents?: bigint;
 }
+
+/**
+ * The venue's mint fee is set by its owner and is not part of the amounts an enter action names, so it gets a
+ * ceiling of its own: 50 cents, ten times the 5 cents both networks charged in December 2026.
+ */
+export const MAX_MINT_FEE_TINYCENTS = 5_000_000_000n;
 
 /** A position NFT of this pool with everything known about it. */
 export interface PoolPosition extends PositionState {
@@ -63,6 +71,7 @@ export class SaucerV2Adapter implements VenueAdapter {
   private readonly chain: ChainReader;
   private readonly sender: TxSender | undefined;
   private readonly runnerOpts: RunnerOptions;
+  private readonly maxMintFeeTinycents: bigint;
 
   private constructor(
     readonly pool: SaucerV2Pool,
@@ -70,6 +79,7 @@ export class SaucerV2Adapter implements VenueAdapter {
   ) {
     this.chain = opts.chain;
     this.sender = opts.sender;
+    this.maxMintFeeTinycents = opts.maxMintFeeTinycents ?? MAX_MINT_FEE_TINYCENTS;
     if (this.sender && this.sender.network !== this.chain.network) throw new Error('sender and chain reader are on different networks');
     this.runnerOpts = { simulate: opts.simulate ?? true, pause: opts.pause ?? sleep, now: opts.now ?? Date.now };
     const [a, b] = pool.tokens;
@@ -117,8 +127,11 @@ export class SaucerV2Adapter implements VenueAdapter {
     };
   }
 
-  /** Every position NFT the owner holds in this pool that still has liquidity or money owed. */
-  async readPositions(owner: string): Promise<PoolPosition[]> {
+  /**
+   * The owner's position NFTs in this pool that still have liquidity or money owed, as the position manager
+   * records them: no prices and no fee estimate, so it works whatever state the pool's price is in.
+   */
+  private async rawPositions(owner: string): Promise<{ evmAddress: string; raws: RawPosition[] }> {
     const account = await this.chain.get<{ account?: string; evm_address?: string }>(`/api/v1/accounts/${owner}?transactions=false`);
     if (!account.account || !account.evm_address) throw new Error(`mirror node does not know account ${owner}`);
     const nfts = await getAllPages<{ serial_number?: number; deleted?: boolean }>(
@@ -130,6 +143,12 @@ export class SaucerV2Adapter implements VenueAdapter {
     const raws = (await Promise.all(serials.map((serial) => this.rawPosition(serial)))).filter(
       (raw): raw is RawPosition => raw !== null && (raw.liquidity > 0n || raw.tokensOwed0 > 0n || raw.tokensOwed1 > 0n),
     );
+    return { evmAddress: account.evm_address, raws };
+  }
+
+  /** Every position NFT the owner holds in this pool that still has liquidity or money owed. */
+  async readPositions(owner: string): Promise<PoolPosition[]> {
+    const { evmAddress, raws } = await this.rawPositions(owner);
     if (raws.length === 0) return [];
     const slot = await this.pool.slot();
     const prices = await this.pool.dollarPrices(slot.sqrtPriceX96);
@@ -143,7 +162,7 @@ export class SaucerV2Adapter implements VenueAdapter {
           raw.liquidity,
           false,
         );
-        const fees = await this.uncollected(account.evm_address!, raw, slot.tick);
+        const fees = await this.uncollected(evmAddress, raw, slot.tick);
         const amounts: [bigint, bigint] = [held.amount0, held.amount1];
         let valueUsd = 0;
         this.pool.tokens.forEach((token, i) => {
@@ -399,14 +418,11 @@ export class SaucerV2Adapter implements VenueAdapter {
     this.checkMinimums(min, [sized.amount0, sized.amount1], 'the mint would take');
 
     const cfg = this.pool.cfg;
+    // Read, and checked against its ceiling, before anything is sent or approved.
+    const mintFee = await this.mintFeeTinybar();
     await runner.ensureCanReceive(cfg.saucer.positionNft);
     const [a, b] = this.pool.tokens;
-    let hbarIn = 0n;
-    for (const [i, token] of [a, b].entries()) {
-      if (token.isHbar) hbarIn = sized.desired[i]!;
-      else if (sized.desired[i]! > 0n) await runner.approveExactly(token, sized.desired[i]!);
-    }
-    const mintFee = await this.mintFeeTinybar();
+    const hbarIn = a.isHbar ? sized.desired[0] : b.isHbar ? sized.desired[1] : 0n;
     const mint = positionManagerAbi.encodeFunctionData('mint', [
       {
         token0: a.address,
@@ -424,8 +440,13 @@ export class SaucerV2Adapter implements VenueAdapter {
     ]);
     // refundETH sends back any HBAR the manager did not use: the fee headroom and the unused part of the HBAR side.
     const data = positionManagerAbi.encodeFunctionData('multicall', [[mint, positionManagerAbi.encodeFunctionData('refundETH')]]);
-    const outcome = await runner.sendWithAllowance([a, b], () =>
-      runner.send(
+    // The allowances are set inside the clean-up scope, so one that landed is taken back whatever fails after
+    // it: the other token's allowance, the dry run or the mint itself.
+    const outcome = await runner.sendWithAllowance([a, b], async () => {
+      for (const [i, token] of [a, b].entries()) {
+        if (!token.isHbar && sized.desired[i]! > 0n) await runner.approveExactly(token, sized.desired[i]!);
+      }
+      return runner.send(
         `mint a position in ${this.ref.id} between ticks ${range.tickLower} and ${range.tickUpper}`,
         cfg.saucer.positionManager,
         data,
@@ -435,8 +456,8 @@ export class SaucerV2Adapter implements VenueAdapter {
         // with INVALID_NFT_ID. By then the fee is paid, the tokens are pulled and the minimums have held, which
         // is everything a dry run can show; only handing over the NFT and the refund come after.
         (reason) => reason.includes('INVALID_NFT_ID'),
-      ),
-    );
+      );
+    });
 
     const results = positionManagerAbi.decodeFunctionResult('multicall', outcome.callResult ?? '0x')[0] as string[];
     const minted = positionManagerAbi.decodeFunctionResult('mint', results[0]!);
@@ -464,22 +485,26 @@ export class SaucerV2Adapter implements VenueAdapter {
     sender: TxSender,
   ): Promise<PoolActionReceipt> {
     const min = this.bothSides(action.min, 'min', true);
-    const position = (await this.readPositions(sender.accountId))
-      .filter((p) => p.open)
-      .sort((x, y) => (y.range.liquidity > x.range.liquidity ? 1 : -1))[0];
+    // Getting out needs the position's own numbers only. It does not wait on a dollar price or a fee estimate,
+    // either of which can be unreadable in the very moments an exit matters most.
+    const position = (await this.rawPositions(sender.accountId)).raws
+      .filter((raw) => raw.liquidity > 0n)
+      .sort((x, y) => (y.liquidity > x.liquidity ? 1 : -1))[0];
     if (!position) throw new VenueRefused('no-position', `no open position in ${this.ref.id}`);
-    const liquidity = shareOf(position.range.liquidity, action.fractionBps);
+    const liquidity = shareOf(position.liquidity, action.fractionBps);
     const { sqrtPriceX96 } = await this.pool.slot();
     const expected = amountsForLiquidity(
       sqrtPriceX96,
-      sqrtRatioAtTick(position.range.tickLower),
-      sqrtRatioAtTick(position.range.tickUpper),
+      sqrtRatioAtTick(position.tickLower),
+      sqrtRatioAtTick(position.tickUpper),
       liquidity,
       false,
     );
-    this.checkMinimums(min, [expected.amount0, expected.amount1], 'the exit would return');
+    this.checkMinimums(min, [expected.amount0, expected.amount1], 'the exit would return', true);
+    // The payout fails for a token the account cannot hold, so that is settled first.
+    for (const token of this.pool.tokens) if (!token.isHbar) await runner.ensureCanReceive(token.id);
 
-    const serial = position.range.tokenSerial;
+    const serial = position.serial;
     const decrease = positionManagerAbi.encodeFunctionData('decreaseLiquidity', [
       { tokenSN: serial, liquidity, amount0Min: min[0], amount1Min: min[1], deadline: runner.deadline() },
     ]);
@@ -498,9 +523,9 @@ export class SaucerV2Adapter implements VenueAdapter {
     return runner.receipt(action, callSeq, this.ref.id, outcome, {
       position: {
         tokenSerial: serial,
-        tickLower: position.range.tickLower,
-        tickUpper: position.range.tickUpper,
-        liquidity: position.range.liquidity - liquidity,
+        tickLower: position.tickLower,
+        tickUpper: position.tickUpper,
+        liquidity: position.liquidity - liquidity,
       },
       contractSays: this.pool.tokens.map((token, i) => ({ token: token.label, amount: paid[i]! })),
     });
@@ -520,6 +545,7 @@ export class SaucerV2Adapter implements VenueAdapter {
     const owed: [bigint, bigint] = [position.unclaimed[0]!.amount, position.unclaimed[1]!.amount];
     if (owed[0] === 0n && owed[1] === 0n) throw new VenueRefused('nothing-to-collect', `position ${position.range.tokenSerial} has no fees to collect`);
     const hbarSide = this.pool.tokens[0].isHbar ? 0 : this.pool.tokens[1].isHbar ? 1 : -1;
+    for (const [i, token] of this.pool.tokens.entries()) if (!token.isHbar && owed[i]! > 0n) await runner.ensureCanReceive(token.id);
     // Fees only grow, so the HBAR seen owed now is a safe floor for the unwrap.
     const collects = this.collectCalls(
       position.range.tokenSerial,
@@ -575,11 +601,20 @@ export class SaucerV2Adapter implements VenueAdapter {
     return both;
   }
 
-  /** A minimum of zero is only accepted where nothing is expected; a minimum above the expected amount cannot pass. */
-  private checkMinimums(min: [bigint, bigint], expected: [bigint, bigint], what: string): void {
+  /**
+   * A minimum of zero is only accepted where nothing is expected; a minimum above the expected amount cannot pass.
+   *
+   * On the way out (`leaving`) one token may carry a zero minimum when the other carries a real one. Near an
+   * edge of the range the allowed price move crosses it, and past the edge that token's amount really is zero,
+   * so zero is the honest floor; refusing it would block an exit at the edge. It gives nothing away: liquidity
+   * taken out at a pushed price is worth more at the true price, never less, so the floors of an exit only pin
+   * the mix of tokens, and the other token's floor still pins it from its side.
+   */
+  private checkMinimums(min: [bigint, bigint], expected: [bigint, bigint], what: string, leaving = false): void {
     for (const i of [0, 1] as const) {
       const token = this.pool.tokens[i].label;
-      if (min[i] === 0n && expected[i] > 0n) {
+      const otherHasFloor = min[i === 0 ? 1 : 0] > 0n;
+      if (min[i] === 0n && expected[i] > 0n && !(leaving && otherHasFloor)) {
         throw new VenueRefused('missing-minimum', `the minimum for ${token} is zero while ${what} ${expected[i]}`);
       }
       if (min[i] > expected[i]) {
@@ -634,6 +669,9 @@ export class SaucerV2Adapter implements VenueAdapter {
       data: factoryAbi.encodeFunctionData('mintFee'),
     });
     const tinycents = BigInt(factoryAbi.decodeFunctionResult('mintFee', raw)[0]);
+    if (tinycents > this.maxMintFeeTinycents) {
+      throw new VenueRefused('venue-fee-too-high', `the venue asks ${tinycents} tinycents to mint; the most allowed is ${this.maxMintFeeTinycents}`);
+    }
     if (tinycents === 0n) return 0n;
     type Rate = { cent_equivalent?: number; hbar_equivalent?: number };
     const rates = await this.chain.get<{ current_rate?: Rate; next_rate?: Rate }>('/api/v1/network/exchangerate');

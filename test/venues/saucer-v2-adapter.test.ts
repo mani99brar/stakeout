@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { longZero } from '../../src/config.js';
 import type { Action } from '../../src/types.js';
 import { positionManagerAbi, swapRouterAbi } from '../../src/venues/abis.js';
-import { HBAR, SaucerV2Adapter, VenueRefused, type ChainReader } from '../../src/venues/index.js';
-import { standardWorld, type FakeWorld, type SentRecord } from './fakes.js';
+import { HBAR, SaucerV2Adapter, TxFailed, VenueRefused, type ChainReader, type TxSender } from '../../src/venues/index.js';
+import { standardWorld, type FakeAccount, type FakeWorld, type SentRecord } from './fakes.js';
 
 const noPause = async (): Promise<void> => {};
 
@@ -29,6 +29,27 @@ function routerCalls(world: FakeWorld, records: SentRecord[]) {
     .flatMap((r) => (swapRouterAbi.decodeFunctionData('multicall', r.data!)[0] as string[]).map((d) => swapRouterAbi.parseTransaction({ data: d })!));
 }
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+/** A sender whose first allowance lands on chain while its receipt is lost, so the caller cannot tell. */
+function senderThatLosesAnApprovalReceipt(world: FakeWorld, account: FakeAccount): TxSender {
+  const sender = world.sender(account);
+  let lost = false;
+  return {
+    network: sender.network,
+    accountId: sender.accountId,
+    evmAddress: sender.evmAddress,
+    contractCall: (req) => sender.contractCall(req),
+    associateTokens: (ids) => sender.associateTokens(ids),
+    approveToken: async (req) => {
+      const outcome = await sender.approveToken(req);
+      if (!lost && req.amount > 0n) {
+        lost = true;
+        throw new TxFailed('UNKNOWN', 'no receipt', outcome.txId);
+      }
+      return outcome;
+    },
+  };
+}
 
 describe('reading a pool', () => {
   it('takes tokens, fee and tick spacing from the pool itself', async () => {
@@ -155,6 +176,30 @@ describe('enter', () => {
     expect(world.sent.filter((r) => r.kind === 'call')).toHaveLength(0);
     expect((await adapter.readPosition(agent.id)).open).toBe(false);
     // The allowance set for the mint that never happened is taken back.
+    expect(world.sent.map((r) => [r.kind, r.amount])).toEqual([['approve', 1_000_000n], ['approve', 0n]]);
+    expect(world.openAllowances()).toEqual([]);
+  });
+
+  it('refuses before sending anything when the venue asks more than the ceiling for a mint', async () => {
+    const { world, adapter, agent, enterPlan } = await setup();
+    const action = await enterPlan();
+    world.mintFeeTinycents = 200_000_000_000n; // twenty dollars: 400 HBAR at this test rate
+    const hbarBefore = world.hbarOf(agent.evm);
+    await expect(adapter.execute(action, 1)).rejects.toMatchObject({ name: 'VenueRefused', code: 'venue-fee-too-high' });
+    expect(world.sent).toHaveLength(0);
+    expect(world.hbarOf(agent.evm)).toBe(hbarBefore);
+    // The ceiling is the adapter's to set.
+    const s = standardWorld();
+    s.world.mintFeeTinycents = 200_000_000_000n;
+    const roomy = await SaucerV2Adapter.open({ chain: s.world, poolId: s.poolId, sender: s.world.sender(s.agent), maxMintFeeTinycents: 200_000_000_000n });
+    expect(await roomy.mintFeeTinybar()).toBeGreaterThan(400n * 100_000_000n);
+  });
+
+  it('takes back an allowance that landed although its receipt was lost', async () => {
+    const { world, agent, poolId, usdc } = await setup();
+    const adapter = await SaucerV2Adapter.open({ chain: world, poolId, sender: senderThatLosesAnApprovalReceipt(world, agent), pause: noPause, now: () => world.nowSeconds * 1000 });
+    const action = await adapter.planEnter({ give: [{ token: usdc, amount: 1_000_000n }, { token: HBAR, amount: 45_000_000n }], slippageBps: 100 });
+    await expect(adapter.execute(action, 1)).rejects.toBeInstanceOf(TxFailed);
     expect(world.sent.map((r) => [r.kind, r.amount])).toEqual([['approve', 1_000_000n], ['approve', 0n]]);
     expect(world.openAllowances()).toEqual([]);
   });
@@ -349,7 +394,51 @@ describe('fees, collect and exit', () => {
     const s = await withPosition();
     const plan = await s.adapter.planExit(s.agent.id, 10_000, 100);
     await expect(s.adapter.execute({ ...plan, min: [plan.min[1]!] }, 2)).rejects.toMatchObject({ code: 'missing-minimum' });
-    await expect(s.adapter.execute({ ...plan, min: [{ token: s.usdc, amount: 0n }, plan.min[1]!] }, 2)).rejects.toMatchObject({ code: 'missing-minimum' });
+    await expect(s.adapter.execute({ ...plan, min: [{ token: s.usdc, amount: 0n }, { token: HBAR, amount: 0n }] }, 2)).rejects.toMatchObject({ code: 'missing-minimum' });
+    expect((await s.adapter.readPosition(s.agent.id)).open).toBe(true);
+  });
+
+  it('lets a position out at the edge of its range, where the plan has a zero floor for the token that runs out', async () => {
+    const s = await withPosition();
+    const { tickUpper } = (await s.adapter.readPosition(s.agent.id)).range!;
+    s.world.setTick(s.poolId, tickUpper - 20); // still in range; a 1% move would carry the price past the edge
+    const action = await s.adapter.planExit(s.agent.id, 10_000, 100);
+    // Past the upper edge the position holds none of token0, so that is the least the exit can return of it.
+    expect(action.min[0]!.amount).toBe(0n);
+    expect(action.min[1]!.amount > 0n).toBe(true);
+    const receipt = await s.adapter.execute(action, 2);
+    expect(receipt.received.find((t) => t.token === HBAR)!.amount >= action.min[1]!.amount).toBe(true);
+    expect((await s.adapter.readPosition(s.agent.id)).open).toBe(false);
+  });
+
+  it('gets out even when the pool has no usable dollar price', async () => {
+    const s = await withPosition();
+    s.world.setTick(s.poolId, -500_000); // a pool pushed to a price too small to read in dollars
+    await expect(s.adapter.readPosition(s.agent.id)).rejects.toThrow(/no usable price/);
+    // That far below the range the position is all USDC.
+    const min = [{ token: s.usdc, amount: 1_000_000n }, { token: HBAR, amount: 0n }];
+    const receipt = await s.adapter.execute({ kind: 'exit', venueId: s.adapter.ref.id, fractionBps: 10_000, min }, 2);
+    expect(receipt.received.find((t) => t.token === s.usdc)!.amount >= 1_000_000n).toBe(true);
+    s.world.setTick(s.poolId, 37524);
+    expect((await s.adapter.readPosition(s.agent.id)).open).toBe(false);
+  });
+
+  it('associates a token the exit pays out when the account cannot receive it automatically', async () => {
+    const s = standardWorld();
+    const strict = s.world.addAccount('0.0.5003', '0x' + 'c3'.repeat(20), 50n * 100_000_000n, false);
+    const adapter = await SaucerV2Adapter.open({ chain: s.world, poolId: s.poolId, sender: s.world.sender(strict), pause: noPause, now: () => s.world.nowSeconds * 1000 });
+    // A range wholly below the price takes HBAR only, so the account never needed to hold USDC.
+    const range = { tickLower: 36_000, tickUpper: 37_200 };
+    const enter = await adapter.planEnter({ give: [{ token: HBAR, amount: 100_000_000n }], range, slippageBps: 100 });
+    await adapter.execute(enter, 1);
+    s.world.setTick(s.poolId, 36_600); // the price falls into the range: the position now holds USDC too
+    const action = await adapter.planExit(strict.id, 10_000, 100);
+    expect(action.min[0]!.amount > 0n).toBe(true);
+    const mark = s.world.sent.length;
+    const receipt = await adapter.execute(action, 2);
+    expect(s.world.sent[mark]).toMatchObject({ kind: 'associate', tokenId: s.usdc });
+    expect(receipt.received.find((t) => t.token === s.usdc)!.amount >= action.min[0]!.amount).toBe(true);
+    expect((await adapter.readPosition(strict.id)).open).toBe(false);
   });
 
   it("cannot touch another account's position", async () => {
@@ -417,6 +506,15 @@ describe('swap', () => {
     const action = await adapter.planSwap({ token: usdc, amount: 2_000_000n }, 50);
     world.setTick(poolId, 37524 - 300); // USDC now buys about 3% less HBAR
     await expect(adapter.execute(action, 1)).rejects.toMatchObject({ code: 'simulation-failed', message: expect.stringContaining('Too little received') });
+    expect(world.sent.map((r) => [r.kind, r.amount])).toEqual([['approve', 2_000_000n], ['approve', 0n]]);
+    expect(world.openAllowances()).toEqual([]);
+  });
+
+  it('takes back a sale allowance that landed although its receipt was lost', async () => {
+    const { world, agent, poolId, usdc } = await setup();
+    const adapter = await SaucerV2Adapter.open({ chain: world, poolId, sender: senderThatLosesAnApprovalReceipt(world, agent), pause: noPause, now: () => world.nowSeconds * 1000 });
+    const action = await adapter.planSwap({ token: usdc, amount: 2_000_000n }, 50);
+    await expect(adapter.execute(action, 1)).rejects.toBeInstanceOf(TxFailed);
     expect(world.sent.map((r) => [r.kind, r.amount])).toEqual([['approve', 2_000_000n], ['approve', 0n]]);
     expect(world.openAllowances()).toEqual([]);
   });

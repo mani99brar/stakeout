@@ -91,6 +91,7 @@ export class VenueRefused extends Error {
       | 'spender-not-allowed'
       | 'contract-not-allowed'
       | 'wrong-ledger'
+      | 'venue-fee-too-high'
       | 'simulation-failed'
       | 'mainnet-not-armed',
     message: string,

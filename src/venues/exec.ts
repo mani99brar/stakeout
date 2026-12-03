@@ -235,6 +235,7 @@ export async function swapThroughPool(
   amountIn: bigint,
   minOut: bigint,
 ): Promise<{ outcome: TxOutcome; amountOut: bigint }> {
+  if (typeof amountIn !== 'bigint' || typeof minOut !== 'bigint') throw new VenueRefused('bad-amounts', 'swap amounts are whole numbers of the smallest unit');
   if (amountIn <= 0n) throw new VenueRefused('bad-amounts', 'a swap needs a positive amount to give');
   if (minOut <= 0n) throw new VenueRefused('missing-minimum', 'a swap needs a minimum to receive above zero');
   const give = pool.tokens[giveIndex];
@@ -251,24 +252,24 @@ export async function swapThroughPool(
     value = amountIn;
     calls = [exactInput(runner.self), swapRouterAbi.encodeFunctionData('refundETH')];
   } else if (take.isHbar) {
-    await runner.approveExactly(give, amountIn);
     // The router must hold the wrapped HBAR for an instant to unwrap it; the same call pays it on to the signer.
     calls = [exactInput(longZero(routerId)), swapRouterAbi.encodeFunctionData('unwrapWHBAR', [minOut, runner.self])];
   } else {
     await runner.ensureCanReceive(take.id);
-    await runner.approveExactly(give, amountIn);
     calls = [exactInput(runner.self)];
   }
   const data = swapRouterAbi.encodeFunctionData('multicall', [calls]);
-  const outcome = await runner.sendWithAllowance(give.isHbar ? [] : [give], () =>
-    runner.send(
+  // The allowance is set inside the clean-up scope, so it is taken back even if setting it ends in doubt.
+  const outcome = await runner.sendWithAllowance(give.isHbar ? [] : [give], async () => {
+    if (!give.isHbar) await runner.approveExactly(give, amountIn);
+    return runner.send(
       `swap ${amountIn} ${give.label} for at least ${minOut} ${take.label}`,
       routerId,
       data,
       take.isHbar ? GAS.swapToHbar : GAS.swap,
       value,
-    ),
-  );
+    );
+  });
   let amountOut = 0n;
   if (outcome.callResult) {
     const results = swapRouterAbi.decodeFunctionResult('multicall', outcome.callResult)[0] as string[];
