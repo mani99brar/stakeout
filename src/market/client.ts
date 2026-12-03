@@ -27,7 +27,12 @@ export interface OnChainQuestion {
   challengedAt: bigint; // 0 unless challenged
   phase: MarketPhase;
   answer: MarketAnswer | null; // the proposed answer, then the final one; null again once expired
-  refunded: boolean; // final or expired: every bet is refunded and the reward returns to the agent
+  /**
+   * True when every bet is refunded and the reward returns to the agent: the question expired, or
+   * became final as void or with no bet on the winning side. False on a final question means the
+   * winners were paid, and the reward with them, also when only the winning side was bet on.
+   */
+  refunded: boolean;
   maxBet: bigint;
   reward: bigint;
   yesPot: bigint;
@@ -165,7 +170,10 @@ export interface MarketClient {
   propose(question: Question, answer: MarketAnswer, evidence: Evidence[]): Promise<{ proposal: Proposal; tx: TxRef }>;
   /** Settles an unchallenged proposal once its challenge period has ended. Anyone may do this. */
   finalize(question: Question): Promise<{ tx: TxRef }>;
-  /** Collects what the contract owes this account. Sends nothing when nothing is owed. */
+  /**
+   * Collects what the contract owes this account. For the agent that is its reward, and only on a
+   * refunded question (see `OnChainQuestion.refunded`). Sends nothing when nothing is owed.
+   */
   claim(question: Question): Promise<{ amount: bigint; tx?: TxRef }>;
 }
 

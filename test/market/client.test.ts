@@ -341,6 +341,51 @@ describe('market client', () => {
       expect(market.claim(BOB, client.key(q))).toBe(100n * HBAR);
     });
 
+    it('is owed nothing when only the winning side was bet on: the reward is the winners\'', async () => {
+      const lone = (await client.open(question({ id: 'q-lone' }), terms())).question;
+      market.bet(ALICE, client.key(lone), true, 30n * HBAR * WEI_PER_TINYBAR);
+      market.bet(BOB, client.key(lone), true, 10n * HBAR * WEI_PER_TINYBAR);
+      market.now = T0 + 3600n;
+      await client.propose(lone, 'yes', evidence);
+      market.now += 14_400n;
+      await client.finalize(lone);
+
+      const state = await client.state(lone);
+      expect(state).toMatchObject({ phase: 'final', answer: 'yes', refunded: false });
+      const before = market.sent.length;
+      expect(await client.claim(lone)).toEqual({ amount: 0n });
+      expect(market.sent).toHaveLength(before); // no claim was sent for nothing
+      // Bets back, and the 50 HBAR reward shared 3 to 1.
+      expect(market.claim(ALICE, client.key(lone))).toBe(30n * HBAR + (50n * HBAR * 3n) / 4n);
+      expect(market.claim(BOB, client.key(lone))).toBe(10n * HBAR + (50n * HBAR) / 4n);
+    });
+
+    it('collects the returned reward when nobody bet on the winning side', async () => {
+      const missed = (await client.open(question({ id: 'q-missed' }), terms())).question;
+      market.bet(ALICE, client.key(missed), true, 30n * HBAR * WEI_PER_TINYBAR);
+      market.now = T0 + 3600n;
+      await client.propose(missed, 'no', evidence);
+      market.now += 14_400n;
+      await client.finalize(missed);
+
+      expect(await client.state(missed)).toMatchObject({ phase: 'final', answer: 'no', refunded: true });
+      const claimed = await client.claim(missed);
+      expect(claimed.amount).toBe(50n * HBAR);
+      expect(claimed.tx?.hash).toMatch(/^0x/);
+      expect(market.claim(ALICE, client.key(missed))).toBe(30n * HBAR); // the wrong bet comes back whole
+    });
+
+    it('collects the returned reward when nobody bet at all', async () => {
+      const empty = (await client.open(question({ id: 'q-empty' }), terms())).question;
+      market.now = T0 + 3600n;
+      await client.propose(empty, 'yes', evidence);
+      market.now += 14_400n;
+      await client.finalize(empty);
+
+      expect((await client.state(empty)).refunded).toBe(true);
+      expect((await client.claim(empty)).amount).toBe(50n * HBAR);
+    });
+
     it('collects the returned reward when the question is void', async () => {
       market.now = T0 + 3600n;
       await client.propose(q, 'void', evidence);
@@ -430,7 +475,7 @@ describe('the fake refuses what the contract refuses', () => {
     expect(() => market.claim(ALICE, id)).toThrow('NothingToClaim');
   });
 
-  it('paying the reward out in a one-sided market, whichever side it is', () => {
+  it('keeping the reward from a winning side that bet alone', () => {
     open();
     market.bet(ALICE, id, true, 3n * HBAR * WEI_PER_TINYBAR);
     market.bet(BOB, id, true, HBAR * WEI_PER_TINYBAR);
@@ -438,10 +483,37 @@ describe('the fake refuses what the contract refuses', () => {
     market.proposeAnswer(AGENT, id, 1);
     market.now = T0 + 150n;
     market.finalize(ALICE, id);
-    // Everyone bet YES and YES won: bets go back, and the reward returns to the agent.
+    // Everyone bet YES and YES won: bets go back and the 5 HBAR reward is shared 3 to 1.
+    expect(market.claimable(id, AGENT)).toBe(0n);
+    expect(market.claim(ALICE, id)).toBe(3n * HBAR + (5n * HBAR * 3n) / 4n);
+    expect(market.claim(BOB, id)).toBe(HBAR + (5n * HBAR) / 4n);
+    expect(() => market.claim(AGENT, id)).toThrow('NothingToClaim');
+  });
+
+  it('paying anyone but the agent the reward when nobody bet on the winning side', () => {
+    open();
+    market.bet(ALICE, id, true, 3n * HBAR * WEI_PER_TINYBAR);
+    market.bet(BOB, id, true, HBAR * WEI_PER_TINYBAR);
+    market.now = T0 + 100n;
+    market.proposeAnswer(AGENT, id, 2);
+    market.now = T0 + 150n;
+    market.finalize(ALICE, id);
+    // Everyone bet YES and NO won: every bet goes back whole, and the reward returns to the agent.
     expect(market.claim(ALICE, id)).toBe(3n * HBAR);
     expect(market.claim(BOB, id)).toBe(HBAR);
     expect(market.claim(AGENT, id)).toBe(5n * HBAR);
+  });
+
+  it('paying out more than was paid in when a share does not divide', () => {
+    market.open(AGENT, id, T0 + 100n, 50n, 10n * HBAR, 10n * WEI_PER_TINYBAR); // a reward of 10 tinybars
+    for (const who of [ALICE, BOB, OWNER]) market.bet(who, id, false, HBAR * WEI_PER_TINYBAR);
+    market.now = T0 + 100n;
+    market.proposeAnswer(AGENT, id, 2);
+    market.now = T0 + 150n;
+    market.finalize(ALICE, id);
+    // 10 tinybars among three: 3 each. The last tinybar stays in the contract and nobody is owed it.
+    for (const who of [ALICE, BOB, OWNER]) expect(market.claim(who, id)).toBe(HBAR + 3n);
+    expect(market.claimable(id, AGENT)).toBe(0n);
   });
 
   it('an answer for a question that expired, and a second expiry', () => {

@@ -229,7 +229,10 @@ export class FakeMarket {
   private settle(q: OnChainQuestion, answer: 'yes' | 'no' | 'void'): void {
     q.phase = 'final';
     q.answer = answer;
-    q.refunded = answer === 'void' || q.yesPot === 0n || q.noPot === 0n;
+    // Refund when the answer is void or nobody bet on the winning side. Bets on the winning side
+    // alone are paid: those bettors get their bets back and share the reward.
+    const winningPot = answer === 'yes' ? q.yesPot : answer === 'no' ? q.noPot : 0n;
+    q.refunded = winningPot === 0n;
   }
 
   private owed(id: string, q: OnChainQuestion, account: string): bigint {
