@@ -100,10 +100,31 @@ describe('the takeover', () => {
   });
 
   it('refuses a proposal tried against a version that is no longer active', async () => {
-    store.activate(candidate.hash); // the seat changed hands some other way
+    store.handOver(live.hash, candidate.hash); // the seat changed hands in the meantime
     const stale = await takeOver({ proposal: proposalFor(), stateOf: stateIs('in-force'), store, log });
     expect(stale).toEqual({ switched: false, why: 'the active version is not the one this proposal was tried against' });
     expect(log.all()).toHaveLength(0);
+  });
+
+  it('refuses a version that was not written from the active one', async () => {
+    const grandchild = store.putCandidate(candidate.hash, { ...GENESIS, model: 'claude-fable-5-2' }, META);
+    const r = await takeOver({ proposal: proposalFor(live.config, grandchild.config), stateOf: stateIs('in-force'), store, log });
+    expect(r).toEqual({ switched: false, why: 'the proposed version was not written from the active version' });
+    expect(store.activeHash()).toBe(live.hash);
+    expect(log.all()).toHaveLength(0);
+  });
+
+  it('lets only one of two takeovers from the same version switch, when they overlap', async () => {
+    const other = store.putCandidate(live.hash, { ...GENESIS, model: 'claude-fable-5-2' }, META);
+    const [a, b] = await Promise.all([
+      takeOver({ proposal: proposalFor(live.config, candidate.config, 'heir:run-a'), stateOf: stateIs('in-force'), store, log }),
+      takeOver({ proposal: proposalFor(live.config, other.config, 'heir:run-b'), stateOf: stateIs('in-force'), store, log }),
+    ]);
+    expect([a.switched, b.switched].sort()).toEqual([false, true]);
+    const winner = a.switched ? a : b;
+    expect(winner.switched && winner.active.hash).toBe(store.activeHash());
+    const loser = a.switched ? b : a;
+    expect(loser.switched ? '' : loser.why).toMatch(/active version changed/);
   });
 
   it('refuses a version that is not in the store, or whose files were changed since the trial', async () => {

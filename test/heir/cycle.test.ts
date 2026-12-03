@@ -172,7 +172,7 @@ describe('a whole heir cycle', () => {
     const cycle = new HeirCycle(deps);
     await cycle.begin(candidate.hash);
     await expect(cycle.begin(candidate.hash)).rejects.toThrow(/already under way/);
-    store.activate(candidate.hash);
+    store.handOver(live.hash, candidate.hash);
     const other = new HeirCycle({ ...deps, stateFile: join(root, 'other.json') });
     await expect(other.begin(candidate.hash)).rejects.toThrow(/not written from the active version/);
   });

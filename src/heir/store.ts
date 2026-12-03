@@ -86,6 +86,7 @@ export class BrainStore {
    */
   get(hash: string): StoredVersion {
     const dir = this.dir(hash);
+    if (!lstatSync(dir).isDirectory()) throw new Error(`version ${hash} is not a plain folder`);
     const names = readdirSync(dir).sort();
     if (names.length !== FILES.length || names.some((n, i) => n !== FILES[i])) {
       throw new Error(`version ${hash} must hold exactly ${FILES.join(', ')} (found ${names.join(', ') || 'nothing'})`);
@@ -167,10 +168,31 @@ export class BrainStore {
     return this.get(hash);
   }
 
-  /** Points the store at a version. The version is read and checked first; the pointer is replaced in one step. */
+  /**
+   * Points the store at its first active version. The version is read and checked first. Once a pointer
+   * exists this refuses to move it: from then on the active version changes only through `handOver`.
+   */
   activate(hash: string): StoredVersion {
     const version = this.get(hash);
+    const current = this.activeHash();
+    if (current !== null && current !== hash) {
+      throw new Error('the store already has an active version; it changes only through a takeover');
+    }
     writeAtomic(join(this.root, ACTIVE_FILE), hash + '\n');
     return version;
+  }
+
+  /**
+   * Moves the pointer from the active version to its heir, in one step. It refuses unless the heir was
+   * written from `fromHash` and `fromHash` is the active version at this very moment. Nothing in here waits,
+   * so of two switches away from the same version only the first can pass. This is the takeover's last step;
+   * whether the heir may take over at all is decided there, not here.
+   */
+  handOver(fromHash: string, toHash: string): StoredVersion {
+    const heir = this.get(toHash);
+    if (heir.meta.parent !== fromHash) throw new Error('the heir was not written from the version it would replace');
+    if (this.activeHash() !== fromHash) throw new Error('the active version changed; it is no longer the one being replaced');
+    writeAtomic(join(this.root, ACTIVE_FILE), toHash + '\n');
+    return heir;
   }
 }

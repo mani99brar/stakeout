@@ -89,6 +89,8 @@ export async function takeOver(opts: TakeoverOptions): Promise<TakeoverResult> {
   if (!sameConfig(candidate.config, handover.to) || !sameConfig(parent.config, handover.from)) {
     return { switched: false, why: 'the stored versions do not match the handover' };
   }
+  // An heir descends from the version it replaces. One written from any other version was never tried against this one.
+  if (candidate.meta.parent !== fromHash) return { switched: false, why: 'the proposed version was not written from the active version' };
   const checked = validateCandidate(
     parent,
     { promptTemplate: candidate.promptTemplate, thresholds: candidate.thresholds, model: candidate.model },
@@ -116,8 +118,14 @@ export async function takeOver(opts: TakeoverOptions): Promise<TakeoverResult> {
     return { switched: false, why: `the log did not take the takeover messages: ${err instanceof Error ? err.message : String(err)}` };
   }
 
-  // Then the switch, in one step.
-  const active = store.activate(toHash);
+  // Then the switch, in one step. The store checks once more that the seat is still held by the version this
+  // proposal was tried against: another takeover may have finished while the messages above were on their way.
+  let active: StoredVersion;
+  try {
+    active = store.handOver(fromHash, toHash);
+  } catch (err) {
+    return { switched: false, why: `the switch was refused: ${err instanceof Error ? err.message : String(err)}` };
+  }
   journal.switchedAt = now().toISOString();
   writeAtomic(journalPath, canonical(journal));
   return { switched: true, active, refs: journal.refs, alreadyDone: false };

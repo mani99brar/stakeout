@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -83,7 +83,29 @@ describe('the version store', () => {
     expect(() => store.activate('../' + live.hash)).toThrow(/not a version hash/);
     expect(store.activeHash()).toBe(live.hash);
     store.putCandidate(live.hash, parts, META);
-    store.activate(candidate.hash);
+    store.activate(live.hash); // naming the active version again changes nothing
+    expect(() => store.activate(candidate.hash)).toThrow(/only through a takeover/);
+    expect(store.activeHash()).toBe(live.hash);
+  });
+
+  it('hands the pointer to an heir only from its own parent, and only while that parent is active', () => {
+    store.putFirst(GENESIS, META);
+    store.activate(live.hash);
+    store.putCandidate(live.hash, parts, META);
+    const grandchild = store.putCandidate(candidate.hash, { ...GENESIS, model: 'claude-fable-5-2' }, META);
+    expect(() => store.handOver(live.hash, grandchild.hash)).toThrow(/not written from/);
+    expect(() => store.handOver(candidate.hash, grandchild.hash)).toThrow(/active version changed/);
+    expect(store.activeHash()).toBe(live.hash);
+    expect(store.handOver(live.hash, candidate.hash).hash).toBe(candidate.hash);
+    expect(() => store.handOver(live.hash, candidate.hash)).toThrow(/active version changed/);
     expect(store.active().hash).toBe(candidate.hash);
+  });
+
+  it('refuses a linked folder in place of a version folder', () => {
+    store.putFirst(GENESIS, META);
+    const elsewhere = join(root, 'elsewhere');
+    renameSync(join(root, live.hash), elsewhere);
+    symlinkSync(elsewhere, join(root, live.hash));
+    expect(() => store.get(live.hash)).toThrow(/not a plain folder/);
   });
 });
