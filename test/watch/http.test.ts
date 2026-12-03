@@ -51,6 +51,16 @@ describe('Http', () => {
     expect(net.calls).toHaveLength(3);
   });
 
+  it('does not sit out a long wait a busy server asks for', async () => {
+    const net = fakeNet([when(['/busy'], () => new Response('slow down', { status: 429, headers: { 'retry-after': '3600' } }))]);
+    const before = net.clock.now;
+    const err = await net.http.getJson('https://api.llama.fi/busy').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HttpError);
+    expect((err as HttpError).status).toBe(429);
+    expect(net.calls).toHaveLength(1);
+    expect(net.clock.now - before).toBeLessThan(30_000);
+  });
+
   it('does not retry a 404 and says which URL failed', async () => {
     const net = fakeNet([]);
     const err = await net.http.getJson('https://mainnet-public.mirrornode.hedera.com/api/v1/tokens/0.0.999').catch((e: unknown) => e);

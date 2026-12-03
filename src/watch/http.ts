@@ -32,6 +32,7 @@ export const DEFAULT_HOST_RULES: [string, HostRule][] = [
 ];
 const FALLBACK_RULE: HostRule = { minGapMs: 1_000, ttlMs: 10 * 60_000 };
 const MAX_MEMORY_ENTRIES = 500;
+const MAX_RETRY_WAIT_MS = 30_000; // the longest Retry-After this reader will sit out inside one request
 
 export interface HttpOptions {
   fetch?: typeof fetch;
@@ -176,6 +177,9 @@ export class Http {
       const busy = res.status === 429 || res.status >= 500;
       if (!busy || tryNo >= this.retries) throw new HttpError(res.status, url, text.slice(0, 500));
       const retryAfter = Number(res.headers.get('retry-after'));
+      // A server that asks for a long wait is left for a later poll: waiting here would hold back
+      // every other read on this host, and the signals of the watchers that already finished.
+      if (Number.isFinite(retryAfter) && retryAfter * 1_000 > MAX_RETRY_WAIT_MS) throw new HttpError(res.status, url, text.slice(0, 500));
       await this.sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1_000 : 1_000 * 2 ** tryNo);
     }
   }
