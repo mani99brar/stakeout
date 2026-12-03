@@ -15,10 +15,16 @@ pragma solidity 0.8.28;
 ///   5. Winners claim their own bet back plus a share of the losing pot and the reward,
 ///      in proportion to their bets.
 ///
-/// Refunds. Every bet is refunded and the reward returns to the agent when the final answer
-/// is VOID, or when the market was one-sided: all the bets were on YES, all were on NO, or
-/// there were none. With nobody on the other side there is no losing pot to share, and the
-/// reward is not paid out for a market that never formed.
+/// Payouts. What a final answer pays depends on which sides were bet on:
+///   - Both sides have bets: winners get their bets back and share the losing pot and the
+///     reward, in proportion to their bets.
+///   - Only the winning side has bets: those bettors get their bets back and share the
+///     reward, in proportion to their bets. They answered the question; that nobody took
+///     the other side does not cost them the reward.
+///   - Nobody bet on the winning side (every bet is on the losing side, or there are no
+///     bets at all): every bet is refunded and the reward returns to the agent. There is
+///     no winner to pay, and the losers' money is not kept.
+///   - The answer is VOID: every bet is refunded and the reward returns to the agent.
 ///
 /// Stalled questions. If the agent proposes nothing for `ANSWER_WINDOW` after betting closes,
 /// or the arbitrator rules nothing for `RULING_WINDOW` after a challenge, anyone may call
@@ -39,8 +45,10 @@ pragma solidity 0.8.28;
 /// Units. Amounts are in the chain's smallest native unit as the EVM sees it. On Hedera that
 /// is the tinybar (1 HBAR = 100,000,000 tinybars), for `msg.value`, pots and payouts alike.
 ///
-/// Rounding. A winner's share is rounded down. The remainder (less than one tinybar per
-/// winning account, per question) stays in this contract and nobody can take it out.
+/// Rounding. A winner's share of the losing pot and the reward is rounded down. The
+/// remainder (less than one tinybar per winning account, per question) stays in this
+/// contract for good: no account is owed it and no function can send it anywhere. A refund
+/// has no remainder, because every bet and the reward go back whole.
 ///
 /// Accounting. The contract never reads its own balance. HBAR can reach a Hedera contract
 /// without running any code; such coins belong to no question and stay here.
@@ -68,7 +76,9 @@ contract UnsureMarket {
         uint64 challengedAt; // set when someone challenges
         Phase phase;
         Answer answer; // the proposed answer, then the final one; NONE once EXPIRED
-        bool refunded; // FINAL or EXPIRED: every bet is refunded and the reward returns to the agent
+        // True when every bet is refunded and the reward returns to the agent: the question EXPIRED,
+        // or became FINAL as VOID or with no bet on the winning side.
+        bool refunded;
         uint256 maxBet; // the most one bet may be
         uint256 reward; // paid in by the agent at opening
         uint256 yesPot;
@@ -281,15 +291,17 @@ contract UnsureMarket {
     function _settle(bytes32 questionId, Question storage q, Answer answer) private {
         q.phase = Phase.FINAL;
         q.answer = answer;
-        // A one-sided market is refunded whichever answer wins: the reward is not paid out.
-        q.refunded = answer == Answer.VOID || q.yesPot == 0 || q.noPot == 0;
+        // Refund when the answer is VOID or nobody bet on the winning side. Bets on the winning side
+        // alone are enough for a payout: those bettors then share the reward and nothing else.
+        uint256 winningPot = answer == Answer.YES ? q.yesPot : answer == Answer.NO ? q.noPot : 0;
+        q.refunded = winningPot == 0;
         emit Finalized(questionId, answer, q.refunded);
     }
 
     // ---------- claims (pull payments only) ----------
 
     /// @notice Pays the caller what a settled or expired question owes them: a winner's bet and share,
-    /// a refund, or (to the agent, on a refunded question) the reward.
+    /// a refunded bet, or (to the agent, on a refunded question) the reward.
     function claim(bytes32 questionId) external nonReentrant {
         Question storage q = questions[questionId];
         if (q.phase != Phase.FINAL && q.phase != Phase.EXPIRED) revert WrongPhase(q.phase);
@@ -316,7 +328,8 @@ contract UnsureMarket {
         (uint256 stake, uint256 winningPot, uint256 losingPot) =
             q.answer == Answer.YES ? (yes, q.yesPot, q.noPot) : (no, q.noPot, q.yesPot);
         if (stake == 0) return 0;
-        // Rounded down; the remainder stays in the contract.
+        // The losing pot is zero when only the winning side was bet on; the reward is then all there
+        // is to share. Rounded down; the remainder stays in the contract.
         return stake + ((losingPot + q.reward) * stake) / winningPot;
     }
 
