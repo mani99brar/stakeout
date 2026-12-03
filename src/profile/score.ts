@@ -1,7 +1,7 @@
 // Turns collected facts into four scores, a list of factors with evidence, and a grade.
 // Everything here is plain arithmetic on public records: no model is asked, nothing is random,
 // and the same facts with the same thresholds always give the same profile.
-import { LIMITS } from '../config.js';
+import { LIMITS, NETWORKS } from '../config.js';
 import type { Evidence, FactorKey, Grade, RiskFactor, RiskProfile, Scores, Thresholds } from '../types.js';
 import { describeKey, type KeyShape } from '../watch/hedera-key.js';
 import { itemEvidence } from '../watch/offchain.js';
@@ -382,6 +382,7 @@ function depth(f: VenueFacts): { findings: Finding[]; tvlUsd?: number; change?: 
   const evidence: Evidence[] = [];
   if (f.pool) evidence.push({ what: 'The pool account\'s reserves on the mirror node', url: f.pool.reservesUrl });
   if (url) evidence.push({ what: 'Daily liquidity and volume from the exchange\'s API', url });
+  if (evidence.length === 0 && f.tokens[0]) evidence.push({ what: `${f.tokens[0].symbol} on the explorer`, url: f.tokens[0].url });
   const what = f.pool ? 'The pool holds' : 'Pools trading this token hold';
   let security: number;
   let concern: Concern;
@@ -394,7 +395,7 @@ function depth(f: VenueFacts): { findings: Finding[]; tvlUsd?: number; change?: 
     security = 100;
     concern = 'blocking';
     line = f.pool
-      ? `${what} about ${usd(tvl)}: it is all but empty. A pool this small has been abandoned or drained, and nothing of size can trade in it at a fair price.`
+      ? `${what} about ${usd(tvl)}: it is all but empty, and nothing of size can trade in it at a fair price.`
       : `${what} about ${usd(tvl)}: there is next to nothing to sell into, so an exit of any size would not clear at a fair price.`;
   } else if (tvl < 50_000) {
     security = 20;
@@ -417,7 +418,8 @@ function depth(f: VenueFacts): { findings: Finding[]; tvlUsd?: number; change?: 
   if (change !== undefined && change <= -50 && concern !== 'blocking') {
     security = 100;
     concern = 'blocking';
-    line += ` Liquidity fell ${pct(-change, 0)} in the last 7 finished days: the venue is being drained.`;
+    // The figure is in dollars, so it cannot tell money leaving from prices falling. It is stated as what it is.
+    line += ` Its liquidity in dollars fell ${pct(-change, 0)} in the last 7 finished days, which is what a drain looks like; the figure alone cannot tell money leaving from prices falling.`;
   } else if (change !== undefined && change <= -25 && security < 20) {
     security = 20;
     concern = 'high';
@@ -476,10 +478,22 @@ export function poolPrice(p: PoolFacts, tokens: TokenFacts[]): number | undefine
 
 const PEG_LEAVE_PCT = 2; // the policy's line: a dollar token more than 2% off its dollar
 
-function peg(f: VenueFacts): { finding?: Finding; worstDollarDevPct: number } {
+/** How far a ratio is from 1, in percent, kept to six decimals so that exactly 2% is not "more than 2%". */
+export const offPct = (ratio: number): number => Math.round(Math.abs(ratio - 1) * 1e8) / 1e6;
+
+interface PegRead {
+  finding?: Finding;
+  worstDollarDevPct: number; // the widest gap a trusted price shows
+  unconfirmedDevPct: number; // the widest gap shown by the exchange's own price alone
+  unpriced: string[]; // dollar tokens with no price at all
+}
+
+function peg(f: VenueFacts): PegRead {
   const lines: string[] = [];
   const evidence: Evidence[] = [];
+  const unpriced: string[] = [];
   let worst = 0;
+  let unconfirmedWorst = 0;
   let security = 0;
   let blocking = false;
   let unconfirmed = false;
@@ -489,15 +503,17 @@ function peg(f: VenueFacts): { finding?: Finding; worstDollarDevPct: number } {
     evidence.push({ what: `${t.symbol} price from ${src}`, url: t.refPrice?.url ?? t.priceUrl, ...(t.refPrice ? { at: t.refPrice.at } : {}) });
     if (price === undefined) {
       security += 10;
+      unpriced.push(t.symbol);
       lines.push(`${t.symbol} is meant to be a dollar but no price for it could be read.`);
       continue;
     }
-    const dev = Math.abs(price - 1) * 100;
+    const dev = offPct(price);
     if (dev > PEG_LEAVE_PCT && !t.refPrice) {
       // The exchange's own dollar figure is a pool price times a reference rate and has shown
       // wild values before. Alone it is a warning, not a verdict.
       security += 20;
       unconfirmed = true;
+      unconfirmedWorst = Math.max(unconfirmedWorst, dev);
       lines.push(`${t.symbol} (${t.id}) is meant to be a dollar and shows $${price.toFixed(4)} by ${src}, ${pct(dev)} off. No outside reference price confirms it, so this is unconfirmed.`);
       continue;
     }
@@ -516,7 +532,7 @@ function peg(f: VenueFacts): { finding?: Finding; worstDollarDevPct: number } {
   if (f.pool && dollars.length === 2) {
     const ratio = poolPrice(f.pool, f.tokens);
     if (ratio !== undefined) {
-      const dev = Math.abs(ratio - 1) * 100;
+      const dev = offPct(ratio);
       worst = Math.max(worst, dev);
       evidence.push({ what: 'The pool contract, whose price is the ratio between the two dollar tokens', url: f.pool.url });
       if (dev > PEG_LEAVE_PCT) {
@@ -532,9 +548,10 @@ function peg(f: VenueFacts): { finding?: Finding; worstDollarDevPct: number } {
     evidence.push({ what: `${t.symbol}'s redemption contract ${red.contract}`, url: red.url });
     const other = f.tokens.find((x) => x.id !== t.id);
     const ratio = f.pool ? poolPrice(f.pool, f.tokens) : undefined;
-    // Market rate in HBAR per token: from the pool when the other side is HBAR, else from dollar prices.
+    // Market rate in HBAR per token, read from the pool only when the other side is wrapped HBAR:
+    // a price in any other token is not a price in HBAR.
     let market: number | undefined;
-    if (f.pool && ratio !== undefined && other && !other.dollar) market = f.pool.reserves[0]?.tokenId === t.id ? ratio : 1 / ratio;
+    if (f.pool && ratio !== undefined && other && other.id === NETWORKS[f.venue.network].tokens.whbar) market = f.pool.reserves[0]?.tokenId === t.id ? ratio : 1 / ratio;
     if (market === undefined || !(red.rate > 0)) {
       lines.push(`${t.symbol} redeems at ${red.rate.toFixed(5)} HBAR each from contract ${red.contract}.`);
       continue;
@@ -544,23 +561,33 @@ function peg(f: VenueFacts): { finding?: Finding; worstDollarDevPct: number } {
     else if (Math.abs(dev) > PEG_LEAVE_PCT) security += 10;
     lines.push(`${t.symbol} trades in the pool at ${market.toFixed(5)} HBAR against a redemption rate of ${red.rate.toFixed(5)} (${dev >= 0 ? '+' : ''}${pct(dev, 2)}).`);
   }
-  if (lines.length === 0) return { worstDollarDevPct: worst };
+  const read = { worstDollarDevPct: worst, unconfirmedDevPct: unconfirmedWorst, unpriced };
+  if (lines.length === 0) return read;
   return {
     finding: { factor: { key: 'peg', finding: lines.join(' '), concern: blocking ? 'blocking' : unconfirmed ? 'high' : concernFromPoints(security, [5, 15, 100]), evidence: dedupe(evidence) }, security: blocking ? 100 : security },
-    worstDollarDevPct: worst,
+    ...read,
   };
 }
 
-function priceScore(f: VenueFacts, worstDollarDevPct: number, tvlShares: Map<string, number>): { score: number; finding: Finding; volPct?: number } {
+function priceScore(f: VenueFacts, pg: PegRead, tvlShares: Map<string, number>): { score: number; finding: Finding; volPct?: number } {
   if (f.venue.exposure === 'steady') {
-    const score = Math.round(clamp(100 - 20 * worstDollarDevPct, worstDollarDevPct > PEG_LEAVE_PCT ? 0 : 60, 100));
+    // A gap only the exchange's own price shows still counts against the price score (it does not
+    // block), and a dollar token with no price at all is unknown, never a gap of zero.
+    const confirmed = pg.worstDollarDevPct;
+    const gap = Math.max(confirmed, pg.unconfirmedDevPct);
+    let score = Math.round(clamp(100 - 20 * gap, gap > PEG_LEAVE_PCT ? 0 : 60, 100));
+    if (gap > PEG_LEAVE_PCT) score = Math.min(score, 20);
+    if (pg.unpriced.length) score = Math.min(score, 50);
+    const note =
+      (pg.unconfirmedDevPct > confirmed ? ' That gap is by the exchange\'s own price alone and is unconfirmed.' : '') +
+      (pg.unpriced.length ? ` No price could be read for ${pg.unpriced.join(', ')}, so the gap there is unknown and this score is held at 50 or less.` : '');
     return {
-      score: worstDollarDevPct > PEG_LEAVE_PCT ? Math.min(score, 20) : score,
+      score,
       finding: {
         factor: {
           key: 'peg',
-          finding: `Price: steady. Every token here is a dollar token, so its dollar value moves only if one loses its dollar; the widest gap now is ${pct(worstDollarDevPct, 2)}.`,
-          concern: worstDollarDevPct > PEG_LEAVE_PCT ? 'blocking' : worstDollarDevPct > 0.5 ? 'medium' : 'none',
+          finding: `Price: steady. Every token here is a dollar token, so its dollar value moves only if one loses its dollar; the widest gap ${pg.unpriced.length ? 'that could be read' : 'now'} is ${pct(gap, 2)}.${note}`,
+          concern: confirmed > PEG_LEAVE_PCT ? 'blocking' : pg.unconfirmedDevPct > PEG_LEAVE_PCT ? 'high' : pg.unpriced.length || gap > 0.5 ? 'medium' : 'none',
           evidence: f.tokens.map((t) => ({ what: `${t.symbol} price`, url: t.refPrice?.url ?? t.priceUrl })),
         },
       },
@@ -643,7 +670,8 @@ function profitScore(f: VenueFacts): { score: number; finding: Finding; aprPct?:
     if (apr === undefined) {
       return { score: 20, finding: { factor: { key: 'activity', finding: 'Fee income (estimate): it could not be estimated, because volume history or a price is missing.', concern: 'medium', evidence } } };
     }
-    const score = Math.round(20 + 80 * (1 - Math.exp(-apr / 30)));
+    // A negative volume figure from the API must not push the score under its floor.
+    const score = Math.round(20 + 80 * (1 - Math.exp(-Math.max(0, apr) / 30)));
     return {
       score,
       aprPct: round1(apr),
@@ -662,7 +690,7 @@ function profitScore(f: VenueFacts): { score: number; finding: Finding; aprPct?:
   }
   const t = f.tokens[0];
   const bars = t?.daily ?? [];
-  const evidence: Evidence[] = t?.dailyUrl ? [{ what: `${t.symbol} daily liquidity and volume from the exchange's API`, url: t.dailyUrl }] : [];
+  const evidence: Evidence[] = t?.dailyUrl ? [{ what: `${t.symbol} daily liquidity and volume from the exchange's API`, url: t.dailyUrl }] : t ? [{ what: `${t.symbol} on the explorer`, url: t.url }] : [];
   if (bars.length < 14) {
     return { score: 35, finding: { factor: { key: 'activity', finding: 'Chance of profit (estimate): a held token pays nothing by itself, and there is too little history to read a trend.', concern: 'medium', evidence } } };
   }
@@ -726,6 +754,7 @@ const ORDER: Concern[] = ['blocking', 'high', 'medium', 'low', 'none'];
 
 export const NO_STAKE_NOTE = 'I have no money there; this is a read, not a stake.';
 export const STAKE_NOTE = 'My own money is in this venue right now.';
+export const STAKE_UNKNOWN_NOTE = 'My own positions were not checked for this read, so it does not say whether I have money there.';
 
 /** The pure scoring step: facts in, profile out. */
 export function scoreVenue(f: VenueFacts, thresholds: Thresholds): GradedProfile {
@@ -753,15 +782,19 @@ export function scoreVenue(f: VenueFacts, thresholds: Thresholds): GradedProfile
   }
 
   // Shares of the venue's dollar value, for weighting price moves.
+  // They come from one valuation of every reserve, so they sum to 1. If any token has no price
+  // the map stays empty and each token counts equally.
   const shares = new Map<string, number>();
-  if (f.pool && d.tvlUsd && d.tvlUsd > 0) {
-    for (const r of f.pool.reserves) {
+  if (f.pool) {
+    const values = f.pool.reserves.map((r) => {
       const t = f.tokens.find((x) => x.id === r.tokenId);
       const price = t ? usablePrice(t) : undefined;
-      if (t && price !== undefined) shares.set(t.id, ((Number(r.amount) / 10 ** t.decimals) * price) / d.tvlUsd);
-    }
+      return t && price !== undefined ? { id: t.id, usd: (Number(r.amount) / 10 ** t.decimals) * price } : undefined;
+    });
+    const total = values.reduce((a, v) => a + (v?.usd ?? 0), 0);
+    if (values.every((v) => v !== undefined) && total > 0) for (const v of values) shares.set(v!.id, v!.usd / total);
   }
-  const price = priceScore(f, pg.worstDollarDevPct, shares);
+  const price = priceScore(f, pg, shares);
   const profit = profitScore(f);
   const said = talk(f);
   findings.push(price.finding, profit.finding, said);
@@ -786,7 +819,7 @@ export function scoreVenue(f: VenueFacts, thresholds: Thresholds): GradedProfile
   basis.push({ score: 'price', points: 100 - price.score, why: price.finding.factor.finding });
   basis.push({ score: 'profit', points: 100 - profit.score, why: profit.finding.factor.finding });
 
-  const scores: Scores = { security, price: price.score, profit: profit.score, sentiment };
+  const scores: Scores = { security, price: clamp(price.score, 0, 100), profit: clamp(profit.score, 0, 100), sentiment };
   const weighted = weightedScore(scores, thresholds);
   // A blocking finding means money there can be taken or locked now. No weighting of the other
   // scores may buy that back, so the grade is D whatever the weighted score says.
@@ -815,7 +848,7 @@ export function scoreVenue(f: VenueFacts, thresholds: Thresholds): GradedProfile
     summary,
     factors,
     hasStake: f.hasStake,
-    stakeNote: f.hasStake ? STAKE_NOTE : NO_STAKE_NOTE,
+    stakeNote: f.hasStake ? STAKE_NOTE : f.stakeUnknown ? STAKE_UNKNOWN_NOTE : NO_STAKE_NOTE,
     weighted,
     forcedD,
     unsure,

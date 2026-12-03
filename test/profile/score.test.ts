@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Thresholds, VenueRef } from '../../src/types.js';
-import { change7d, dailyVolatilityPct, drained, feeAprPct, holderRisk, NO_STAKE_NOTE, poolPrice, poolTvlUsd, scoreVenue } from '../../src/profile/score.js';
+import { change7d, dailyVolatilityPct, drained, feeAprPct, holderRisk, NO_STAKE_NOTE, offPct, poolPrice, poolTvlUsd, scoreVenue, STAKE_UNKNOWN_NOTE } from '../../src/profile/score.js';
 import { checkThresholds, DEFAULT_THRESHOLDS, gradeFor, nearCutOff, weightedScore } from '../../src/profile/thresholds.js';
 import type { LlamaHack, LlamaProtocol } from '../../src/watch/sources/defillama.js';
 import { bars, contract, contractKey, healthyPool, keys, multisig, NOW, pool, POOL, poolVenue, quietTalk, singleKey, token, usdc, USDC, USDT0, whbar, WHBAR } from './facts.js';
@@ -129,7 +129,8 @@ describe('a frozen or drained venue grades D, with the evidence shown', () => {
     const draining = pool({ daily: bars(32, (i) => ({ close: 20, volumeUsd: 800_000, liquidityUsd: i < 27 ? 2_900_000 : 1_200_000 })) });
     const p = scoreVenue(healthyPool({ pool: draining }), T);
     expect(p.grade).toBe('D');
-    expect(factor(p, 'depth')!.finding).toContain('the venue is being drained');
+    expect(factor(p, 'depth')!.finding).toContain('liquidity in dollars fell 59%');
+    expect(factor(p, 'depth')!.finding).toContain('cannot tell money leaving from prices falling'); // it does not claim more than the figure shows
     expect(p.scores.sentiment).toBeLessThan(70); // money leaving also moves sentiment
   });
 
@@ -141,6 +142,29 @@ describe('a frozen or drained venue grades D, with the evidence shown', () => {
     // 1.5% off is a warning, not a block.
     const near = usdc({ refPrice: { priceUsd: 0.985, url: 'https://coins.llama.fi/prices/current/x', at: NOW } });
     expect(scoreVenue(healthyPool({ tokens: [near, whbar()] }), T).forcedD).toBe(false);
+    // Exactly 2% off is not "more than 2%", whatever floating point makes of 0.98 - 1.
+    expect(offPct(0.98)).toBe(2);
+    const onTheLine = usdc({ refPrice: { priceUsd: 0.98, url: 'https://coins.llama.fi/prices/current/x', at: NOW } });
+    expect(scoreVenue(healthyPool({ tokens: [onTheLine, whbar()] }), T).forcedD).toBe(false);
+  });
+
+  it('never scores a dollar pool\'s price as perfect when a price is missing or unconfirmed', () => {
+    const steadyVenue: VenueRef = { ...poolVenue, tokens: [USDC, USDT0], exposure: 'steady', name: 'SaucerSwap V2 USDC/USDT0 0.05%' };
+    const steadyPool = pool({ sqrtPriceX96: 2n ** 96n, reserves: [pool().reserves[0]!, { tokenId: USDT0, amount: 850_000_000_000n, frozen: false, kycRevoked: false, associated: true }] });
+    const score = (usdt0: ReturnType<typeof token>) => scoreVenue(healthyPool({ venue: steadyVenue, tokens: [usdc(), usdt0], pool: steadyPool }), T);
+    const good = score(token(USDT0, 'USDT0', { dollar: true, priceUsd: 1.001, refPrice: { priceUsd: 0.9995, url: 'https://coins.llama.fi/prices/current/y', at: NOW } }));
+    expect(good.scores.price).toBeGreaterThanOrEqual(99);
+    // No price at all for one side: the gap is unknown, not zero.
+    const unpriced = score(token(USDT0, 'USDT0', { dollar: true }));
+    expect(unpriced.scores.price).toBeLessThanOrEqual(50);
+    expect(factor(unpriced, 'peg', 'Price: steady')!.finding).toContain('No price could be read for USDT0');
+    expect(factor(unpriced, 'peg', 'Price: steady')!.concern).toBe('medium');
+    // The exchange alone says $0.69: it does not block, but the price score must not say 100.
+    const odd = score(token(USDT0, 'USDT0', { dollar: true, priceUsd: 0.69 }));
+    expect(odd.forcedD).toBe(false);
+    expect(odd.scores.price).toBeLessThanOrEqual(20);
+    expect(factor(odd, 'peg', 'Price: steady')!.finding).toContain('widest gap now is 31.00%');
+    expect(factor(odd, 'peg', 'Price: steady')!.concern).toBe('high');
   });
 
   it('does not grade D on the exchange\'s own dollar figure alone', () => {
@@ -324,5 +348,24 @@ describe('the arithmetic behind the estimates', () => {
     const p = scoreVenue(f, T);
     expect(factor(p, 'peg', 'redemption rate')!.finding).toContain('1.44553 HBAR against a redemption rate of 1.44843 (-0.20%)');
     expect(factor(p, 'peg', 'redemption rate')!.concern).toBe('none');
+    // Against any token other than wrapped HBAR the pool price is not a price in HBAR, so no comparison is made.
+    const sauce = token('0.0.731861', 'SAUCE', { priceUsd: 0.02, daily: whbar().daily });
+    const other = scoreVenue(healthyPool({ venue: { ...venue, tokens: ['0.0.731861', '0.0.834116'] }, tokens: [sauce, hbarx], pool: pool({ sqrtPriceX96, reserves: [{ tokenId: '0.0.731861', amount: 630_000_000_000_000n, frozen: false, kycRevoked: false, associated: true }, { tokenId: '0.0.834116', amount: 8_300_000_000_000_000n, frozen: false, kycRevoked: false, associated: true }] }) }), T);
+    expect(factor(other, 'peg', 'redeems at')!.finding).not.toContain('trades in the pool at');
+  });
+
+  it('keeps every score inside 0 to 100 and the price weights summing to one', () => {
+    // A negative volume figure from the API must not drag the profit score under its floor.
+    const negative = scoreVenue(healthyPool({ pool: pool({ daily: bars(32, () => ({ close: 20, volumeUsd: -900_000_000, liquidityUsd: 2_900_000 })) }) }), T);
+    expect(negative.scores.profit).toBe(20);
+    // One side without a price: both sides count equally instead of one counting for more than the whole.
+    const p = scoreVenue(healthyPool({ tokens: [usdc({ priceUsd: undefined as unknown as number, refPrice: undefined as unknown as never }), whbar()] }), T);
+    expect(factor(p, 'peg', 'Price: moving')!.finding).toContain('USDC is a dollar token (50% of the venue)');
+    expect(factor(p, 'peg', 'Price: moving')!.finding).toMatch(/WHBAR moved [\d.]+% a day over the last \d+ days \(50% of the venue\)/);
+  });
+
+  it('says so when the agent\'s positions were not checked', () => {
+    expect(scoreVenue(healthyPool({ stakeUnknown: true }), T).stakeNote).toBe(STAKE_UNKNOWN_NOTE);
+    expect(scoreVenue(healthyPool({ stakeUnknown: true }), T).hasStake).toBe(false);
   });
 });

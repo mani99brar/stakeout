@@ -98,7 +98,8 @@ describe('profile of a dollar-to-dollar pool', () => {
     expect(p.factors.find((f) => f.key === 'network')!.finding).toContain('$600k on 2023-03-10');
     expect(p.factors.find((f) => f.key === 'peg' && f.finding.includes('holds its dollar'))!.finding).toContain('USDT0 holds its dollar: $0.9985');
     expect(p.estimates.tvlUsd).toBe(Math.round(154_262.402462 * 1.002 + 114_187.315768 * 1.001));
-    expect(p.stakeNote).toBe('I have no money there; this is a read, not a stake.');
+    expect(p.hasStake).toBe(false);
+    expect(p.stakeNote).toContain('positions were not checked'); // no positions were given, so it does not claim to have none
     expect(p.sourcesDown).toEqual([]);
     expect(p.factors.some((f) => f.finding.includes('could not be read and were scored with caution'))).toBe(false);
     expect(p.factors.find((f) => f.key === 'activity' && f.finding.includes('Fee income'))!.finding).toContain('liquidity providers keep 83%');
@@ -120,7 +121,7 @@ describe('profile of a dollar-to-dollar pool', () => {
     expect(depeg.factors[0]!.finding).toContain('trades at $0.9300, 7.0% off');
     const drainedPool = (await run({ tvl: (i) => (i < 8 ? 270_000 : 90_000) })).profile;
     expect(drainedPool.grade).toBe('D');
-    expect(drainedPool.factors[0]!.finding).toContain('the venue is being drained');
+    expect(drainedPool.factors[0]!.finding).toContain('liquidity in dollars fell 67%');
   });
 
   it('still grades when DefiLlama is down, and says what it could not read', async () => {
@@ -135,6 +136,11 @@ describe('profile of a dollar-to-dollar pool', () => {
     const venue = findVenue(await discoverVenues(readers.saucer), POOL)!;
     const p = await profile(venue, { ...readers, positions: [{ venueId: venue.id, at: '2026-12-03T11:00:00Z', open: true, holdings: [], unclaimed: [], valueUsd: 500 }] });
     expect(p.hasStake).toBe(true);
+    // A later snapshot that shows the position closed wins over the earlier open one.
+    const open = { venueId: venue.id, at: '2026-12-03T11:00:00Z', open: true, holdings: [], unclaimed: [], valueUsd: 500 };
+    const closed = await profile(venue, { ...readers, positions: [open, { ...open, at: '2026-12-03T11:30:00Z', open: false, valueUsd: 0 }] });
+    expect(closed.hasStake).toBe(false);
+    expect(closed.stakeNote).toBe('I have no money there; this is a read, not a stake.');
   });
 
   it('stays gentle: SaucerSwap calls at least 2 s apart, mirror calls under 10 a second, repeats from cache', async () => {

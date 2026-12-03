@@ -174,9 +174,10 @@ class Collector {
       }
     }
     if (wantDaily) {
+      // The link is kept even when the read fails, so a factor that says "no history" still shows where it looked.
+      facts.dailyUrl = saucer.tokenDailyUrl(id, 32);
       try {
         facts.daily = await saucer.tokenDaily(id, 32);
-        facts.dailyUrl = saucer.tokenDailyUrl(id, 32);
       } catch (err) {
         this.gaps.push(`price history of ${facts.symbol} (${(err as Error).message})`);
       }
@@ -369,7 +370,12 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
     ...(pool ? { pool } : {}),
     protocols: venueProtocols,
     talk,
-    hasStake: (r.positions ?? []).some((p) => p.venueId === venue.id && p.open),
+    // The newest snapshot of this venue decides: an older open position does not outlive a later close.
+    hasStake:
+      (r.positions ?? [])
+        .filter((p) => p.venueId === venue.id)
+        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0]?.open === true,
+    ...(r.positions === undefined ? { stakeUnknown: true } : {}),
     gaps: c.gaps,
   };
 }

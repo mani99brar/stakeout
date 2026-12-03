@@ -89,5 +89,6 @@ export interface VenueFacts {
   protocols: LlamaProtocol[]; // the venue protocol's own DefiLlama listings
   talk: TalkFacts;
   hasStake: boolean;
+  stakeUnknown?: boolean; // true when the caller gave no positions: hasStake is then "not checked", not "none"
   gaps: string[]; // on-chain reads that failed; each one is scored with caution and said out loud
 }
