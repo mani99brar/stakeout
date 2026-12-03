@@ -9,7 +9,8 @@
 // compared are really the two sets of words and numbers on disk.
 //
 // Usage: tsx scripts/heir-trial.ts [--store data/heir-write/brains] [--effort low|medium|high] [--assume-in-force]
-import { readFileSync } from 'node:fs';
+// --assume-in-force is refused for any store outside data/heir-write/.
+import { readFileSync, realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { askClaude } from '../src/heir/claude.js';
 import { compareVersions, publishProposal } from '../src/heir/compare.js';
@@ -28,8 +29,13 @@ function arg(name: string): string | undefined {
 const effort = (arg('effort') ?? 'medium') as 'low' | 'medium' | 'high';
 const storeRoot = resolve(arg('store') ?? 'data/heir-write/brains');
 const assumeInForce = process.argv.includes('--assume-in-force');
-// Skipping the challenge period is for a scratch store only. The real store changes through the real process.
-if (assumeInForce && !storeRoot.startsWith(resolve('data') + sep)) throw new Error('--assume-in-force works only on a store under data/');
+// Skipping the challenge period is for the scratch store that scripts/heir-write.ts makes, and for nothing
+// else: a store the agent runs on may itself live under data/, and it changes only through the real process.
+// Links are followed first, so a link from the scratch folder to another store does not pass.
+const scratch = resolve('data/heir-write');
+if (assumeInForce && !realpathSync(storeRoot).startsWith(realpathSync(scratch) + sep)) {
+  throw new Error('--assume-in-force works only on the scratch store under data/heir-write/');
+}
 const store = new BrainStore(storeRoot);
 
 const live = store.active();
