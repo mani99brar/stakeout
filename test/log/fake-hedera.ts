@@ -17,11 +17,17 @@ interface FakeTopicState {
 interface FakeAccount {
   memo: string;
   key: string; // compressed secp256k1 public key, hex
+  evmAddress?: string; // the account's own address; without one the mirror node shows the id written as an address
 }
+
+/** The address every account also answers to: zeros, then the account number. */
+const longZeroOf = (accountId: string): string => '0x' + BigInt(accountId.split('.')[2]!).toString(16).padStart(40, '0');
 
 export class FakeHedera {
   readonly topics = new Map<string, FakeTopicState>();
   readonly accounts = new Map<string, FakeAccount>();
+  /** Records listed under a transaction id in its dashed form ("0.0.7-1796342000-000000001"). */
+  readonly transactions = new Map<string, unknown[]>();
   readonly requests: string[] = []; // every mirror path asked for, for assertions
   private clockNs = 1_796_342_400_000_000_000n; // 4 Dec 2026 00:00:00 UTC
   private validStart = 0;
@@ -113,11 +119,22 @@ export class FakeHedera {
       return answer(200, { blocks: [{ number: 1, timestamp: { from: this.now, to: this.now } }] });
     }
 
-    const account = /^\/api\/v1\/accounts\/(\d+\.\d+\.\d+)$/.exec(pathname);
+    // An account is found by its id or by either of its addresses, as on the real node. A name that
+    // is neither an id nor a 20-byte address is refused with 400, and an unknown one is 404.
+    const account = /^\/api\/v1\/accounts\/([^/]+)$/.exec(pathname);
     if (account) {
-      const found = this.accounts.get(account[1]!);
-      if (!found) return answer(404, { _status: { messages: [{ message: 'Not found' }] } });
-      return answer(200, { account: account[1], memo: found.memo, key: { _type: 'ECDSA_SECP256K1', key: found.key } });
+      const name = account[1]!.toLowerCase();
+      if (!/^\d+\.\d+\.\d+$/.test(name) && !/^0x[0-9a-f]{40}$/.test(name)) return invalid('idOrAliasOrEvmAddress');
+      const hit = [...this.accounts.entries()].find(([id, a]) => id === name || a.evmAddress?.toLowerCase() === name || longZeroOf(id) === name);
+      if (!hit) return answer(404, { _status: { messages: [{ message: 'Not found' }] } });
+      const [id, found] = hit;
+      return answer(200, { account: id, evm_address: found.evmAddress?.toLowerCase() ?? longZeroOf(id), memo: found.memo, key: { _type: 'ECDSA_SECP256K1', key: found.key } });
+    }
+
+    const transaction = /^\/api\/v1\/transactions\/(\d+\.\d+\.\d+-\d+-\d+)$/.exec(pathname);
+    if (transaction) {
+      const records = this.transactions.get(transaction[1]!);
+      return records ? answer(200, { transactions: records }) : answer(404, { _status: { messages: [{ message: 'Not found' }] } });
     }
 
     const info = /^\/api\/v1\/topics\/(\d+\.\d+\.\d+)$/.exec(pathname);

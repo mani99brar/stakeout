@@ -31,6 +31,7 @@
 //    or `handover` message puts nothing in force.
 import type { Network } from '../config.js';
 import type { Evidence, Handover, Leash, LogRef, Proposal, ProposalState, SignedLeash } from '../types.js';
+import { hashOf } from './codec.js';
 import { LogMessageSchema } from './schema.js';
 import { isoToNanos, nanosToIso, toNanos } from './time.js';
 
@@ -66,7 +67,9 @@ export interface ProposalStatus {
   state: ProposalState;
   ref: LogRef; // where it was posted
   payer: string;
-  challengeEndsAt: string; // the end that counts: never earlier than consensus time + the period
+  digest: string; // proposalDigest() of the proposal exactly as it was published
+  waitFrom: string; // the consensus time of the proposal message: its wait is counted from here, not from `proposal.at`
+  challengeEndsAt: string; // the end that counts: never earlier than `waitFrom` + the period
   how?: 'unchallenged' | 'upheld' | 'bypass' | 'ruled-against' | 'lapsed' | 'refused';
   decidedAt?: string;
   why?: string;
@@ -360,6 +363,8 @@ export function reduceGovernance(entries: readonly GovernanceEntry[], config: Go
           state: 'waiting',
           ref: entry.ref,
           payer,
+          digest: proposalDigest(proposal),
+          waitFrom: at,
           challengeEndsAt: nanosToIso(endNs),
           challenges: [],
           endNs,
@@ -491,6 +496,67 @@ export function reduceGovernance(entries: readonly GovernanceEntry[], config: Go
 /** The state of one proposal, or undefined when no valid proposal with that id was ever posted. */
 export function proposalState(state: GovernanceState, proposalId: string): ProposalState | undefined {
   return state.proposals.find((p) => p.proposal.id === proposalId)?.state;
+}
+
+/**
+ * The fingerprint of a proposal: sha-256 over its canonical JSON (keys sorted at every level, no
+ * spaces, an absent optional field left out). Whoever holds a proposal can compute this and compare
+ * it with the digest of the one on the log.
+ */
+export const proposalDigest = (proposal: Proposal): string => hashOf(proposal);
+
+/** Where one proposal stands: what a part that posted it needs before it acts on it. */
+export interface ProposalStanding {
+  proposalId: string;
+  kind: Proposal['kind'];
+  state: ProposalState;
+  /**
+   * proposalDigest() of the proposal as it reads on the log. Ids are picked by the sender and a
+   * second proposal under a used id is ignored, so the id alone does not prove that the proposal in
+   * force is the one the caller holds. Equal digests do.
+   */
+  digest: string;
+  /** The consensus time of the proposal message. The challenge period is counted from this moment. */
+  waitFrom: string;
+  /** When the wait ends if nobody objects: the later of the proposal's own end and `waitFrom` + the period. */
+  challengeEndsAt: string;
+  how?: ProposalStatus['how'];
+  decidedAt?: string; // when it came into force or was rejected
+  why?: string;
+  ref: LogRef; // the proposal message itself
+  asOf: string; // the time this answer holds for
+}
+
+/**
+ * The standing of one proposal, or undefined when the state holds no valid proposal with that id.
+ * Undefined is not "rejected": a proposal posted a moment ago may simply not be readable yet, so a
+ * caller that gets undefined waits and asks again.
+ */
+export function proposalStanding(state: GovernanceState, proposalId: string): ProposalStanding | undefined {
+  const p = state.proposals.find((status) => status.proposal.id === proposalId);
+  if (!p) return undefined;
+  return {
+    proposalId,
+    kind: p.proposal.kind,
+    state: p.state,
+    digest: p.digest,
+    waitFrom: p.waitFrom,
+    challengeEndsAt: p.challengeEndsAt,
+    ...(p.how ? { how: p.how } : {}),
+    ...(p.decidedAt ? { decidedAt: p.decidedAt } : {}),
+    ...(p.why ? { why: p.why } : {}),
+    ref: p.ref,
+    asOf: state.asOf,
+  };
+}
+
+/**
+ * The owner's public bypass for one ghost run, or undefined when there is none. Only a `bypass`
+ * message with target `ghost-run`, paid for by the owner, is ever listed, and `proposalId` on it
+ * names the run (its run id), not the heir proposal that follows the run.
+ */
+export function ghostRunBypass(state: GovernanceState, runId: string): GovernanceState['ghostRunBypasses'][number] | undefined {
+  return state.ghostRunBypasses.find((b) => b.proposalId === runId);
 }
 
 /** The leash that was in force at a past moment, for checking an old action against its limits. */

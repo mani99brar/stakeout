@@ -26,6 +26,7 @@ import { proposalState } from '../src/log/governance.js';
 import { LogSlowError, type HcsLog } from '../src/log/hcs-log.js';
 import { sampleMessages, sampleProposal } from '../src/log/samples.js';
 import { TOPIC_OF } from '../src/log/schema.js';
+import { teamWallets } from '../src/log/team-wallets.js';
 import { isoToNanos } from '../src/log/time.js';
 
 interface Sent {
@@ -111,11 +112,12 @@ async function open(): Promise<void> {
     }
 
     say('books topic:');
-    const books = new Books({ file: join('data', `log-demo-books-${run}.jsonl`), teamWallets: [roles.owner] });
-    books.add({ side: 'revenue', source: 'check-sale', at: now(), usd: 0.05, token: 'USDC', amount: 50_000n, txId: `rehearsal-${run}-1`, counterparty: '0.0.424242', note: 'rehearsal: an outside customer' });
-    const teamLine = books.add({ side: 'revenue', source: 'check-sale', at: now(), usd: 0.05, token: 'USDC', amount: 50_000n, txId: `rehearsal-${run}-2`, counterparty: roles.owner, note: 'rehearsal: a team wallet' });
-    books.add({ side: 'cost', source: 'network-fee', at: now(), usd: 0.0004, token: 'HBAR', amount: 800_000n, txId: `rehearsal-${run}-3` });
-    const snapshot = books.snapshot({ periodStart: inMs(-3_600_000), at: now(), capital: { startUsd: 500, nowUsd: 500, holdUsd: 500, ghostUsd: 500, twinUsd: 500 } });
+    // The list holds an account id only, and so do the lines below, so no lookup is needed here.
+    const books = new Books({ file: join('data', `log-demo-books-${run}.jsonl`), team: teamWallets({ list: [roles.owner] }) });
+    await books.add({ side: 'revenue', source: 'check-sale', at: now(), usd: 0.05, token: 'USDC', amount: 50_000n, txId: `rehearsal-${run}-1`, counterparty: '0.0.424242', note: 'rehearsal: an outside customer' });
+    const teamLine = await books.add({ side: 'revenue', source: 'check-sale', at: now(), usd: 0.05, token: 'USDC', amount: 50_000n, txId: `rehearsal-${run}-2`, counterparty: roles.owner, note: 'rehearsal: a team wallet' });
+    await books.add({ side: 'cost', source: 'network-fee', at: now(), usd: 0.0004, token: 'HBAR', amount: 800_000n, txId: `rehearsal-${run}-3` });
+    const snapshot = await books.snapshot({ periodStart: inMs(-3_600_000), at: now(), capital: { startUsd: 500, nowUsd: 500, holdUsd: 500, ghostUsd: 500, twinUsd: 500 } });
     await publish(agent.log, booksMessage(snapshot), `team payment booked as ${teamLine.side}; revenue $${snapshot.totals.revenueUsd}, cost $${snapshot.totals.costUsd}`);
 
     say('governance topic:');

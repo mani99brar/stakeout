@@ -5,11 +5,16 @@
 //     npx tsx scripts/log-books.ts --capital capital.json [--since <ISO time>] [--file data/books.jsonl] [--dry-run]
 //
 // capital.json holds the five capital figures: startUsd, nowUsd, holdUsd, ghostUsd, twinUsd.
+// STAKEOUT_TEAM_WALLETS lists the team's account ids and EVM addresses ("none" for no list). Where a
+// payer is recorded under its other name, the mirror node is asked which account it is.
 import { readFileSync } from 'node:fs';
+import { NETWORKS, netFromEnv } from '../src/config.js';
 import type { BooksSnapshot } from '../src/types.js';
-import { Books, DEFAULT_BOOKS_FILE, booksMessage, publishBooks } from '../src/log/books.js';
+import { Books, DEFAULT_BOOKS_FILE, booksMessage, publishBooks, totalsByLine } from '../src/log/books.js';
 import { openWriter } from '../src/log/cli.js';
+import { Mirror } from '../src/log/mirror.js';
 import { LogMessageSchema } from '../src/log/schema.js';
+import { mirrorAccountLookup, teamWalletsFromEnv } from '../src/log/team-wallets.js';
 
 const args = process.argv.slice(2);
 const flag = (name: string): string | undefined => {
@@ -19,18 +24,20 @@ const flag = (name: string): string | undefined => {
 const capitalFile = flag('capital');
 if (!capitalFile) throw new Error('usage: log-books.ts --capital capital.json [--since <ISO time>] [--file data/books.jsonl] [--dry-run]');
 
-const teamWallets = (process.env.STAKEOUT_TEAM_WALLETS ?? '').split(',').map((w) => w.trim()).filter(Boolean);
-if (teamWallets.length === 0) throw new Error('set STAKEOUT_TEAM_WALLETS to the team wallets (comma-separated), so their payments are never booked as revenue');
+const team = teamWalletsFromEnv({ lookup: mirrorAccountLookup(new Mirror(NETWORKS[netFromEnv()].mirror)) });
 
-const books = new Books({ file: flag('file') ?? DEFAULT_BOOKS_FILE, teamWallets });
+const books = new Books({ file: flag('file') ?? DEFAULT_BOOKS_FILE, team });
 const at = new Date().toISOString();
-const snapshot = books.snapshot({
+const snapshot = await books.snapshot({
   at,
   periodStart: flag('since') ?? new Date(Date.now() - 3_600_000).toISOString(),
   capital: JSON.parse(readFileSync(capitalFile, 'utf8')) as BooksSnapshot['capital'],
 });
 const message = LogMessageSchema.parse(booksMessage(snapshot)); // also checks the capital figures
 console.log(`${snapshot.entries.length} lines from ${snapshot.periodStart} to ${snapshot.at}`);
+for (const [label, sum] of Object.entries(totalsByLine(snapshot.entries))) {
+  console.log(`  ${label.padEnd(36)} ${String(sum.lines).padStart(4)} lines  $${sum.usd}`);
+}
 console.log(`revenue $${snapshot.totals.revenueUsd}  cost $${snapshot.totals.costUsd}  operating profit $${snapshot.totals.operatingProfitUsd}`);
 console.log(`hash ${message.type === 'books' ? message.hash : ''}`);
 

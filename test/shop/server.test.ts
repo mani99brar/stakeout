@@ -4,6 +4,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 import type { PaymentRequired } from '@x402/core/types';
 import { ExactHederaScheme } from '@x402/hedera/exact/client';
 import { afterEach, describe, expect, it } from 'vitest';
+import { teamWallets } from '../../src/log/team-wallets.js';
 import { makeBuyer } from '../../src/shop/buyer.js';
 import type { Confirmation, Sale } from '../../src/shop/book.js';
 import { HBAR_ASSET, priceFor } from '../../src/shop/pricing.js';
@@ -52,7 +53,7 @@ async function rig(over: Partial<ShopDeps> & { profiles_?: RiskProfile[]; funds?
     profiles: stubProfiles(profiles_ ?? [profile(), EXTERNAL]),
     facilitator: ledger.facilitator,
     books: books.sink,
-    teamWallets: [],
+    team: teamWallets({ list: 'none' }),
     xray: async (account) => ({ kind: 'xray', account, network: 'testnet', at: 'now', positions: [], tokens: [], notes: [] }) satisfies XrayReport,
     confirm,
     hbarUsd: async () => 0.05,
@@ -166,7 +167,7 @@ describe('paid routes', () => {
   });
 
   it('books a payment from a team wallet as a test, never as revenue', async () => {
-    const r = await rig({ teamWallets: ['0.0.6001'] });
+    const r = await rig({ team: teamWallets({ list: ['0.0.6001'] }) });
     expect((await r.pay(`${r.url}/read/${VENUE}`)).status).toBe(200);
     await r.idle();
     expect(r.entries).toHaveLength(1);
@@ -178,7 +179,7 @@ describe('paid routes', () => {
     expect((await r.pay(`${r.url}/read/${VENUE}`)).status).toBe(200);
     await r.idle();
     expect(r.entries).toHaveLength(1);
-    expect(r.entries[0]).toMatchObject({ side: 'not-revenue', counterparty: r.buyer.accountId, txId: r.ledger.submitted[0] });
+    expect(r.entries[0]).toMatchObject({ side: 'not-revenue', source: 'unconfirmed-sale', counterparty: r.buyer.accountId, txId: r.ledger.submitted[0] });
     expect(r.entries[0]!.note).toContain('mirror node had not shown');
   });
 
@@ -506,7 +507,7 @@ describe('free routes', () => {
 
 describe('setup', () => {
   it('refuses a payTo that is not a plain account id', () => {
-    const base = { network: 'testnet' as const, profiles: stubProfiles([]), facilitator: makeLedger().facilitator, books: () => {}, teamWallets: [], xray: async () => ({}) as XrayReport, confirm: async () => undefined };
+    const base = { network: 'testnet' as const, profiles: stubProfiles([]), facilitator: makeLedger().facilitator, books: () => {}, team: teamWallets({ list: 'none' }), xray: async () => ({}) as XrayReport, confirm: async () => undefined };
     expect(() => createShop({ ...base, payTo: '0x79867c9238165ccdc8b6642685a50ff0a4f5177d' })).toThrow(/payTo/);
     expect(() => createShop({ ...base, payTo: '0.0.0' })).toThrow(/payTo/);
   });

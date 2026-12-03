@@ -1,20 +1,23 @@
 // Runs the shop: paid risk reads over x402, the free X-ray and the discovery document.
 //
-//   STAKEOUT_NETWORK=testnet STAKEOUT_SHOP_PAYTO=0.0.N STAKEOUT_TEAM_WALLETS=0.0.A,0.0.B npx tsx scripts/shop-serve.ts
+//   STAKEOUT_NETWORK=testnet STAKEOUT_SHOP_PAYTO=0.0.N STAKEOUT_TEAM_WALLETS=0.0.A,0xB npx tsx scripts/shop-serve.ts
 //
 // The shop only receives, so it needs the agent's account id and no key.
 //   STAKEOUT_SHOP_PAYTO     the agent's account; every payment lands there
-//   STAKEOUT_TEAM_WALLETS   payers booked as tests, never revenue (comma separated; "none" for no list)
+//   STAKEOUT_TEAM_WALLETS   payers booked as tests, never revenue: account ids and EVM addresses,
+//                           comma separated ("none" for no list; a blank value is refused)
 //   STAKEOUT_SHOP_PROFILES  a JSON file with an array of risk profiles (needed on mainnet;
 //                           testnet falls back to one labelled sample)
 //   STAKEOUT_SHOP_PORT      default 4410        STAKEOUT_SHOP_HOST   default 127.0.0.1
-//   STAKEOUT_SHOP_BOOK      default data/shop-book.jsonl
-import { appendFile, mkdir } from 'node:fs/promises';
+//   STAKEOUT_SHOP_BOOK      the books file each sale is added to; default data/books.jsonl, the
+//                           file scripts/log-books.ts publishes from
 import { createServer } from 'node:http';
-import { dirname } from 'node:path';
 import { HTTPFacilitatorClient } from '@x402/core/server';
 import { NETWORKS, netFromEnv } from '../src/config.js';
-import { bookEntryToJson, parseTeamWallets } from '../src/shop/book.js';
+import { Books, DEFAULT_BOOKS_FILE } from '../src/log/books.js';
+import { Mirror } from '../src/log/mirror.js';
+import { mirrorAccountLookup, teamWalletsFromEnv } from '../src/log/team-wallets.js';
+import { bookEntryToJson } from '../src/shop/book.js';
 import { mirrorConfirmer, networkHbarUsd } from '../src/shop/confirm.js';
 import { asArray, field, httpGetJson } from '../src/shop/http.js';
 import { HBAR_ASSET, formatPrice, isEntityId, priceFor, x402Network } from '../src/shop/pricing.js';
@@ -28,11 +31,13 @@ const network = netFromEnv();
 const payTo = process.env.STAKEOUT_SHOP_PAYTO ?? '';
 if (!isEntityId(payTo)) throw new Error('set STAKEOUT_SHOP_PAYTO to the agent account id, e.g. 0.0.1234');
 
-const teamWallets = parseTeamWallets(process.env.STAKEOUT_TEAM_WALLETS);
+// The one team list, read the one way. The books below are given the same reader.
+const team = teamWalletsFromEnv({ lookup: mirrorAccountLookup(new Mirror(NETWORKS[network].mirror)) });
 
 const port = Number(process.env.STAKEOUT_SHOP_PORT ?? 4410);
 const host = process.env.STAKEOUT_SHOP_HOST ?? '127.0.0.1';
-const bookPath = process.env.STAKEOUT_SHOP_BOOK ?? 'data/shop-book.jsonl';
+const books = new Books({ file: process.env.STAKEOUT_SHOP_BOOK ?? DEFAULT_BOOKS_FILE, team });
+books.all(); // a books file with a line that cannot be read stops the shop here, before the first sale
 const profilesPath = process.env.STAKEOUT_SHOP_PROFILES;
 if (!profilesPath && network === 'mainnet') throw new Error('on mainnet set STAKEOUT_SHOP_PROFILES: the shop sells real grades only');
 const profiles = profilesPath ? fileProfiles(profilesPath, log, network) : sampleProfiles(new Date().toISOString());
@@ -59,17 +64,16 @@ const supported = await facilitator.getSupported();
 const kind = supported.kinds.find((k) => k.x402Version === 2 && k.scheme === 'exact' && k.network === x402Network(network));
 if (!kind) throw new Error(`${FACILITATOR_URL[network]} does not settle exact payments on ${x402Network(network)}`);
 
-await mkdir(dirname(bookPath), { recursive: true });
 const shop = createShop({
   network,
   payTo,
   profiles,
   facilitator,
-  teamWallets,
+  team,
+  // Each sale goes into the books, which put the payer to the team list once more before writing.
   books: async (entry) => {
-    const line = bookEntryToJson(entry);
-    await appendFile(bookPath, line + '\n');
-    log(`BOOK ${line}`);
+    const stored = await books.add(entry);
+    log(`BOOK ${bookEntryToJson(stored)}`);
   },
   xray: makeXray({ network }),
   // A sale is revenue only once its record is seen, so the books wait a full minute for the mirror node.
@@ -81,7 +85,7 @@ const shop = createShop({
 const server = createServer(shop.app);
 server.listen(port, host, () => {
   log(`shop on http://${host}:${port} | ${x402Network(network)} | ${formatPrice(price)} a call to ${payTo}`);
-  log(`facilitator ${FACILITATOR_URL[network]} (fee payer ${String(kind.extra?.feePayer ?? 'unknown')}) | team wallets: ${teamWallets.join(', ') || 'none'}`);
+  log(`facilitator ${FACILITATOR_URL[network]} (fee payer ${String(kind.extra?.feePayer ?? 'unknown')}) | team wallets: ${team.listed.join(', ') || 'none'} | books: ${books.file}`);
 });
 
 let stopping = false;

@@ -6,6 +6,7 @@
 // shapes and the shared types are the same.
 import { z } from 'zod';
 import type { BookEntry, Leash, LogMessage, Proposal } from '../types.js';
+import type { LedgerEntry } from './book-lines.js';
 import { isoToNanos } from './time.js';
 
 export const TEXT_MAX = 4000;
@@ -209,16 +210,18 @@ const bookCommon = {
   note: text.optional(),
 };
 
+// The labels are listed in book-lines.ts, with what each one means. The books carry a few that the
+// shared BookEntry type does not have yet; the proof at the end of this file covers both.
 export const BookEntrySchema = z.discriminatedUnion('side', [
   z.strictObject({ side: z.literal('revenue'), source: z.enum(['pool-fees', 'check-sale', 'watch-sale']), ...bookCommon }),
   z.strictObject({
     side: z.literal('cost'),
-    source: z.enum(['network-fee', 'data-purchase', 'facilitator-fee']),
+    source: z.enum(['network-fee', 'venue-fee', 'failed-action', 'market-reward', 'data-purchase', 'facilitator-fee']),
     ...bookCommon,
   }),
   z.strictObject({
     side: z.literal('not-revenue'),
-    source: z.enum(['team-test', 'bond-return', 'owner-funding']),
+    source: z.enum(['team-test', 'unidentified-payer', 'unconfirmed-sale', 'owner-funding', 'bond-return']),
     ...bookCommon,
   }),
   z.strictObject({ side: z.literal('disclosed'), source: z.literal('inference-on-owner-plan'), ...bookCommon }),
@@ -261,5 +264,7 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const logMessageMatches: Same<z.infer<typeof LogMessageSchema>, LogMessage> = true;
 const leashMatches: Same<z.infer<typeof LeashSchema>, Leash> = true;
 const proposalMatches: Same<z.infer<typeof ProposalSchema>, Proposal> = true;
-const bookEntryMatches: Same<z.infer<typeof BookEntrySchema>, BookEntry> = true;
-void [logMessageMatches, leashMatches, proposalMatches, bookEntryMatches];
+// A book line is checked against the books' own wider type, and every shared BookEntry must fit in it.
+const bookEntryMatches: Same<z.infer<typeof BookEntrySchema>, LedgerEntry> = true;
+const sharedBookEntryFits: BookEntry extends LedgerEntry ? true : false = true;
+void [logMessageMatches, leashMatches, proposalMatches, bookEntryMatches, sharedBookEntryFits];
