@@ -14,6 +14,8 @@ import {IArbitrableV2, IArbitratorV2, IDisputeTemplateRegistry, IEvidenceModule}
 ///
 ///   - "Broke its promise" (ruling 2): the bond locked for the case and the deposit go to the challenger.
 ///   - "Kept its promise"  (ruling 1): the deposit goes to the agent's side and the bond is unlocked.
+///     Jurors judge the record as it stood when the case was created, so the request stays open to a
+///     new case about anything that happens later.
 ///   - Refuse to arbitrate (ruling 0, also a tie or no vote): the bond is unlocked and the deposit goes
 ///     back to the challenger. The court's fee was paid to the jurors and cannot come back.
 ///
@@ -33,7 +35,7 @@ contract LeashDispute is IArbitrableV2 {
     enum RequestState {
         Open, // may be challenged
         InCourt, // one case is running
-        Decided // the court ruled "kept" or "broke"; final
+        Broken // the court ruled "broke its promise"; final
     }
 
     struct Case {
@@ -69,6 +71,10 @@ contract LeashDispute is IArbitrableV2 {
     /// The court reads arbitrator extra data as three 32-byte words: court id, number of jurors,
     /// dispute kit id. Anything shorter than 64 bytes silently falls back to the general court.
     uint256 private constant EXTRA_DATA_BYTES = 96;
+
+    /// An announced bond withdrawal must be made within this long after its wait ends. Without a limit,
+    /// one old announcement would let the agent's side pull the bond at any later moment with no warning.
+    uint256 public constant BOND_WITHDRAWAL_WINDOW = 1 days;
 
     // ---------- fixed at deployment ----------
 
@@ -141,7 +147,8 @@ contract LeashDispute is IArbitrableV2 {
     error UnknownDispute();
     error AlreadyRuled();
     error RequestInCourt();
-    error RequestDecided();
+    error RequestAlreadyBroken();
+    error AnnouncementLapsed(uint256 lapsedAt);
     error BondTooLow(uint256 freeBond, uint256 needed);
     error Underpaid(uint256 sent, uint256 needed);
     /// field: 1 request id, 2 request url, 3 promise, 4 evidence.
@@ -217,12 +224,16 @@ contract LeashDispute is IArbitrableV2 {
         emit BondWithdrawalAnnounced(amount, bondWithdrawalAvailableAt);
     }
 
-    /// @notice Pays out an announced withdrawal after the wait. Bond locked in a case never leaves this
-    /// way: if cases filed during the wait took some of it, only what is still free is paid.
+    /// @notice Pays out an announced withdrawal after the wait, and within BOND_WITHDRAWAL_WINDOW of its
+    /// end. Bond locked in a case never leaves this way: if cases filed during the wait took some of it,
+    /// only what is still free is paid.
     function withdrawBond() external nonReentrant onlyAgentSide {
         uint256 amount = pendingBondWithdrawal;
         if (amount == 0) revert NothingAnnounced();
         if (block.timestamp < bondWithdrawalAvailableAt) revert TooEarly(bondWithdrawalAvailableAt);
+        if (block.timestamp > bondWithdrawalAvailableAt + BOND_WITHDRAWAL_WINDOW) {
+            revert AnnouncementLapsed(bondWithdrawalAvailableAt + BOND_WITHDRAWAL_WINDOW);
+        }
         if (amount > freeBond) amount = freeBond;
         pendingBondWithdrawal = 0;
         freeBond -= amount;
@@ -272,7 +283,7 @@ contract LeashDispute is IArbitrableV2 {
     function _takeFiling(bytes32 key) private returns (uint256 fee) {
         Request storage request = requests[key];
         if (request.state == RequestState.InCourt) revert RequestInCourt();
-        if (request.state == RequestState.Decided) revert RequestDecided();
+        if (request.state == RequestState.Broken) revert RequestAlreadyBroken();
         if (freeBond < bondPerCase) revert BondTooLow(freeBond, bondPerCase);
 
         // The fee is read in the same call that pays it: the court's governor can change it at any time.
@@ -338,11 +349,13 @@ contract LeashDispute is IArbitrableV2 {
 
         if (ruling == RULING_BROKE) {
             c.outcome = Outcome.Broke;
-            request.state = RequestState.Decided;
+            request.state = RequestState.Broken;
             toChallenger = c.bond + c.deposit;
         } else if (ruling == RULING_KEPT) {
+            // "Kept" speaks only for the time up to the filing. If it closed the request for good, one
+            // early case, filed by anyone, would put every later breach out of a court's reach.
             c.outcome = Outcome.Kept;
-            request.state = RequestState.Decided;
+            request.state = RequestState.Open;
             freeBond += c.bond;
             toAgentSide = c.deposit;
         } else {

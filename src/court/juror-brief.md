@@ -40,7 +40,7 @@ contract, and the challenger has put up a deposit.
 - **Public records only.** Hedera transactions and topic messages count, and so do official notices anyone
   can open. Screenshots, private chats and claims without a link do not.
 - **The cut-off is the moment the case was created.** Ignore anything dated later. If a later breach
-  happens, it can be brought as a new case.
+  happens, it can be brought as a new case: a "kept" ruling does not close the request.
 - **The challenger carries the burden.** If the evidence does not show a breach, the answer is "kept".
   That includes a request that does not exist, a request with no promise, and a promise whose period had not
   ended when the case was created with no breach on record by then.
@@ -56,6 +56,8 @@ contract, and the challenger has put up a deposit.
 - A topic message: `https://mainnet-public.mirrornode.hedera.com/api/v1/topics/<topic id>/messages/<sequence number>`.
   The `message` field is base64; decoded, it is the JSON the agent posted. `consensus_timestamp` is when
   the network recorded it, in seconds since 1970 (UTC).
-- A transaction: `https://hashscan.io/mainnet/transaction/<transaction id>`. The page shows what moved, from
-  which account to which, and when.
-- For records on Hedera's test network, replace `mainnet-public` with `testnet` and `mainnet` with `testnet`.
+- A transaction: `https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/<transaction id>`, with the
+  id written as `0.0.<account>-<seconds>-<nanoseconds>`. The answer lists what moved, from which account to
+  which, and its `consensus_timestamp`. The HashScan explorer (hashscan.io) shows the same record as a page:
+  search for the transaction id there.
+- For records on Hedera's test network, replace `mainnet-public` with `testnet` in these addresses.

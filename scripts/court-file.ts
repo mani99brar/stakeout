@@ -115,7 +115,7 @@ const [arbitrator, extraData, freeBond, bondPerCase, status, ...storedParts] = a
 if (getAddress(arbitrator) !== getAddress(ARBITRUM_SEPOLIA.klerosCore)) throw new Error(`${address} answers to ${arbitrator}, not to the Kleros court`);
 if (extraData !== courtExtraData()) throw new Error(`${address} would not send the case to court ${COURT.id}`);
 if (status.state === 1n) throw new Error(`request ${fields.requestId} is already in court: ${caseUrl(status.disputeId)}`);
-if (status.state === 2n) throw new Error(`request ${fields.requestId} was already decided: ${caseUrl(status.disputeId)}`);
+if (status.state === 2n) throw new Error(`the court already found the promise in request ${fields.requestId} broken: ${caseUrl(status.disputeId)}`);
 if (freeBond < bondPerCase)
   throw new Error(`the agent's side has ${showEth(freeBond)} of free bond; a case needs ${showEth(bondPerCase)}. There is nothing to win, so the contract refuses the filing.`);
 

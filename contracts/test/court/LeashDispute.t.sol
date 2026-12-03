@@ -455,12 +455,14 @@ contract LeashDisputeTest is Test {
         assertEq(challenger.balance, before + BOND + DEPOSIT);
         assertEq(address(ld).balance, 0);
 
-        // Final: the same request cannot be taken to court again.
+        // Final: a promise found broken cannot be taken to court again.
         vm.prank(agentSide);
         ld.postBond{value: BOND}();
         vm.prank(challenger);
-        vm.expectRevert(LeashDispute.RequestDecided.selector);
+        vm.expectRevert(LeashDispute.RequestAlreadyBroken.selector);
         ld.challenge{value: FEE + DEPOSIT}(ID, URL, PROMISE, EVIDENCE);
+        (LeashDispute.RequestState state,,) = ld.requestStatus(ID);
+        assertEq(uint8(state), uint8(LeashDispute.RequestState.Broken));
     }
 
     function test_rule_kept_depositGoesToAgentSideAndBondIsFree() public {
@@ -481,10 +483,35 @@ contract LeashDisputeTest is Test {
         ld.withdraw();
         assertEq(agentSide.balance, before + DEPOSIT);
         assertEq(address(ld).balance, BOND);
+        (LeashDispute.RequestState state,,) = ld.requestStatus(ID);
+        assertEq(uint8(state), uint8(LeashDispute.RequestState.Open));
+    }
 
-        vm.prank(challenger);
-        vm.expectRevert(LeashDispute.RequestDecided.selector);
-        ld.challenge{value: FEE + DEPOSIT}(ID, URL, PROMISE, EVIDENCE);
+    /// "Kept" speaks for the time up to the filing only. An early case, whoever files it, must not put
+    /// a later breach of the same promise out of reach.
+    function test_rule_kept_thenALaterCaseCanStillFindThePromiseBroken() public {
+        // The agent's side files against itself at once and gets an honest "kept".
+        vm.prank(agentSide);
+        uint256 first = ld.challenge{value: FEE + DEPOSIT}(ID, URL, PROMISE, EVIDENCE);
+        arb.giveRuling(first, 1);
+        assertEq(ld.owed(agentSide), DEPOSIT, "its own deposit comes back to it; only the court fee is spent");
+
+        // Later the promise is broken, and a real challenger can still file.
+        skip(6 hours);
+        uint256 second = _file(ID);
+        assertTrue(second != first);
+        arb.giveRuling(second, 2);
+
+        (LeashDispute.Outcome firstOutcome,) = _outcome(first);
+        (LeashDispute.Outcome secondOutcome,) = _outcome(second);
+        assertEq(uint8(firstOutcome), uint8(LeashDispute.Outcome.Kept), "the first case keeps its record");
+        assertEq(uint8(secondOutcome), uint8(LeashDispute.Outcome.Broke));
+        assertEq(ld.owed(challenger), BOND + DEPOSIT);
+        (LeashDispute.RequestState state, bool hasCase, uint256 latest) = ld.requestStatus(ID);
+        assertEq(uint8(state), uint8(LeashDispute.RequestState.Broken));
+        assertTrue(hasCase);
+        assertEq(latest, second);
+        _books();
     }
 
     function test_rule_refused_everythingHeldGoesBack() public {
@@ -672,6 +699,34 @@ contract LeashDisputeTest is Test {
         vm.prank(challenger);
         ld.withdraw();
         assertEq(address(ld).balance, 0);
+    }
+
+    function test_bondWithdrawal_announcementLapses() public {
+        uint256 window = ld.BOND_WITHDRAWAL_WINDOW();
+        vm.prank(agentSide);
+        ld.announceBondWithdrawal(BOND);
+        uint256 lapsesAt = block.timestamp + DELAY + window;
+
+        // Still good on the last second of the window.
+        vm.warp(lapsesAt);
+        uint256 snapshot = vm.snapshotState();
+        vm.prank(agentSide);
+        ld.withdrawBond();
+        assertEq(ld.freeBond(), 0);
+        vm.revertToState(snapshot);
+
+        // One second later the old announcement no longer works: a fresh one, with a fresh wait, is needed.
+        skip(1);
+        vm.prank(agentSide);
+        vm.expectRevert(abi.encodeWithSelector(LeashDispute.AnnouncementLapsed.selector, lapsesAt));
+        ld.withdrawBond();
+        assertEq(ld.freeBond(), BOND);
+
+        vm.prank(agentSide);
+        ld.announceBondWithdrawal(BOND);
+        vm.prank(agentSide);
+        vm.expectRevert(abi.encodeWithSelector(LeashDispute.TooEarly.selector, block.timestamp + DELAY));
+        ld.withdrawBond();
     }
 
     function test_bondWithdrawal_announcingZeroCancels() public {
