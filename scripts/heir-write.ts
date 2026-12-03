@@ -74,7 +74,7 @@ const record: TrackRecord = {
       'No fault confirmed after eleven hours; the grade is unchanged.',
       'right',
       0,
-      'It went back in before the 24-hour wait in its settings had passed, because the alarm had no record behind it.',
+      `It went back in 11.5 hours after the alarm (the wait in its settings is ${parent.thresholds.reenterAfterHours} hours); the alarm had no record behind it.`,
     ),
     outcome(
       '2026-11-29T13:45:00Z',
