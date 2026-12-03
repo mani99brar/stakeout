@@ -121,6 +121,7 @@ describe('paid routes', () => {
     expect(r.ledger.submitted).toHaveLength(1);
     const txId = r.ledger.submitted[0]!;
     expect(body.payment).toMatchObject({ transaction: txId, payer: r.buyer.accountId, network: 'hedera:testnet' });
+    expect((body.payment as { url: string }).url).toBe(`https://hashscan.io/testnet/transactionsById/${txId.replace('@', '-').replace(/\.(\d+)$/, '-$1')}`);
 
     await r.idle();
     expect(r.entries).toHaveLength(1);
@@ -265,6 +266,20 @@ describe('paid routes', () => {
     expect(r.logs.join('\n')).toContain('without a Hedera transaction id');
   });
 
+  it('serves one answer per transfer even if a facilitator reports the same transfer twice', async () => {
+    const ledger = makeLedger();
+    const same = { success: true, transaction: '0.0.7001@1796329000.000000001', network: TESTNET, payer: '0.0.6001' };
+    const r = await rig({ facilitator: { verify: ledger.facilitator.verify, getSupported: ledger.facilitator.getSupported, settle: async () => same } });
+    const one = await quoteAndSign(`${r.url}/read/${VENUE}`, r.buyer);
+    expect((await fetch(`${r.url}/read/${VENUE}`, { headers: one.headers })).status).toBe(200);
+    const two = await quoteAndSign(`${r.url}/read/${VENUE}`, r.buyer);
+    const res = await fetch(`${r.url}/read/${VENUE}`, { headers: two.headers });
+    expect(res.status).toBe(402);
+    expect(await res.text()).not.toContain('"grade"');
+    await r.idle();
+    expect(r.entries).toHaveLength(1);
+  });
+
   it('sells a pre-deposit check and answers yes or no with reasons', async () => {
     const bad = profile({ id: 'hedera:risky:X', grade: 'D', scores: { security: 20, price: 40, profit: 30, sentiment: 30 } });
     const r = await rig({ profiles_: [profile(), bad], venueState: async (venueId) => ({ venueId, at: 'now', priceUsd: {}, tvlUsd: 1_000_000 }) });
@@ -364,6 +379,16 @@ describe('free routes', () => {
     expect((await fetch(`${r.url}/xray/nope`)).status).toBe(400);
     expect((await fetch(`${r.url}/xray/0.0.1234`)).status).toBe(200);
     expect((await fetch(`${r.url}/xray/0.0.1234`)).status).toBe(429);
+    expect(r.ledger.calls.settle).toBe(0);
+  });
+
+  it('answers a browser preflight without running any route', async () => {
+    const r = await rig();
+    const res = await fetch(`${r.url}/check`, { method: 'OPTIONS' });
+    expect(res.status).toBe(204);
+    expect(res.headers.get('access-control-allow-headers')).toContain('PAYMENT-SIGNATURE');
+    expect(res.headers.get('access-control-expose-headers')).toContain('PAYMENT-RESPONSE');
+    expect((await fetch(`${r.url}/read/${VENUE}`, { method: 'OPTIONS' })).status).toBe(204);
     expect(r.ledger.calls.settle).toBe(0);
   });
 

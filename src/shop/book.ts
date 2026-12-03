@@ -27,9 +27,17 @@ export interface Confirmation {
 
 export type BookSink = (entry: BookEntry) => void | Promise<void>;
 
-/** HashScan link for a transaction: by consensus timestamp when known, else by transaction id. */
+/** "0.0.7@1700000000.000000001" -> "0.0.7-1700000000-000000001", the form mirror nodes and explorers use in a path. */
+export function dashedTxId(txId: string): string {
+  const m = /^(\d+\.\d+\.\d+)@(\d+)\.(\d+)$/.exec(txId);
+  if (!m) throw new Error(`not a Hedera transaction id: ${txId}`);
+  return `${m[1]}-${m[2]}-${m[3]}`;
+}
+
+/** HashScan link for a transaction: its own page when the consensus timestamp is known, else the lookup by id. */
 export function txUrl(network: Network, txId: string, consensusTimestamp?: string): string {
-  return `${NETWORKS[network].hashscan}/transaction/${consensusTimestamp ?? txId}`;
+  const base = NETWORKS[network].hashscan;
+  return consensusTimestamp ? `${base}/transaction/${consensusTimestamp}` : `${base}/transactionsById/${dashedTxId(txId)}`;
 }
 
 /** Dollar value of an amount, for display only. HBAR needs a price; USDC is taken at one dollar. */

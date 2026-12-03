@@ -91,7 +91,7 @@ describe('book lines', () => {
 
   it('falls back to the settle time and the transaction id without a record, and shows 0 dollars without a price', () => {
     const entry = bookEntryFor(sale(), { network: 'testnet', teamWallets: [] });
-    expect(entry).toMatchObject({ side: 'revenue', at: '2026-12-04T00:00:10.000Z', usd: 0, url: `https://hashscan.io/testnet/transaction/${TX}` });
+    expect(entry).toMatchObject({ side: 'revenue', at: '2026-12-04T00:00:10.000Z', usd: 0, url: 'https://hashscan.io/testnet/transactionsById/0.0.7162784-1796329000-123456789' });
     expect(entry.note).toContain('mirror node had not shown');
     expect(entry.note).toContain('no HBAR price');
   });
@@ -102,6 +102,7 @@ describe('book lines', () => {
   });
 
   it('links to the right explorer for each network', () => {
-    expect(txUrl('mainnet', TX)).toBe(`https://hashscan.io/mainnet/transaction/${TX}`);
+    expect(txUrl('mainnet', TX)).toBe('https://hashscan.io/mainnet/transactionsById/0.0.7162784-1796329000-123456789');
+    expect(txUrl('mainnet', TX, '1796329007.000000001')).toBe('https://hashscan.io/mainnet/transaction/1796329007.000000001');
   });
 });

@@ -58,6 +58,8 @@ const PAID = {
 } as const;
 
 const SETTLED_KEEP_MS = 5 * 60_000;
+// A signed Hedera transfer can be submitted for at most three minutes, so its id cannot come back after this.
+const SOLD_KEEP_MS = 15 * 60_000;
 
 export function createShop(deps: ShopDeps): Shop {
   const { network, payTo, profiles } = deps;
@@ -95,6 +97,8 @@ export function createShop(deps: ShopDeps): Shop {
   // Sales the facilitator has settled, keyed by the exact payment header that paid for them.
   // A paid handler serves only if it finds its request here, and takes the entry out when it does.
   const settled = new Map<string, { sale: Sale; at: number }>();
+  // Transactions already sold against. One transfer buys one answer, even if a facilitator reports it twice.
+  const soldTx = new Map<string, number>();
   const pending = new Set<Promise<void>>();
 
   async function book(sale: Sale): Promise<void> {
@@ -124,6 +128,15 @@ export function createShop(deps: ShopDeps): Shop {
       log(`settle reported success without a Hedera transaction id (${JSON.stringify(txId)}); nothing was served`);
       return;
     }
+    const at = now().getTime();
+    for (const [key, entry] of settled) if (at - entry.at > SETTLED_KEEP_MS) settled.delete(key);
+    for (const [key, seenAt] of soldTx) if (at - seenAt > SOLD_KEEP_MS) soldTx.delete(key);
+    if (soldTx.has(txId)) {
+      log(`settle reported ${txId} a second time; it was sold against once and is not served again`);
+      return;
+    }
+    soldTx.set(txId, at);
+
     const sale: Sale = {
       route: `${request?.method ?? ''} ${request?.routePattern ?? ''}`.trim(),
       path: request?.path ?? '',
@@ -135,8 +148,6 @@ export function createShop(deps: ShopDeps): Shop {
     };
     log(`settled ${sale.txId} for ${sale.route} ${sale.path}`);
 
-    const at = now().getTime();
-    for (const [key, entry] of settled) if (at - entry.at > SETTLED_KEEP_MS) settled.delete(key);
     if (request?.paymentHeader) settled.set(request.paymentHeader, { sale, at });
 
     // The book line is written off the request path: the mirror node shows a payment seconds after consensus.
@@ -193,10 +204,16 @@ export function createShop(deps: ShopDeps): Shop {
   app.use(express.json({ limit: '16kb' }));
 
   // Browsers calling from another origin need these named: a wildcard does not cover them.
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, PAYMENT-SIGNATURE');
     res.setHeader('Access-Control-Expose-Headers', 'PAYMENT-REQUIRED, PAYMENT-RESPONSE');
+    if (req.method === 'OPTIONS') {
+      // A preflight is answered here and goes no further, so it can never reach a paid handler.
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.status(204).end();
+      return;
+    }
     next();
   });
 

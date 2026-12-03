@@ -4,7 +4,7 @@
 // record: when it reached consensus, who was debited, and what reached the seller. The books
 // take their time and their amount from that record.
 import { NETWORKS, type Network } from '../config.js';
-import type { Confirmation, Sale } from './book.js';
+import { dashedTxId, type Confirmation, type Sale } from './book.js';
 import { asArray, asBigInt, asString, field, httpGetJson, type GetJson } from './http.js';
 import { HBAR_ASSET } from './pricing.js';
 
@@ -12,13 +12,6 @@ export type PaymentConfirmer = (sale: Sale) => Promise<Confirmation | undefined>
 
 /** Accounts the network itself pays staking rewards from; a debit there is not a buyer. */
 const NETWORK_REWARD_ACCOUNTS = new Set(['0.0.800', '0.0.801']);
-
-/** "0.0.7@1700000000.000000001" -> "0.0.7-1700000000-000000001", the form the mirror node's path takes. */
-export function mirrorTxId(txId: string): string {
-  const m = /^(\d+\.\d+\.\d+)@(\d+)\.(\d+)$/.exec(txId);
-  if (!m) throw new Error(`not a Hedera transaction id: ${txId}`);
-  return `${m[1]}-${m[2]}-${m[3]}`;
-}
 
 /** "1700000000.123456789" -> ISO 8601 UTC, to the millisecond. */
 export function consensusToIso(timestamp: string): string {
@@ -77,7 +70,7 @@ export function mirrorConfirmer(network: Network, opts: ConfirmOptions = {}): Pa
   const everyMs = opts.everyMs ?? 2_000;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   return async (sale) => {
-    const url = `${NETWORKS[network].mirror}/api/v1/transactions/${mirrorTxId(sale.txId)}`;
+    const url = `${NETWORKS[network].mirror}/api/v1/transactions/${dashedTxId(sale.txId)}`;
     for (let waited = 0; ; waited += everyMs) {
       try {
         const reply = await getJson(url);

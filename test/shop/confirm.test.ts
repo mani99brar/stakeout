@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Sale } from '../../src/shop/book.js';
-import { consensusToIso, mirrorConfirmer, mirrorTxId, networkHbarUsd, readRecord } from '../../src/shop/confirm.js';
+import { dashedTxId } from '../../src/shop/book.js';
+import { consensusToIso, mirrorConfirmer, networkHbarUsd, readRecord } from '../../src/shop/confirm.js';
 import type { JsonReply } from '../../src/shop/http.js';
 import { priceFor } from '../../src/shop/pricing.js';
 
@@ -34,8 +35,8 @@ const hbarRecord = {
 
 describe('reading a payment record', () => {
   it('rewrites ids and timestamps', () => {
-    expect(mirrorTxId(TX)).toBe('0.0.7162784-1796329000-123456789');
-    expect(() => mirrorTxId('nonsense')).toThrow();
+    expect(dashedTxId(TX)).toBe('0.0.7162784-1796329000-123456789');
+    expect(() => dashedTxId('nonsense')).toThrow();
     expect(consensusToIso('1796329007.332693104')).toBe(new Date(1796329007332).toISOString());
     expect(consensusToIso('1796329007.5')).toBe(new Date(1796329007500).toISOString());
   });
