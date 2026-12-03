@@ -60,7 +60,6 @@ export class Upkeep {
     if (have && have.since === since) return { since, startUsd: have.startUsd, book: fromBigJson<Book>(have.book) };
     const book = this.book(s);
     this.agent.state.armed = { since, startUsd: s.capitalUsd, book: bigJson(book) };
-    this.series = [];
     this.agent.note(`the loss stop is measured from $${s.capitalUsd.toFixed(2)}, the book's value now`);
     return { since, startUsd: s.capitalUsd, book };
   }

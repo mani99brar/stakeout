@@ -51,8 +51,13 @@ export function loadTopics(network: Network, env: NodeJS.ProcessEnv = process.en
  * Creates the three topics, one transaction at a time. Calls and books get the signer's key as
  * submit key. No topic gets an admin key, so none can be deleted or have its submit key changed.
  */
-export async function createTopics(signer: Pick<Signer, 'network' | 'accountId' | 'native'>, dataDir = 'data'): Promise<TopicRecord> {
-  if (signer.network !== 'testnet') throw new Error('topics are created on testnet only from this script');
+export async function createTopics(
+  signer: Pick<Signer, 'network' | 'accountId' | 'native'>,
+  dataDir = 'data',
+  opts: { allowMainnet?: boolean } = {},
+): Promise<TopicRecord> {
+  // Mainnet topics are the owner's step: only the owner's own command sets `allowMainnet`, after its confirming word.
+  if (signer.network !== 'testnet' && opts.allowMainnet !== true) throw new Error('topics are created on testnet only unless the owner confirms mainnet');
   if (readTopicRecord(signer.network, dataDir)) {
     throw new Error(`${topicsFile(signer.network, dataDir)} already exists; creating topics again would split the log in two`);
   }
