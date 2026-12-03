@@ -1,6 +1,6 @@
-// The few functions and events this adapter uses, written from the public interfaces:
-// ERC-20 (EIP-20), and Aave V3's IPool, IPoolDataProvider, IPoolAddressesProvider, IAaveOracle and IAToken
-// (https://github.com/aave-dao/aave-v3-origin/tree/main/src/contracts/interfaces).
+// The few functions and events this adapter uses, written from the public interfaces: ERC-20 (EIP-20), and
+// Aave V3's IPool, IPoolDataProvider, IPoolAddressesProvider, IAaveOracle and IAToken. Each one is called
+// against the deployed contracts by the fork test, so a signature that drifted from the chain fails there.
 import { Interface } from 'ethers';
 
 export const erc20 = new Interface([

@@ -117,7 +117,7 @@ beforeAll(async () => {
     }
     console.log(`fork from ${new URL(url).host} did not come up, trying the next endpoint`);
   }
-  if (!anvil) throw new Error('no free Base endpoint allowed a fork');
+  if (!anvil) throw new Error(`no endpoint gave a working fork of Base on port ${PORT} (tried ${ENDPOINTS.map((u) => new URL(u).host).join(', ')}); check that anvil is installed and the port is free`);
   provider = baseProvider(LOCAL);
   provider.pollingInterval = 100;
   me = new Wallet(ME_KEY, provider);
