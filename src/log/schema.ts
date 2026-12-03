@@ -8,7 +8,8 @@ import { z } from 'zod';
 import type { BookEntry, Leash, LogMessage, Proposal } from '../types.js';
 import { isoToNanos } from './time.js';
 
-const text = z.string().min(1).max(4000);
+export const TEXT_MAX = 4000;
+const text = z.string().min(1).max(TEXT_MAX);
 const id = z.string().min(1).max(200);
 const usd = z.number().nonnegative();
 const wholeNumber = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);

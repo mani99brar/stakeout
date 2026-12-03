@@ -9,7 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { BookEntry, BooksSnapshot, LogMessage, LogRef, PublicLog } from '../types.js';
 import { decodeJson, encodeJson, hashOf } from './codec.js';
-import { BookEntrySchema } from './schema.js';
+import { BookEntrySchema, TEXT_MAX } from './schema.js';
 import { isoToNanos } from './time.js';
 
 export const DEFAULT_BOOKS_FILE = 'data/books.jsonl';
@@ -38,7 +38,10 @@ const TEAM_NOTE = 'paid by a team wallet: booked as a test, not as revenue';
 function applyTeamRule(entry: BookEntry, teamWallets: readonly string[]): BookEntry {
   if (entry.side !== 'revenue' || !isTeamWallet(entry.counterparty, teamWallets)) return entry;
   const { side: _side, source, ...rest } = entry;
-  return { ...rest, side: 'not-revenue', source: 'team-test', note: [entry.note, `${TEAM_NOTE} (was ${source})`].filter(Boolean).join('; ') };
+  const label = `${TEAM_NOTE} (was ${source})`;
+  // The label must fit: a long note gives way to it, so the relabelled line still reads back.
+  const note = entry.note ? `${entry.note.slice(0, TEXT_MAX - label.length - 2)}; ${label}` : label;
+  return { ...rest, side: 'not-revenue', source: 'team-test', note };
 }
 
 function check(entry: BookEntry): BookEntry {
@@ -111,7 +114,9 @@ export class Books {
 
   /** Adds one line and returns it as stored (a team wallet's payment comes back relabelled as a test). */
   add(entry: BookEntry): BookEntry {
-    const line = applyTeamRule(check(entry), this.teamWallets);
+    // The line is checked again in the form all() will read back from the file. One line that
+    // cannot be read stops every later snapshot, so such a line is refused before it is written.
+    const line = check(decodeJson(encodeJson(applyTeamRule(check(entry), this.teamWallets))) as BookEntry);
     if (line.txId && this.all().some((existing) => lineKey(existing) === lineKey(line))) {
       throw new Error(`this ${line.side} line for transaction ${line.txId} is already in the books`);
     }

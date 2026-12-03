@@ -135,6 +135,16 @@ describe('the books file', () => {
     expect(() => books.add({ ...sale(3, CUSTOMER, 'tx3'), extra: true } as unknown as BookEntry)).toThrow(/not a book line/);
   });
 
+  it('never writes a line it could not read back', () => {
+    const books = fresh();
+    const stored = books.add({ ...sale(1, '0.0.7001', 'tx1'), note: 'n'.repeat(4000) });
+    expect(stored.side).toBe('not-revenue');
+    expect(stored.note).toHaveLength(4000);
+    expect(stored.note).toMatch(/team wallet: booked as a test, not as revenue \(was check-sale\)$/);
+    expect(() => books.add({ ...fee(2, 'tx2', 10n ** 78n, 0.01) })).toThrow(/not a book line/);
+    expect(books.all()).toEqual([stored]);
+  });
+
   it('stops on a damaged line instead of leaving it out', () => {
     const books = fresh();
     books.add(sale(1, CUSTOMER, 'tx1'));
