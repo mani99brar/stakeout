@@ -734,6 +734,30 @@ describe('forged and malformed messages', () => {
     expect(state.leash?.leash).toEqual(leash());
   });
 
+  it('a leash request with no promise, or a blank one, never comes into force', () => {
+    const topic = started();
+    const { promise: _promise, ...bare } = leashProposal('p1', bigger(), T0 + MINUTE);
+    topic.post(AGENT, { v: 1, type: 'proposal', proposal: bare }, T0 + MINUTE);
+    topic.post(AGENT, { v: 1, type: 'proposal', proposal: { ...bare, id: 'p2', promise: '   ' } }, T0 + 2 * MINUTE);
+    const state = reduceGovernance(topic.entries, config(T0 + 100 * HOUR));
+    expect(state.proposals).toEqual([]);
+    expect(state.leash?.leash).toEqual(leash());
+    expect(state.ignored.map((i) => i.why)).toEqual([expect.stringMatching(/needs a promise/), expect.stringMatching(/needs a promise/)]);
+  });
+
+  it('an heir that did not score better than the version in the seat never takes it', () => {
+    const topic = started();
+    for (const [n, scoreTo] of [0.7, 0.71].entries()) {
+      const p = heirProposal(`h${n}`, T0 + MINUTE);
+      if (p.body.kind === 'heir') p.body.handover.trial = { casesHash: 'c1', scoreFrom: 0.71, scoreTo };
+      topic.post(AGENT, { v: 1, type: 'proposal', proposal: p }, T0 + MINUTE);
+      topic.bypass(OWNER, `h${n}`, T0 + 2 * MINUTE);
+    }
+    const state = reduceGovernance(topic.entries, config(T0 + 100 * HOUR));
+    expect(state.handovers).toEqual([]);
+    expect(state.proposals).toEqual([]);
+  });
+
   it('a proposal with an end that is not a time is ignored', () => {
     const topic = started();
     const p = { ...leashProposal('p1', bigger(), T0 + MINUTE), challengeEndsAt: 'soon' };

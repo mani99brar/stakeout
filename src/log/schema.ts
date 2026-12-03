@@ -116,7 +116,18 @@ export const ProposalSchema = z
       z.strictObject({ kind: z.literal('heir'), handover: HandoverSchema }),
     ]),
   })
-  .refine((p) => p.kind === p.body.kind, 'the proposal kind and its body disagree');
+  .refine((p) => p.kind === p.body.kind, 'the proposal kind and its body disagree')
+  // The policy's two conditions on a request, checked where both the sender and every reader pass:
+  // more leash is asked for with a promise anyone can check, and an heir must have scored better
+  // than the version it replaces on the shared cases (a higher score is the better one).
+  .refine((p) => p.kind !== 'leash' || (p.promise ?? '').trim() !== '', {
+    message: 'a leash request needs a promise anyone can check',
+    path: ['promise'],
+  })
+  .refine((p) => p.body.kind !== 'heir' || p.body.handover.trial.scoreTo > p.body.handover.trial.scoreFrom, {
+    message: 'an heir must score better than the version it replaces',
+    path: ['body', 'handover', 'trial', 'scoreTo'],
+  });
 
 const TotalsSchema = z.strictObject({ revenueUsd: z.number(), costUsd: z.number(), operatingProfitUsd: z.number() });
 const CapitalSchema = z.strictObject({

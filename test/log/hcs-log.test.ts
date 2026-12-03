@@ -86,6 +86,8 @@ describe('publish and read', () => {
     await expect(log.publish(bad)).rejects.toBeInstanceOf(LogMessageError);
     const nan = { v: 1, type: 'leash', leash: { ...firstLeash('testnet'), maxTotalUsd: NaN } } as LogMessage;
     await expect(log.publish(nan)).rejects.toBeInstanceOf(LogMessageError);
+    const { promise: _promise, ...noPromise } = sampleProposal('leash', 'p1', AT, AT, firstLeash('testnet'));
+    await expect(log.publish({ v: 1, type: 'proposal', proposal: noPromise })).rejects.toThrow(/needs a promise/);
     expect(hedera.topics.get(TOPICS.calls)!.rows).toHaveLength(0);
     expect(hedera.topics.get(TOPICS.approvals)!.rows).toHaveLength(0);
   });
