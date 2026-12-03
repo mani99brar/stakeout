@@ -6,8 +6,11 @@ export interface Args {
   values: Map<string, string[]>;
 }
 
-/** Parses `--name value` pairs and bare `--flag`s. Names in `flagNames` take no value. */
-export function parseArgs(argv: string[], flagNames: string[]): Args {
+/**
+ * Parses `--name value` pairs and bare `--flag`s. Names in `flagNames` take no value, and names in
+ * `valueNames` take one. Anything else is refused: a misspelled option must never fall back to a default.
+ */
+export function parseArgs(argv: string[], flagNames: string[], valueNames: string[]): Args {
   const flags = new Set<string>();
   const values = new Map<string, string[]>();
   for (let i = 0; i < argv.length; i++) {
@@ -18,8 +21,9 @@ export function parseArgs(argv: string[], flagNames: string[]): Args {
       flags.add(name);
       continue;
     }
+    if (!valueNames.includes(name)) throw new Error(`unknown option: --${name}`);
     const value = argv[++i];
-    if (value === undefined) throw new Error(`--${name} needs a value`);
+    if (value === undefined || value.startsWith('--')) throw new Error(`--${name} needs a value`);
     values.set(name, [...(values.get(name) ?? []), value]);
   }
   return { flags, values };
@@ -42,6 +46,16 @@ export function ethToWei(text: string, name: string): bigint {
 }
 
 export const showEth = (wei: bigint): string => `${formatEther(wei)} ETH (${wei} wei)`;
+
+/**
+ * The value to send when a cost shown to the operator is read again just before sending. A cost that rose
+ * is never paid on the strength of the lower figure that was shown; a cost that fell is paid as it now is.
+ */
+export function valueWithinShown(shownWei: bigint, latestWei: bigint, what: string): bigint {
+  if (latestWei > shownWei)
+    throw new Error(`${what} rose from ${showEth(shownWei)} to ${showEth(latestWei)} after it was shown. Nothing was sent; run again to see the new cost.`);
+  return latestWei;
+}
 
 /** One transaction the script is about to send, in plain words. */
 export interface PlannedTx {

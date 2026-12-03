@@ -24,13 +24,13 @@ import { Contract, getAddress, Interface } from 'ethers';
 import type { Evidence } from '../src/types.js';
 import { LEASH_DISPUTE_ABI } from '../src/court/abi.js';
 import { courtExtraData, courtProblems, readCourt } from '../src/court/chain.js';
-import { describePlan, many, one, parseArgs, showEth } from '../src/court/cli.js';
+import { describePlan, many, one, parseArgs, showEth, valueWithinShown } from '../src/court/cli.js';
 import { ARBITRUM_SEPOLIA, caseUrl, COURT, txUrl } from '../src/court/config.js';
 import { caseFields, challengeFrom, courtEvidence, leashRequestFrom } from '../src/court/filing.js';
 import { arbitrumSepoliaProvider, senderFor } from '../src/court/sender.js';
 import { checkComposedTemplate, composeTemplate, loadTemplateText, splitTemplate, type TemplateParts } from '../src/court/template.js';
 
-const args = parseArgs(process.argv.slice(2), ['send']);
+const args = parseArgs(process.argv.slice(2), ['send'], ['from', 'proposal', 'challenge', 'request-url', 'request-id', 'promise', 'reason', 'evidence', 'contract', 'rpc']);
 const send = args.flags.has('send');
 const readJson = (path: string): unknown => JSON.parse(readFileSync(path, 'utf8'));
 
@@ -161,14 +161,16 @@ if (!send) {
   process.exit(0);
 }
 
-// The fee is read again at the last moment; the contract forwards exactly the court's fee and credits
-// anything above what is needed back to the sender.
+// The cost is read again at the last moment. The total shown above is the most this run may send: if the
+// court's fee rose in between, the run stops here. If it fell, the lower cost is sent. The contract forwards
+// exactly the court's fee and refuses the filing if the fee rises again before it is mined.
 const latest = await read<{ total: bigint }>('filingCost');
-if (latest.total !== cost.total) console.log(`The filing cost changed to ${showEth(latest.total)}; sending that.`);
-if (balance < latest.total + (gas ?? 0n) * gasPrice * 2n) throw new Error(`balance too low to file: have ${showEth(balance)}`);
+const value = valueWithinShown(cost.total, latest.total, 'the filing cost');
+if (value !== cost.total) console.log(`The filing cost fell to ${showEth(value)}; sending that.`);
+if (balance < value + (gas ?? 0n) * gasPrice * 2n) throw new Error(`balance too low to file: have ${showEth(balance)}`);
 
 console.log('\nSending: challenge');
-const tx = (await contract.getFunction('challenge')(fields.requestId, fields.requestUrl, fields.promise, evidenceText, { value: latest.total })) as {
+const tx = (await contract.getFunction('challenge')(fields.requestId, fields.requestUrl, fields.promise, evidenceText, { value })) as {
   hash: string;
   wait(): Promise<{ status: number | null; logs: { address: string; topics: readonly string[]; data: string }[] } | null>;
 };

@@ -23,7 +23,7 @@ const stop = (why: string): never => {
   process.exit(2);
 };
 
-const args = parseArgs(process.argv.slice(2), []);
+const args = parseArgs(process.argv.slice(2), [], ['contract', 'dispute', 'request-id', 'rpc']);
 const contractAddress = one(args, 'contract') ?? process.env.STAKEOUT_LEASH_DISPUTE;
 if (!contractAddress) throw new Error('name the contract with --contract or STAKEOUT_LEASH_DISPUTE');
 const address = getAddress(contractAddress);

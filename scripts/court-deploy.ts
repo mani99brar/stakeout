@@ -27,19 +27,29 @@ import { SAMPLE_CASE } from '../src/court/fixture.js';
 import { arbitrumSepoliaProvider, senderFor } from '../src/court/sender.js';
 import { checkComposedTemplate, composeTemplate, loadTemplateText, splitTemplate } from '../src/court/template.js';
 
-const args = parseArgs(process.argv.slice(2), ['send']);
+const args = parseArgs(process.argv.slice(2), ['send'], ['from', 'agent-side', 'bond-per-case', 'deposit', 'delay-hours', 'post-bond', 'policy-uri', 'rpc']);
 const send = args.flags.has('send');
+const MAX_DELAY_HOURS = 720n;
 
 const provider = await arbitrumSepoliaProvider(one(args, 'rpc'));
 const sender = senderFor(provider, { send, from: one(args, 'from'), keyEnv: 'STAKEOUT_COURT_KEY' });
 
 const agentSide = getAddress(one(args, 'agent-side') ?? sender.address);
-const bondPerCase = one(args, 'bond-per-case') ? ethToWei(one(args, 'bond-per-case')!, 'bond-per-case') : DEPLOY_DEFAULTS.bondPerCaseWei;
-const deposit = one(args, 'deposit') ? ethToWei(one(args, 'deposit')!, 'deposit') : DEPLOY_DEFAULTS.challengerDepositWei;
+// A default applies only when its option is absent. An option given with an empty or malformed value is an error.
+const amount = (name: string, otherwise: bigint): bigint => {
+  const text = one(args, name);
+  return text === undefined ? otherwise : ethToWei(text, name);
+};
+const bondPerCase = amount('bond-per-case', DEPLOY_DEFAULTS.bondPerCaseWei);
+const deposit = amount('deposit', DEPLOY_DEFAULTS.challengerDepositWei);
 const delayHours = one(args, 'delay-hours');
 if (delayHours !== undefined && !/^\d+$/.test(delayHours)) throw new Error('--delay-hours must be a whole number');
+// The wait cannot be changed after deployment, and the contract accepts any number: a mistyped one would
+// leave the bond out of the agent's side's reach for good.
+if (delayHours !== undefined && BigInt(delayHours) > MAX_DELAY_HOURS)
+  throw new Error(`--delay-hours must be at most ${MAX_DELAY_HOURS} (30 days)`);
 const delaySeconds = delayHours !== undefined ? BigInt(delayHours) * 3600n : DEPLOY_DEFAULTS.bondWithdrawalDelaySeconds;
-const firstBond = one(args, 'post-bond') ? ethToWei(one(args, 'post-bond')!, 'post-bond') : bondPerCase;
+const firstBond = amount('post-bond', bondPerCase);
 const policyUri = one(args, 'policy-uri') ?? COURT.policyUri;
 if (bondPerCase === 0n || deposit === 0n) throw new Error('the bond per case and the deposit must be above zero');
 
