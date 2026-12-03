@@ -97,7 +97,7 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
   if (c1 != null && c1 < -10) take('sentiment', 20, `value locked ${c1.toFixed(1)}% in a day`);
   factors.push({
     key: 'depth',
-    finding: `${usd(tvl)} is locked in it across ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}${c7 != null ? `, ${c7 >= 0 ? '+' : ''}${c7.toFixed(1)}% in 7 days` : ''}${c1 != null ? ` and ${c1 >= 0 ? '+' : ''}${c1.toFixed(1)}% in a day` : ''}. A fall means money is leaving.`,
+    finding: `${usd(tvl)} is locked in it across ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}${c7 != null ? `, ${c7 >= 0 ? '+' : ''}${c7.toFixed(1)}% in 7 days` : ''}${c1 != null ? ` and ${c1 >= 0 ? '+' : ''}${c1.toFixed(1)}% in a day` : ''}. A fall can be money leaving or the price of what is locked falling; this figure does not tell them apart.`,
     concern: (c7 ?? 0) <= -25 ? 'high' : (c7 ?? 0) <= -10 ? 'medium' : sizePoints >= 15 ? 'medium' : 'low',
     evidence: [page, listApi],
   });

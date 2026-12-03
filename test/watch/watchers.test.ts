@@ -1,0 +1,302 @@
+import { describe, expect, it } from 'vitest';
+import type { Signal, VenueRef } from '../../src/types.js';
+import { contractWatcher, EIP1967_IMPLEMENTATION_SLOT } from '../../src/watch/contracts.js';
+import { CONTROL_EVENTS, POOL_EVENTS } from '../../src/watch/events.js';
+import { Mirror } from '../../src/watch/mirror.js';
+import { paidOut, reservesWatcher } from '../../src/watch/reserves.js';
+import { statusWatcher } from '../../src/watch/status.js';
+import { supplyWatcher } from '../../src/watch/supply.js';
+import { justBefore, keyChanges, tokenAdminWatcher } from '../../src/watch/token-admin.js';
+import { runWatchers, SeenSignals, targetFor } from '../../src/watch/watcher.js';
+import type { MirrorToken } from '../../src/watch/mirror.js';
+import { id as keccak } from 'ethers';
+import { fakeNet, KEYS, tokenRecord, txRecord, when, type Route } from './fake.js';
+
+const USDC = '0.0.456858';
+const USDT0 = '0.0.10282787';
+const POOL = '0.0.10418141';
+const SAFE = '0.0.9938995';
+const venue: VenueRef = { id: `hedera:saucerswap-v2:${POOL}`, chain: 'hedera', network: 'mainnet', kind: 'saucerswap-v2-pool', name: 'SaucerSwap V2 USDC/USDT0 0.05%', contract: POOL, tokens: [USDC, USDT0], exposure: 'steady' };
+const tokenVenue: VenueRef = { id: `hedera:token:${USDT0}`, chain: 'hedera', network: 'mainnet', kind: 'token-holding', name: 'USDT0 token', tokens: [USDT0], exposure: 'steady' };
+const target = targetFor(venue, [SAFE]);
+// 2026-12-03T12:00:00Z is 1796299200.
+const window = { since: '2026-12-03T11:55:00.000Z', until: '2026-12-03T12:00:00.000Z' };
+const T = (offset: number, nanos = '000000001') => `${1796299200 - 300 + offset}.${nanos}`;
+
+const txs = (type: string, rows: unknown[]): Route => when(['/api/v1/transactions', `transactiontype=${type}&`], { transactions: rows, links: { next: null } });
+const noTxs: Route = when(['/api/v1/transactions', 'transactiontype='], { transactions: [], links: { next: null } });
+const rel = (tokenId: string, freeze = 'UNFROZEN', kyc = 'NOT_APPLICABLE') => ({ token_id: tokenId, balance: 1_000_000, freeze_status: freeze, kyc_status: kyc });
+const mirrorOf = (routes: Route[]) => {
+  const net = fakeNet(routes);
+  return { net, mirror: new Mirror(net.http, 'mainnet') };
+};
+const only = (signals: Signal[]): Signal => {
+  expect(signals).toHaveLength(1);
+  return signals[0]!;
+};
+
+describe('token-admin watcher', () => {
+  it('raises an alarm when a freeze leaves the pool account frozen, with the record as evidence', async () => {
+    const { mirror } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), USDT0)]), noTxs, when([`/accounts/${POOL}/tokens`], { tokens: [rel(USDC), rel(USDT0, 'FROZEN')], links: { next: null } })]);
+    const s = only(await tokenAdminWatcher(mirror, [target]).poll(window));
+    expect(s.severity).toBe('alarm');
+    expect(s.id).toBe(`token-admin:${T(10)}:${venue.id}`);
+    expect(s.venueId).toBe(venue.id);
+    expect(s.summary).toContain('nothing can be withdrawn');
+    expect(s.evidence[0]!.url).toBe(`https://hashscan.io/mainnet/transaction/${T(10)}`);
+  });
+
+  it('calls a freeze of some other account routine', async () => {
+    const { mirror } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), USDT0)]), noTxs, when([`/accounts/${POOL}/tokens`], { tokens: [rel(USDC), rel(USDT0)], links: { next: null } })]);
+    expect(only(await tokenAdminWatcher(mirror, [target]).poll(window)).severity).toBe('routine');
+  });
+
+  it('cannot tell who a freeze hit for a held token, so it says unusual', async () => {
+    const { mirror } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), USDT0)]), noTxs]);
+    const s = only(await tokenAdminWatcher(mirror, [targetFor(tokenVenue)]).poll(window));
+    expect(s.severity).toBe('unusual');
+    expect(s.summary).toContain('does not name the account');
+  });
+
+  it('tells a wipe of the pool from a wipe of someone else', async () => {
+    const wipe = (account: string, ts: string) => txRecord('TOKENWIPE', ts, USDT0, { token_transfers: [{ token_id: USDT0, account, amount: -5_000_000 }] });
+    const { mirror } = mirrorOf([txs('TOKENWIPE', [wipe('0.0.777', T(5)), wipe(POOL, T(6))]), noTxs]);
+    const out = await tokenAdminWatcher(mirror, [target]).poll(window);
+    expect(out.map((s) => s.severity)).toEqual(['routine', 'alarm']);
+    expect(out[1]!.summary).toContain(`wiped from the pool account ${POOL}`);
+  });
+
+  it('raises an alarm when a wipe hits the agent itself', async () => {
+    const { mirror } = mirrorOf([txs('TOKENWIPE', [txRecord('TOKENWIPE', T(5), USDT0, { token_transfers: [{ token_id: USDT0, account: '0.0.11717768', amount: -1 }] })]), noTxs]);
+    expect(only(await tokenAdminWatcher(mirror, [targetFor(tokenVenue)], { ownAccounts: ['0.0.11717768'] }).poll(window)).severity).toBe('alarm');
+  });
+
+  it('alarms on a pause and on a deletion, and ignores failed transactions and other tokens', async () => {
+    const { mirror } = mirrorOf([
+      txs('TOKENPAUSE', [txRecord('TOKENPAUSE', T(1), USDT0), txRecord('TOKENPAUSE', T(2), USDT0, { result: 'INVALID_SIGNATURE' }), txRecord('TOKENPAUSE', T(3), '0.0.5')]),
+      txs('TOKENDELETION', [txRecord('TOKENDELETION', T(4), USDC)]),
+      noTxs,
+    ]);
+    const out = await tokenAdminWatcher(mirror, [target]).poll(window);
+    expect(out.map((s) => [s.severity, s.at])).toEqual([
+      ['alarm', '2026-12-03T11:55:04.000Z'],
+      ['alarm', '2026-12-03T11:55:01.000Z'],
+    ]);
+  });
+
+  it('compares keys before and after an update', async () => {
+    const before = tokenRecord(USDT0, 'USDT0', { admin_key: KEYS.threeOfFive, freeze_key: KEYS.threeOfFive });
+    const rotated = tokenRecord(USDT0, 'USDT0', { admin_key: KEYS.threeOfFive, freeze_key: KEYS.twoOfFour });
+    const routes = (after: Record<string, unknown>): Route[] => [
+      txs('TOKENUPDATE', [txRecord('TOKENUPDATE', T(20), USDT0)]),
+      noTxs,
+      when([`/tokens/${USDT0}`, `timestamp=lte:${justBefore(T(20))}`], before),
+      when([`/tokens/${USDT0}`, `timestamp=lte:${T(20)}`], after),
+    ];
+    const weaker = only(await tokenAdminWatcher(mirrorOf(routes(rotated)).mirror, [target]).poll(window));
+    expect(weaker.severity).toBe('alarm');
+    expect(weaker.summary).toContain('freeze: 3-of-5 keys -> 2-of-4 keys');
+    const same = only(await tokenAdminWatcher(mirrorOf(routes(before)).mirror, [target]).poll(window));
+    expect(same.severity).toBe('routine');
+  });
+
+  it('judges key changes by how many signers are needed', () => {
+    const a = tokenRecord(USDC, 'USDC', { admin_key: KEYS.twoOfFour }) as unknown as MirrorToken;
+    const stronger = tokenRecord(USDC, 'USDC', { admin_key: KEYS.threeOfFive }) as unknown as MirrorToken;
+    const single = tokenRecord(USDC, 'USDC', { admin_key: KEYS.single }) as unknown as MirrorToken;
+    expect(keyChanges(a, a)).toEqual([]);
+    expect(keyChanges(a, stronger)).toEqual([{ key: 'admin', before: '2-of-4 keys', after: '3-of-5 keys', weaker: false }]);
+    expect(keyChanges(a, single)[0]!.weaker).toBe(true);
+    expect(justBefore('1796299200.000000000')).toBe('1796299199.999999999');
+  });
+
+  it('gives the same ids for the same records, so nothing is counted twice', async () => {
+    const routes = [txs('TOKENPAUSE', [txRecord('TOKENPAUSE', T(1), USDT0)]), noTxs];
+    const seen = new SeenSignals();
+    const first = await runWatchers([tokenAdminWatcher(mirrorOf(routes).mirror, [target])], window, seen);
+    const again = await runWatchers([tokenAdminWatcher(mirrorOf(routes).mirror, [target])], { since: '2026-12-03T11:50:00.000Z', until: window.until }, seen);
+    expect(first.signals).toHaveLength(1);
+    expect(again.signals).toHaveLength(0);
+    expect(seen.size).toBe(1);
+  });
+
+  it('says so when there were more records than it read', async () => {
+    const { mirror } = mirrorOf([
+      when(['/api/v1/transactions', 'transactiontype=TOKENWIPE&'], { transactions: [txRecord('TOKENWIPE', T(1), '0.0.5')], links: { next: '/api/v1/transactions?transactiontype=TOKENWIPE&limit=100&order=asc&timestamp=gt:1' } }),
+      noTxs,
+    ]);
+    const s = only(await tokenAdminWatcher(mirror, [target]).poll(window));
+    expect(s.id).toBe(`token-admin:unread:TOKENWIPE:${T(1)}`);
+    expect(s.severity).toBe('unusual');
+  });
+});
+
+describe('supply watcher', () => {
+  it('reports a jump once, by the two figures it saw', async () => {
+    let supply = 1_000_000n;
+    const { mirror } = mirrorOf([when([`/tokens/${USDT0}`], () => tokenRecord(USDT0, 'USDT0', { total_supply: String(supply) })), when([`/tokens/${USDC}`], tokenRecord(USDC, 'USDC'))]);
+    const w = supplyWatcher(mirror, [target]);
+    expect(await w.poll(window)).toEqual([]); // the first look only sets the baseline
+    supply = 1_010_000n; // +1%: below the line
+    expect(await w.poll(window)).toEqual([]);
+    supply = 1_300_000n; // +28.7%
+    const s = only(await w.poll(window));
+    expect(s.severity).toBe('alarm');
+    expect(s.id).toBe(`token-supply:${USDT0}:1010000-1300000:${venue.id}`);
+    expect(await w.poll(window)).toEqual([]);
+    supply = 1_200_000n; // a burn is worth a look, not an alarm
+    expect(only(await w.poll(window)).severity).toBe('unusual');
+  });
+});
+
+const word = (v: bigint): string => (v < 0n ? (1n << 256n) + v : v).toString(16).padStart(64, '0');
+const log = (ts: string, topic: string, words: bigint[], index = 0) => ({ address: '0x', contract_id: POOL, timestamp: ts, index, topics: [topic], data: `0x${words.map(word).join('')}` });
+
+describe('pool events', () => {
+  it('hashes the event signatures the live pools emit', () => {
+    expect(POOL_EVENTS.swap).toBe('0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67');
+    expect(POOL_EVENTS.collect).toBe('0x70935338e69775456a85ddef226c395fb668b63fa0115f5f20610b388e6ca9c0');
+    expect(POOL_EVENTS.burn).toBe('0x0c396cd989a39f4459b5fa1aed6a9a8dcdbc45908acfd67e028cd568da98982c');
+    expect(POOL_EVENTS.mint).toBe('0x7a53080ba414158be7ec69b987b5fb7d07dee101fe85488f0853ae16239d0bde');
+  });
+
+  it('reads what each event paid out of the pool', () => {
+    // A real swap log from the USDC/HBAR pool: the pool received 398.144303 USDC and paid 8,000 HBAR.
+    const real = { address: '0x', contract_id: POOL, timestamp: '1.0', index: 4, topics: [POOL_EVENTS.swap], data: '0x0000000000000000000000000000000000000000000000000000000017bb332fffffffffffffffffffffffffffffffffffffffffffffffffffffff45bc48c000' + '0'.repeat(192) };
+    expect(paidOut(real)).toEqual([0n, 800000000000n]);
+    expect(paidOut(log('1.0', POOL_EVENTS.collect, [123n, 7n, 9n]))).toEqual([7n, 9n]);
+    expect(paidOut(log('1.0', POOL_EVENTS.collectProtocol, [3n, 4n]))).toEqual([3n, 4n]);
+    expect(paidOut(log('1.0', POOL_EVENTS.flash, [50n, 0n, 1n, 0n]))).toEqual([50n, 0n]);
+    expect(paidOut(log('1.0', POOL_EVENTS.burn, [1n, 5n, 5n]))).toEqual([0n, 0n]); // a burn alone moves nothing
+    expect(paidOut(log('1.0', POOL_EVENTS.mint, [1n, 1n, 5n, 5n]))).toEqual([0n, 0n]);
+  });
+});
+
+describe('reserves watcher', () => {
+  const child = (ts: string, parent: string, token: string, amount: number) => txRecord('CRYPTOTRANSFER', ts, null, { nonce: 1, parent_consensus_timestamp: parent, token_transfers: [{ token_id: token, account: POOL, amount }, { token_id: token, account: '0.0.777', amount: -amount }] });
+  const setup = (transactions: unknown[], logs: unknown[], more: { txNext?: string } = {}) =>
+    mirrorOf([
+      when(['/api/v1/transactions', `account.id=${POOL}`], { transactions, links: { next: more.txNext ?? null } }),
+      when([`/contracts/${POOL}/results/logs`], { logs, links: { next: null } }),
+    ]);
+
+  it('stays quiet when a swap accounts for what left', async () => {
+    const parent = T(30);
+    const { mirror } = setup([child(T(30, '000000002'), parent, USDC, 400_000_000), child(T(30, '000000003'), parent, USDT0, -399_000_000)], [log(parent, POOL_EVENTS.swap, [400_000_000n, -399_000_000n])]);
+    expect(await reservesWatcher(mirror, [target]).poll(window)).toEqual([]);
+  });
+
+  it('raises an alarm when tokens leave with no event behind them', async () => {
+    const parent = T(40);
+    const { mirror } = setup([child(T(40, '000000005'), parent, USDC, -250_000_000_000)], []);
+    const s = only(await reservesWatcher(mirror, [target]).poll(window));
+    expect(s.severity).toBe('alarm');
+    expect(s.id).toBe(`pool-reserves:${POOL}:${parent}:${USDC}`);
+    expect(s.summary).toContain('no swap, collect or flash event');
+    expect(s.evidence[0]!.url).toBe(`https://hashscan.io/mainnet/transaction/${parent}`);
+  });
+
+  it('is not fooled by an event in a different transaction', async () => {
+    const { mirror } = setup([child(T(40, '000000005'), T(40), USDC, -1_000_000)], [log(T(41), POOL_EVENTS.swap, [-1_000_000n, 1_000_000n])]);
+    expect(only(await reservesWatcher(mirror, [target]).poll(window)).severity).toBe('alarm');
+  });
+
+  it('reports more leaving than the events account for', async () => {
+    const parent = T(50);
+    const { mirror } = setup([child(T(50, '000000002'), parent, USDT0, -900_000_000)], [log(parent, POOL_EVENTS.collect, [1n, 0n, 100_000_000n])]);
+    const s = only(await reservesWatcher(mirror, [target]).poll(window));
+    expect(s.severity).toBe('unusual');
+    expect(s.summary).toContain('account for only 100000000');
+  });
+
+  it('adds up several payouts in one transaction and allows rounding dust', async () => {
+    const parent = T(60);
+    const { mirror } = setup(
+      [child(T(60, '000000002'), parent, USDC, -1_000_000), child(T(60, '000000003'), parent, USDC, -2_000_050)],
+      [log(parent, POOL_EVENTS.swap, [-1_000_000n, 5n], 0), log(parent, POOL_EVENTS.collect, [1n, 2_000_000n, 0n], 1)],
+    );
+    expect(await reservesWatcher(mirror, [target]).poll(window)).toEqual([]);
+  });
+
+  it('ignores failed transactions and money coming in', async () => {
+    const { mirror } = setup([{ ...child(T(70, '000000002'), T(70), USDC, -5_000_000), result: 'CONTRACT_REVERT_EXECUTED' }, child(T(71, '000000002'), T(71), USDC, 5_000_000)], []);
+    expect(await reservesWatcher(mirror, [target]).poll(window)).toEqual([]);
+  });
+
+  it('says so when the window held more records than it read', async () => {
+    const { mirror } = setup([child(T(80, '000000002'), T(80), USDC, 1)], [], { txNext: `/api/v1/transactions?account.id=${POOL}&timestamp=gt:${T(80, '000000002')}` });
+    const s = only(await reservesWatcher(mirror, [target], { maxPages: 1 }).poll(window));
+    expect(s.id).toBe(`pool-reserves:unread:${POOL}:${T(80, '000000002')}`);
+  });
+});
+
+describe('contract watcher', () => {
+  const noLogs: Route = when(['/results/logs'], { logs: [], links: { next: null } });
+  const noSlot: Route = when(['/state'], { state: [], links: { next: null } });
+
+  it('raises an alarm when a proxy implementation changes inside the window', async () => {
+    const slot = { slot: EIP1967_IMPLEMENTATION_SLOT, value: `0x${'0'.repeat(24)}${'ab'.repeat(20)}`, timestamp: T(100) };
+    const { mirror } = mirrorOf([noTxs, when([`/contracts/${SAFE}/state`], { state: [slot], links: { next: null } }), noSlot, noLogs]);
+    const s = only(await contractWatcher(mirror, [target]).poll(window));
+    expect(s.severity).toBe('alarm');
+    expect(s.id).toBe(`contract-change:code:${SAFE}:${T(100)}:${venue.id}`);
+    expect(s.summary).toContain(`0x${'ab'.repeat(20)}`);
+  });
+
+  it('ignores an implementation set before the window', async () => {
+    const slot = { slot: EIP1967_IMPLEMENTATION_SLOT, value: `0x${'1'.repeat(64)}`, timestamp: '1771313539.576434000' };
+    const { mirror } = mirrorOf([noTxs, when(['/state'], { state: [slot], links: { next: null } }), noLogs]);
+    expect(await contractWatcher(mirror, [target]).poll(window)).toEqual([]);
+  });
+
+  it('reports control events of key-holding contracts, and does not read a pool\'s trade logs', async () => {
+    const paused = { contract_id: SAFE, timestamp: T(120), index: 3, topics: [keccak('Paused(address)')], data: '0x' };
+    const executed = { contract_id: SAFE, timestamp: T(121), index: 0, topics: [keccak('ExecutionSuccess(bytes32,uint256)')], data: '0x' };
+    const other = { contract_id: SAFE, timestamp: T(122), index: 0, topics: [keccak('Transfer(address,address,uint256)')], data: '0x' };
+    const { net, mirror } = mirrorOf([noTxs, noSlot, when([`/contracts/${SAFE}/results/logs`], { logs: [paused, executed, other], links: { next: null } })]);
+    const out = await contractWatcher(mirror, [target]).poll(window);
+    expect(out.map((s) => s.severity)).toEqual(['alarm', 'routine']);
+    expect(out[0]!.id).toBe(`contract-change:event:${SAFE}:${T(120)}:3:${venue.id}`);
+    expect(net.calls.some((c) => c.url.includes(`/contracts/${POOL}/results/logs`))).toBe(false);
+    expect(Object.keys(CONTROL_EVENTS)).toContain('0xbc7cd75a20ee27fd9adebab32041f755214dbc6bffa90cc0225b39da2e5c2d3b'); // Upgraded(address)
+  });
+
+  it('reports a deleted contract as an alarm and a settings update as unusual', async () => {
+    const { mirror } = mirrorOf([txs('CONTRACTDELETEINSTANCE', [txRecord('CONTRACTDELETEINSTANCE', T(5), POOL)]), txs('CONTRACTUPDATEINSTANCE', [txRecord('CONTRACTUPDATEINSTANCE', T(6), SAFE), txRecord('CONTRACTUPDATEINSTANCE', T(7), '0.0.1')]), noSlot, noLogs]);
+    const out = await contractWatcher(mirror, [target]).poll(window);
+    expect(out.map((s) => s.severity).sort()).toEqual(['alarm', 'unusual']);
+  });
+});
+
+describe('status watcher', () => {
+  const incident = (id: string, over: Record<string, unknown>) => ({ id, name: 'Mainnet consensus delayed', status: 'investigating', impact: 'major', created_at: '2026-12-03T11:56:00Z', updated_at: '2026-12-03T11:57:00Z', resolved_at: null, shortlink: `https://stspg.io/${id}`, incident_updates: [{ id: 'u1', status: 'investigating', body: '', created_at: '2026-12-03T11:57:00Z', affected_components: [{ name: 'Hedera Mainnet | Network Uptime' }] }], ...over });
+  const routes = (incidents: unknown[]): Route[] => [when(['status.hedera.com/api/v2/incidents.json'], { incidents }), when(['scheduled-maintenances/upcoming.json'], { scheduled_maintenances: [] })];
+
+  it('reports each update once, graded by impact, and leaves other networks out', async () => {
+    const net = fakeNet(
+      routes([
+        incident('abc', {}),
+        incident('tst', { name: 'Testnet reset', incident_updates: [{ id: 'u9', status: 'investigating', body: '', created_at: '2026-12-03T11:57:00Z', affected_components: [{ name: 'Hedera Testnet' }] }] }),
+        incident('old', { incident_updates: [{ id: 'u0', status: 'resolved', body: '', created_at: '2026-05-20T18:38:48Z' }], status: 'resolved' }),
+        incident('min', { impact: 'minor', name: 'Mirror node slow', incident_updates: [{ id: 'u2', status: 'monitoring', body: '', created_at: '2026-12-03T11:58:00Z' }], status: 'monitoring' }),
+      ]),
+    );
+    const out = await statusWatcher(net.http, 'mainnet').poll(window);
+    expect(out.map((s) => [s.id, s.severity])).toEqual([
+      ['hedera-status:abc:u1', 'alarm'],
+      ['hedera-status:min:u2', 'unusual'],
+    ]);
+    expect(out[0]!.venueId).toBeUndefined();
+    expect(out[0]!.evidence[0]!.url).toBe('https://stspg.io/abc');
+  });
+});
+
+describe('runWatchers', () => {
+  it('keeps going when one watcher cannot read, and names it', async () => {
+    const good = { name: 'good', poll: async (): Promise<Signal[]> => [{ id: 'good:1', at: window.until, watcher: 'good', severity: 'routine', summary: 'x', evidence: [] }] };
+    const bad = { name: 'bad', poll: async (): Promise<Signal[]> => Promise.reject(new Error('mirror node down')) };
+    const run = await runWatchers([good, bad], window);
+    expect(run.signals).toHaveLength(1);
+    expect(run.failed).toEqual([{ watcher: 'bad', error: 'mirror node down' }]);
+  });
+});

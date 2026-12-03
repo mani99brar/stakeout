@@ -1,0 +1,175 @@
+// profile() end to end against a stand-in for the mirror node, SaucerSwap's API, DefiLlama,
+// the news feeds and the status page. The stand-in answers 404 for anything it does not know
+// and 400 for a contract call that reverts, as the real services do.
+import { id as keccak } from 'ethers';
+import { describe, expect, it } from 'vitest';
+import { longZero } from '../../src/config.js';
+import { collectFacts, hasSelector, talkTargetFor, watchTargetFor } from '../../src/profile/collect.js';
+import { makeReaders, profile } from '../../src/profile/profile.js';
+import { discoverVenues, findVenue } from '../../src/watch/discover.js';
+import { contractKeyOf, fakeNet, KEYS, tokenRecord, when, type Route } from '../watch/fake.js';
+
+const USDC = '0.0.456858';
+const USDT0 = '0.0.10282787';
+const POOL = '0.0.10418141';
+const SAFE = '0.0.9938995';
+const OFT = '0.0.10282786';
+const SAFE_ADDR = '0x2ba553f06b26efe2a3eddc4f3e20c7db9b09797f';
+const POOL_ADDR = longZero(POOL);
+const sel = (sig: string): string => keccak(sig).slice(0, 10);
+const word = (v: bigint | number): string => BigInt(v).toString(16).padStart(64, '0');
+const reverted = (): Response => new Response(JSON.stringify({ _status: { messages: [{ message: 'CONTRACT_REVERT_EXECUTED', detail: '', data: '0x' }] } }), { status: 400 });
+
+const saucerToken = (id: string, symbol: string, priceUsd: number) => ({ id, name: symbol, symbol, decimals: 6, priceUsd });
+const dayBars = (tvl: (i: number) => number) => {
+  const end = Date.parse('2026-12-03T00:00:00Z') / 1000;
+  return Array.from({ length: 12 }, (_, i) => ({ poolId: 49, startTimestampSeconds: end - (12 - i) * 86_400, timestampSeconds: end - (11 - i) * 86_400, close: 1.0004, volumeUsd: '3300.5', tvlUsd: String(tvl(i)) }));
+};
+
+interface World {
+  usdt0Frozen?: boolean;
+  usdt0Paused?: boolean;
+  tvl?: (i: number) => number;
+  usdt0Price?: number;
+  llamaDown?: boolean;
+}
+
+function routes(w: World = {}): Route[] {
+  const call: Route = when(['/api/v1/contracts/call'], (_u, body) => {
+    const { data, to } = JSON.parse(body ?? '{}') as { data: string; to: string };
+    if (data === sel('getThreshold()')) return to === SAFE_ADDR ? { result: `0x${word(3)}` } : reverted();
+    if (data === sel('getOwners()')) return to === SAFE_ADDR ? { result: `0x${word(32)}${word(5)}${word(1).repeat(5)}` } : reverted();
+    if (data === sel('slot0()') && to === POOL_ADDR) return { result: `0x${word(2n ** 96n + 2n ** 96n / 5000n)}${word(4)}${word(0)}${word(1)}${word(1)}${word(0x66)}${word(1)}` };
+    if (data === sel('liquidity()') && to === POOL_ADDR) return { result: `0x${word(508_540_300_883_311n)}` };
+    if (data === sel('owner()')) return { result: `0x${word(0x103179)}` };
+    return reverted();
+  });
+  return [
+    when(['api.saucerswap.finance/v2/pools/conversionRates/49'], dayBars(w.tvl ?? (() => 270_000))),
+    when(['api.saucerswap.finance/v2/pools/'], [{ id: 49, contractId: POOL, tokenA: saucerToken(USDC, 'USDC', 1.002), tokenB: saucerToken(USDT0, 'USDT0', 1.001), amountA: '154262402462', amountB: '114187315768', fee: 500, sqrtRatioX96: String(2n ** 96n), tickCurrent: 4, liquidity: '508540300883311' }]),
+    when(['api.saucerswap.finance/tokens/'], [saucerToken(USDC, 'USDC', 1.002), saucerToken(USDT0, 'USDT0', w.usdt0Price ?? 1.001)]),
+    when([`/api/v1/tokens/${USDC}`], tokenRecord(USDC, 'USDC', { admin_key: KEYS.twoOfFour, freeze_key: KEYS.twoOfFour, supply_key: KEYS.twoOfFour })),
+    when([`/api/v1/tokens/${USDT0}`], tokenRecord(USDT0, 'USDT0', { admin_key: KEYS.safeContract, freeze_key: KEYS.safeContract, wipe_key: KEYS.safeContract, supply_key: { _type: 'ProtobufEncoded', key: '0a0518a2cef304' }, pause_status: w.usdt0Paused ? 'PAUSED' : 'NOT_APPLICABLE' })),
+    when([`/api/v1/contracts/${SAFE}/state`], { state: [], links: { next: null } }),
+    when([`/api/v1/contracts/${OFT}/state`], { state: [{ slot: '0x36', value: `0x${'0'.repeat(24)}bd3c51411852a1e3ab545fd0bcaf22a3e32d553e`, timestamp: '1771313539.576434000' }], links: { next: null } }),
+    when([`/api/v1/contracts/${POOL}/state`], { state: [], links: { next: null } }),
+    call,
+    when([`/api/v1/contracts/${SAFE}`], { contract_id: SAFE, evm_address: SAFE_ADDR, deleted: false, admin_key: KEYS.safeContract, created_timestamp: '1758277729.953349507', runtime_bytecode: '0x6080' }),
+    when([`/api/v1/contracts/${OFT}`], { contract_id: OFT, evm_address: '0xe3119e23fc2371d1e6b01775ba312035425a53d6', deleted: false, admin_key: null, created_timestamp: '1771313539.576434000', runtime_bytecode: '0x6080' }),
+    when([`/api/v1/contracts/${POOL}`], { contract_id: POOL, evm_address: POOL_ADDR, deleted: false, admin_key: contractKeyOf(POOL), created_timestamp: '1774000000.000000000', runtime_bytecode: `0x608063${sel('swap(address,bool,int256,uint160,bytes)').slice(2)}` }),
+    when([`/api/v1/accounts/${POOL}/tokens`], {
+      tokens: [
+        { token_id: USDC, balance: 154_262_402_462, freeze_status: 'UNFROZEN', kyc_status: 'NOT_APPLICABLE' },
+        { token_id: USDT0, balance: 114_187_315_768, freeze_status: w.usdt0Frozen ? 'FROZEN' : 'UNFROZEN', kyc_status: 'NOT_APPLICABLE' },
+      ],
+      links: { next: null },
+    }),
+    when(['/api/v1/accounts/0.0.1061241'], { account: '0.0.1061241', evm_address: '0x0000000000000000000000000000000000103179', deleted: false, key: KEYS.single }),
+    when(['api.llama.fi/protocols'], () => (w.llamaDown ? new Response('down', { status: 404 }) : [{ id: '5966', name: 'SaucerSwap V2', slug: 'saucerswap-v2', address: 'hedera:0.0.731861', category: 'Dexs', chains: ['Hedera'], audits: '0', parentProtocol: 'parent#saucerswap', tvl: 11_158_542, change_1d: -2.5, change_7d: -7.7 }])),
+    when(['api.llama.fi/hacks'], () => (w.llamaDown ? new Response('down', { status: 404 }) : [{ date: 1678406400, name: 'Hedera', classification: 'Access Control', technique: 'Improper Access Control', amount: 600_000, chain: ['Hedera'], defillamaId: null }])),
+    when(['coins.llama.fi/prices/current/'], { coins: { 'hedera:0x000000000000000000000000000000000006f89a': { price: 0.9998, timestamp: 1796299000, confidence: 0.99 }, 'hedera:0x00000000000000000000000000000000009ce723': { price: w.usdt0Price ?? 0.9985, timestamp: 1796299000, confidence: 0.99 } } }),
+    when(['status.hedera.com/api/v2/incidents.json'], { incidents: [] }),
+    when(['status.hedera.com/api/v2/scheduled-maintenances/upcoming.json'], { scheduled_maintenances: [] }),
+    when(['/rss'], '<rss version="2.0"><channel></channel></rss>'),
+  ];
+}
+
+async function run(w: World = {}) {
+  const net = fakeNet(routes(w));
+  const readers = makeReaders('mainnet', { http: net.http, now: () => net.clock.now });
+  const venue = findVenue(await discoverVenues(readers.saucer), POOL)!;
+  return { net, readers, venue, profile: await profile(venue, readers) };
+}
+
+describe('profile of a dollar-to-dollar pool', () => {
+  it('reads keys, contracts, reserves and history into a graded profile', async () => {
+    const { profile: p, venue } = await run();
+    expect(venue.id).toBe(`hedera:saucerswap-v2:${POOL}`);
+    expect(p.venue.exposure).toBe('steady');
+    expect(p.grade).not.toBe('D');
+    expect(p.at.slice(0, 16)).toBe('2026-12-03T12:00');
+    const usdt0 = p.factors.find((f) => f.key === 'token-admin-keys' && f.finding.includes('USDT0'))!;
+    expect(usdt0.finding).toContain(`wipe (can remove the token from any account): contract ${SAFE}, a multisig needing 3 of 5 owners`);
+    expect(usdt0.finding).toContain(`supply (can mint and burn): contract ${OFT}, an upgradable proxy`);
+    expect(usdt0.concern).toBe('high');
+    const control = p.factors.find((f) => f.key === 'contract-control')!;
+    expect(control.finding).toContain('Its Hedera admin key is the contract itself');
+    expect(control.finding).toContain('account 0.0.1061241, held by one ED25519 key');
+    expect(p.factors.find((f) => f.key === 'network')!.finding).toContain('$600k on 2023-03-10');
+    expect(p.factors.find((f) => f.key === 'peg' && f.finding.includes('holds its dollar'))!.finding).toContain('USDT0 holds its dollar: $0.9985');
+    expect(p.estimates.tvlUsd).toBe(Math.round(154_262.402462 * 1.002 + 114_187.315768 * 1.001));
+    expect(p.stakeNote).toBe('I have no money there; this is a read, not a stake.');
+    expect(p.sourcesDown).toEqual([]);
+    expect(p.factors.some((f) => f.finding.includes('could not be read and were scored with caution'))).toBe(false);
+    expect(p.factors.find((f) => f.key === 'activity' && f.finding.includes('Fee income'))!.finding).toContain('liquidity providers keep 83%');
+  });
+
+  it('grades D when the pool account is frozen, and shows the record', async () => {
+    const { profile: p } = await run({ usdt0Frozen: true });
+    expect(p.grade).toBe('D');
+    const f = p.factors[0]!;
+    expect(f).toMatchObject({ key: 'pause-state', concern: 'blocking' });
+    expect(f.finding).toContain(`The pool's account is frozen for USDT0 (${USDT0})`);
+    expect(f.evidence.map((e) => e.url)).toContain(`https://mainnet-public.mirrornode.hedera.com/api/v1/accounts/${POOL}/tokens`);
+  });
+
+  it('grades D when a token is paused, when one loses its dollar, and when liquidity collapses', async () => {
+    expect((await run({ usdt0Paused: true })).profile.grade).toBe('D');
+    const depeg = (await run({ usdt0Price: 0.93 })).profile;
+    expect(depeg.grade).toBe('D');
+    expect(depeg.factors[0]!.finding).toContain('trades at $0.9300, 7.0% off');
+    const drainedPool = (await run({ tvl: (i) => (i < 8 ? 270_000 : 90_000) })).profile;
+    expect(drainedPool.grade).toBe('D');
+    expect(drainedPool.factors[0]!.finding).toContain('the venue is being drained');
+  });
+
+  it('still grades when DefiLlama is down, and says what it could not read', async () => {
+    const { profile: p } = await run({ llamaDown: true });
+    expect(p.sourcesDown).toEqual(['defillama-hacks', 'defillama-protocols']);
+    expect(p.factors.find((f) => f.key === 'history' && f.finding.includes('could not be read'))).toBeDefined();
+  });
+
+  it('adds the agent\'s own stake when it is told of one', async () => {
+    const net = fakeNet(routes());
+    const readers = makeReaders('mainnet', { http: net.http, now: () => net.clock.now });
+    const venue = findVenue(await discoverVenues(readers.saucer), POOL)!;
+    const p = await profile(venue, { ...readers, positions: [{ venueId: venue.id, at: '2026-12-03T11:00:00Z', open: true, holdings: [], unclaimed: [], valueUsd: 500 }] });
+    expect(p.hasStake).toBe(true);
+  });
+
+  it('stays gentle: SaucerSwap calls at least 2 s apart, mirror calls under 10 a second, repeats from cache', async () => {
+    const { net, readers, venue } = await run();
+    const saucer = net.calls.filter((c) => c.url.includes('saucerswap.finance'));
+    expect(saucer.length).toBeLessThanOrEqual(3);
+    for (let i = 1; i < saucer.length; i++) expect(saucer[i]!.at - saucer[i - 1]!.at).toBeGreaterThanOrEqual(2_000);
+    const mirror = net.calls.filter((c) => c.url.includes('mirrornode'));
+    for (let i = 1; i < mirror.length; i++) expect(mirror[i]!.at - mirror[i - 1]!.at).toBeGreaterThanOrEqual(110);
+    const before = net.calls.length;
+    await profile(venue, readers);
+    expect(net.calls.slice(before).map((c) => c.url)).toEqual([]);
+  });
+
+  it('refuses a venue it cannot read instead of guessing', async () => {
+    const { readers, venue } = await run();
+    await expect(profile({ ...venue, id: 'base:aave-v3:usdc', chain: 'base' }, readers)).rejects.toThrow(/profileExternal/);
+    await expect(profile({ ...venue, contract: '0.0.1' }, readers)).rejects.toThrow(/does not match/);
+    await expect(profile({ ...venue, id: 'hedera:saucerswap-v2:0.0.999', contract: '0.0.999', tokens: ['0.0.997', '0.0.998'] }, readers)).rejects.toThrow();
+  });
+
+  it('works out what the watchers should follow', async () => {
+    const { readers, venue } = await run();
+    const facts = await collectFacts(venue, readers);
+    expect(watchTargetFor(facts)).toMatchObject({ poolAccount: POOL, tokens: [USDC, USDT0] });
+    expect(watchTargetFor(facts).contracts.sort()).toEqual([POOL, SAFE, OFT, '0.0.3946833'].sort());
+    expect(talkTargetFor(facts)).toEqual({ venueId: venue.id, words: ['saucerswap', 'usdt0'], protocolIds: ['5966'] });
+  });
+});
+
+describe('hasSelector', () => {
+  it('finds a function selector pushed in bytecode', () => {
+    const pause = keccak('pause()').slice(0, 10);
+    expect(hasSelector(`0x6080604052 63${pause.slice(2)} 14`.replace(/ /g, ''), [pause])).toBe(true);
+    expect(hasSelector('0x6080604052', [pause])).toBe(false);
+    expect(hasSelector(undefined, [pause])).toBe(false);
+  });
+});

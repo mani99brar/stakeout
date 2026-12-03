@@ -128,7 +128,8 @@ function tokenKeys(t: TokenFacts): Finding {
     if (h.contract) evidence.push(...contractEvidence(h.contract));
   }
   points = round1(Math.min(points, TOKEN_PENALTY_CAP));
-  const concern = concernFromPoints(points, [4, 12, TOKEN_PENALTY_CAP]);
+  // One signer holding the admin key alone (12 points) already rates high.
+  const concern = concernFromPoints(points, [4, 11.9, TOKEN_PENALTY_CAP]);
   const finding =
     held.length === 0
       ? `${t.symbol} (${t.id}) has no keys at all: nobody can freeze, wipe, pause, mint or change it.`

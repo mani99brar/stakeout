@@ -61,9 +61,7 @@ export function reservesWatcher(mirror: Mirror, targets: WatchTarget[], opts: Re
       }
     }
     const roots = [...left.keys()].sort(cmpTs);
-    if (roots.length === 0) return out;
-
-    const logs = await mirror.logs(pool, roots[0]!, roots[roots.length - 1]!, maxPages);
+    const logs = roots.length ? await mirror.logs(pool, roots[0]!, roots[roots.length - 1]!, maxPages) : { rows: [], truncated: false };
     const explained = new Map<string, { paid: [bigint, bigint]; events: number }>();
     for (const log of logs.rows) {
       const paid = paidOut(log);
