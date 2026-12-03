@@ -44,6 +44,8 @@ const getJson = httpGetJson();
 // The account that is paid must exist, and for a token price it must be able to receive that token.
 const account = await getJson(`${NETWORKS[network].mirror}/api/v1/accounts/${payTo}?transactions=false`);
 if (account.status !== 200 || field(account.json, 'deleted') === true) throw new Error(`${payTo} is not a live account on ${network}`);
+// The shop holds no key, so it cannot countersign an incoming transfer.
+if (field(account.json, 'receiver_sig_required') === true) throw new Error(`${payTo} requires its own signature to receive a transfer, so no payment to it can settle`);
 if (price.asset !== HBAR_ASSET) {
   const held = asArray(field(field(account.json, 'balance'), 'tokens')).some((t) => field(t, 'token_id') === price.asset);
   const slots = field(account.json, 'max_automatic_token_associations');
