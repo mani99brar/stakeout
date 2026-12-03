@@ -10,18 +10,26 @@ const CHUNK = 1024;
 interface FakeTopicState {
   submitKeyHolder?: string; // the only account that may write, when set
   rows: MirrorRow[];
+  memo?: string;
+  adminKey?: string;
+}
+
+interface FakeAccount {
+  memo: string;
+  key: string; // compressed secp256k1 public key, hex
 }
 
 export class FakeHedera {
   readonly topics = new Map<string, FakeTopicState>();
+  readonly accounts = new Map<string, FakeAccount>();
   readonly requests: string[] = []; // every mirror path asked for, for assertions
   private clockNs = 1_796_342_400_000_000_000n; // 4 Dec 2026 00:00:00 UTC
   private validStart = 0;
   failNext: number[] = []; // HTTP statuses the mirror answers with before it recovers
   hiddenRows = 0; // newest rows the mirror has not ingested yet (mirror lag)
 
-  createTopic(id: string, submitKeyHolder?: string): void {
-    this.topics.set(id, { rows: [], ...(submitKeyHolder ? { submitKeyHolder } : {}) });
+  createTopic(id: string, submitKeyHolder?: string, info: { memo?: string; adminKey?: string } = {}): void {
+    this.topics.set(id, { rows: [], ...(submitKeyHolder ? { submitKeyHolder } : {}), ...info });
   }
 
   /** Moves the consensus clock forward. */
@@ -103,6 +111,26 @@ export class FakeHedera {
 
     if (pathname === '/api/v1/blocks') {
       return answer(200, { blocks: [{ number: 1, timestamp: { from: this.now, to: this.now } }] });
+    }
+
+    const account = /^\/api\/v1\/accounts\/(\d+\.\d+\.\d+)$/.exec(pathname);
+    if (account) {
+      const found = this.accounts.get(account[1]!);
+      if (!found) return answer(404, { _status: { messages: [{ message: 'Not found' }] } });
+      return answer(200, { account: account[1], memo: found.memo, key: { _type: 'ECDSA_SECP256K1', key: found.key } });
+    }
+
+    const info = /^\/api\/v1\/topics\/(\d+\.\d+\.\d+)$/.exec(pathname);
+    if (info) {
+      const topic = this.topics.get(info[1]!);
+      if (!topic) return answer(404, { _status: { messages: [{ message: 'Not found' }] } });
+      const holder = topic.submitKeyHolder ? this.accounts.get(topic.submitKeyHolder) : undefined;
+      return answer(200, {
+        topic_id: info[1],
+        memo: topic.memo ?? '',
+        admin_key: topic.adminKey ? { _type: 'ECDSA_SECP256K1', key: topic.adminKey } : null,
+        submit_key: holder ? { _type: 'ECDSA_SECP256K1', key: holder.key } : null,
+      });
     }
 
     const one = /^\/api\/v1\/topics\/(\d+\.\d+\.\d+)\/messages\/(\d+)$/.exec(pathname);
