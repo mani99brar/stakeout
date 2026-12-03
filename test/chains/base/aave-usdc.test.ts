@@ -162,6 +162,7 @@ describe('what it refuses before sending anything', () => {
     ['a collect', { kind: 'collect', venueId: VENUE_ID }, 'nothing-to-collect'],
     ['an unknown kind', { kind: 'borrow', venueId: VENUE_ID }, 'unsupported-action'],
     ['something that is not an action', null, 'bad-action'],
+    ['an action carrying a function', enter(USD, { then: () => undefined }), 'bad-action'],
     ['two tokens given', enter(USD, { give: [{ token: USDC_BASE, amount: USD }, { token: USDC_BASE, amount: USD }] }), 'bad-action'],
     ['nothing given', enter(USD, { give: [] }), 'bad-action'],
     ['a token that is not USDC', enter(USD, { give: [{ token: AAVE_V3_BASE.aUsdc, amount: USD }] }), 'bad-action'],
@@ -349,6 +350,21 @@ describe('entering', () => {
     expect([a.callSeq, b.callSeq]).toEqual([1, 2]);
     expect(chain.suppliedOf(ME)).toBe(30n * USD);
     expect(chain.allowanceOf(ME, AAVE_V3_BASE.pool)).toBe(0n);
+  });
+  it('sends what the action said when it was handed over, even if the caller changes the object afterwards', async () => {
+    const { chain, adapter } = setup();
+    const give = [{ token: USDC_BASE, amount: 10n * USD }];
+    const first = adapter.execute({ kind: 'enter', venueId: VENUE_ID, give, min: [] }, 1);
+    give[0]!.amount = 900n * USD; // the caller reuses its object for something bigger before the first has run
+    await first;
+    expect(chain.sent.map((t) => t.args[1])).toEqual([10n * USD, 10n * USD]);
+    expect(chain.suppliedOf(ME)).toBe(10n * USD);
+
+    const leave = { kind: 'exit', venueId: VENUE_ID, fractionBps: 2_500, min: [] } satisfies Action;
+    const second = adapter.execute(leave, 2);
+    leave.fractionBps = 10_000;
+    await second;
+    expect(chain.suppliedOf(ME)).toBe(7_500_000n);
   });
   it('keeps working after an action that failed', async () => {
     const { chain, adapter } = setup();

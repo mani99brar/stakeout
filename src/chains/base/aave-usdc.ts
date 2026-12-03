@@ -308,9 +308,12 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
 
   /** One action at a time: a second call waits for the first, so an approval is never shared by two supplies. */
   execute(action: Action, callSeq: number): Promise<LendingActionReceipt> {
+    // Copied on arrival: a caller that changes or reuses its object while the action waits its turn cannot
+    // change what is sent.
+    const copy = copyOf(action);
     const run = this.#queue.then(
-      () => this.#run(action, callSeq),
-      () => this.#run(action, callSeq),
+      () => this.#run(copy, callSeq),
+      () => this.#run(copy, callSeq),
     );
     this.#queue = run.catch(() => undefined);
     return run;
@@ -322,7 +325,7 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
       throw new Refusal('switched-off', 'this venue is built but not enabled; the owner turns it on by listing it in the leash, funding the Base wallet and constructing the adapter with enabled: true');
     }
     if (!this.#signer) throw new Refusal('no-signer', 'no wallet was given, so the adapter is read-only');
-    if (action === null || typeof action !== 'object') throw new Refusal('bad-action', 'the action is not an object');
+    if (action === null || typeof action !== 'object') throw new Refusal('bad-action', 'the action is not an object of plain data');
     if (action.venueId !== VENUE_ID) throw new Refusal('wrong-venue', `the action names ${String(action.venueId)}`);
     if (!Number.isSafeInteger(callSeq) || callSeq < 1) throw new Refusal('bad-action', `callSeq must be a positive whole number, got ${String(callSeq)}`);
 
@@ -649,6 +652,15 @@ function checkEnter(action: Extract<Action, { kind: 'enter' }>): bigint {
 function checkExit(action: Extract<Action, { kind: 'exit' }>): { fractionBps: number; min: bigint } {
   if (!isFractionBps(action.fractionBps)) throw new Refusal('bad-action', `fractionBps must be a whole number from 1 to 10000, got ${String(action.fractionBps)}`);
   return { fractionBps: action.fractionBps, min: minimumUsdc(action.min) };
+}
+
+/** A deep copy of an action. Anything that is not plain data (a function, say) cannot be one and comes back as null. */
+function copyOf(action: Action): Action {
+  try {
+    return structuredClone(action);
+  } catch {
+    return null as unknown as Action;
+  }
 }
 
 /** Adds up what `token` moved from one address to another in a transaction, from its Transfer events. */
