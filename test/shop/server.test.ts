@@ -333,6 +333,16 @@ describe('paid routes', () => {
     expect(r.ledger.calls.settle).toBe(0);
   });
 
+  it('takes no money for a check it cannot build from the profile', async () => {
+    const broken = profile({ id: 'hedera:broken:X', factors: [null as unknown as RiskProfile['factors'][number]] });
+    const r = await rig({ profiles_: [profile(), broken] });
+    const res = await r.pay(`${r.url}/check`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ venueId: 'hedera:broken:X', amountUsd: 5 }) });
+    expect(res.status).toBe(500);
+    expect(res.headers.get('payment-required')).toBeNull();
+    expect(r.ledger.calls.settle).toBe(0);
+    expect(r.ledger.balances.get(r.buyer.accountId)).toBe(1_000_000_000n);
+  });
+
   it('sells reads on another chain, and only those', async () => {
     const r = await rig();
     const res = await r.pay(`${r.url}/read/external/aave-v3`);

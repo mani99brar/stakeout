@@ -26,6 +26,13 @@ describe('profiles from a file', () => {
       { ...whole, venue: { ...whole.venue, id: '' } },
       { ...whole, hasStake: 'no' },
       { ...whole, factors: undefined },
+      { ...whole, factors: [null] },
+      { ...whole, factors: [{ ...whole.factors[0], concern: undefined }] },
+      { ...whole, factors: [{ ...whole.factors[0], concern: 'severe' }] },
+      { ...whole, factors: [{ ...whole.factors[0], evidence: 'https://hashscan.io' }] },
+      { ...whole, factors: [{ ...whole.factors[0], evidence: [{ what: 'A record with no link' }] }] },
+      { ...whole, venue: { ...whole.venue, network: 'previewnet' } },
+      { ...whole, venue: { ...whole.venue, tokens: [5449] } },
     ]) {
       expect(isRiskProfile(broken), JSON.stringify(broken)).toBe(false);
     }
@@ -40,6 +47,20 @@ describe('profiles from a file', () => {
     expect((await source.get('base:aave-v3:USDC'))?.venue.chain).toBe('base');
     expect(await source.get('half')).toBeUndefined();
     expect(skipped[0]).toContain('1 entries');
+  });
+
+  it('leaves Hedera testnet venues out of a mainnet shop, and only there', async () => {
+    const path = join(dir, 'networks.json');
+    const real = profile({ id: 'hedera:saucerswap-v2:USDC-HBAR-1500' });
+    real.venue.network = 'mainnet';
+    const other = profile({ id: 'base:aave-v3:USDC', chain: 'base' });
+    await writeFile(path, JSON.stringify([profile({ id: 'hedera:saucerswap-v2:USDC-HBAR-3000' }), real, other]));
+    const skipped: string[] = [];
+    const mainnet = fileProfiles(path, (why) => void skipped.push(why), 'mainnet');
+    expect((await mainnet.list()).map((p) => p.venue.id)).toEqual(['hedera:saucerswap-v2:USDC-HBAR-1500', 'base:aave-v3:USDC']);
+    expect(await mainnet.get('hedera:saucerswap-v2:USDC-HBAR-3000')).toBeUndefined();
+    expect(skipped.join(' ')).toContain('testnet venues');
+    expect(await fileProfiles(path, () => {}, 'testnet').list()).toHaveLength(3);
   });
 
   it('picks up a rewritten file without a restart', async () => {

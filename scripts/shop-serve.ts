@@ -35,7 +35,7 @@ const host = process.env.STAKEOUT_SHOP_HOST ?? '127.0.0.1';
 const bookPath = process.env.STAKEOUT_SHOP_BOOK ?? 'data/shop-book.jsonl';
 const profilesPath = process.env.STAKEOUT_SHOP_PROFILES;
 if (!profilesPath && network === 'mainnet') throw new Error('on mainnet set STAKEOUT_SHOP_PROFILES: the shop sells real grades only');
-const profiles = profilesPath ? fileProfiles(profilesPath, log) : sampleProfiles(new Date().toISOString());
+const profiles = profilesPath ? fileProfiles(profilesPath, log, network) : sampleProfiles(new Date().toISOString());
 if (!profilesPath) log('no STAKEOUT_SHOP_PROFILES: selling one labelled SAMPLE profile of the testnet pool');
 
 const price = priceFor(network);

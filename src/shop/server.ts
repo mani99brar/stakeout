@@ -239,6 +239,7 @@ export function createShop(deps: ShopDeps): Shop {
         res.status(404).json({ error: 'unknown_protocol', protocol });
         return;
       }
+      externalRead(protocol, found, now().toISOString()); // built once before payment: see the note on /check
       res.locals.protocol = protocol;
       res.locals.profiles = found;
       next();
@@ -257,6 +258,7 @@ export function createShop(deps: ShopDeps): Shop {
         res.status(404).json({ error: 'unknown_venue', venueId });
         return;
       }
+      venueRead(profile, now().toISOString()); // built once before payment: see the note on /check
       res.locals.profile = profile;
       next();
     }),
@@ -288,7 +290,11 @@ export function createShop(deps: ShopDeps): Shop {
       } catch {
         state = undefined; // the check says so itself when it has no size to compare against
       }
-      res.locals.check = { profile, amountUsd, rules, ...(state ? { state } : {}) };
+      const check = { profile, amountUsd, rules, ...(state ? { state } : {}) };
+      // The answer is built once here, before any money is asked for. If the profile cannot be
+      // read into an answer, the request fails now and the buyer has paid nothing.
+      preDepositCheck({ ...check, servedAt: now().toISOString() });
+      res.locals.check = check;
       next();
     }),
     mustPay,
