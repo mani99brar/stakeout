@@ -6,9 +6,13 @@ Each file and script explains itself in its header. This page only says where to
 | --- | --- |
 | `hcs-log.ts` | `HcsLog`: the three topics, who may write to each, `publish()` and `read()` |
 | `mirror.ts` | mirror node reads: paging, chunked messages, how far the mirror node has caught up |
-| `governance.ts` | `reduceGovernance()` and, at its top, the rules for what is in force |
+| `errors.ts` | `LogSlowError` and `LogMessageError`; it loads nothing, so any part can import it |
+| `governance.ts` | `reduceGovernance()` and, at its top, the rules for what is in force; `proposalStanding()` |
+| `standing.ts` | `readGovernance()` and `readProposalStanding()`: one read of the topic, no key |
 | `schema.ts` | the run-time shape of every message, and which topic carries it |
-| `books.ts` | book lines, snapshots, the team-wallet rule |
+| `team-wallets.ts` | the one reader of the team list, for the shop and the books |
+| `book-lines.ts` | every kind of book line, a builder for each, and the lines of an action's receipt |
+| `books.ts` | the books file, snapshots, and the rule that the team's payments are never revenue |
 | `identity.ts` | the agent's on-chain identity |
 | `codec.ts`, `time.ts` | JSON that is safe for `bigint`; consensus times with nanoseconds |
 | `topics.ts`, `cli.ts` | topic ids and the settings every script reads from the environment |
