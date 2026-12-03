@@ -1,4 +1,3 @@
-import { SigningKey } from 'ethers';
 import { describe, expect, it } from 'vitest';
 import {
   agentUaid,
@@ -16,10 +15,11 @@ import { Mirror } from '../../src/log/mirror.js';
 import { FakeHedera } from './fake-hedera.js';
 import { AGENT, STRANGER } from './helpers.js';
 
-// The secp256k1 example from the did:key method specification: a published key pair, not a secret.
-const SPEC_PRIVATE = '0x9085d2bef69286a6cbb51623c8fa258629945cd55ca705cc4e66700396894e0c';
+// The secp256k1 example from the did:key method specification: its public key and the DID the
+// specification gives for it. Only public keys appear in this file.
+const PUBLIC_KEY = '03874c15c7fda20e539c6e5ba573c139884c351188799f5458b4b41f7924f235cd';
 const SPEC_DID = 'did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme';
-const PUBLIC_KEY = new SigningKey(SPEC_PRIVATE).compressedPublicKey.slice(2);
+const OTHER_PUBLIC_KEY = '034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa'; // some other valid key
 const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text);
 
 describe('the universal agent id', () => {
@@ -134,8 +134,7 @@ describe('reading an identity back from public records', () => {
   });
 
   it('fails when the UAID carries someone else’s key', async () => {
-    const other = new SigningKey('0x' + '11'.repeat(32)).compressedPublicKey.slice(2);
-    const identity = await readIdentity(publish({ uaidKey: other }).mirror, 'testnet', AGENT);
+    const identity = await readIdentity(publish({ uaidKey: OTHER_PUBLIC_KEY }).mirror, 'testnet', AGENT);
     expect(identity.ok).toBe(false);
     expect(identity.checks.find((c) => c.name.includes('account key'))?.ok).toBe(false);
   });
