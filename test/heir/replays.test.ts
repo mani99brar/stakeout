@@ -57,7 +57,8 @@ describe('the replay set', () => {
         expect(Date.parse(s.at), `${r.id} ${s.id}`).toBeLessThanOrEqual(now);
         for (const e of s.evidence) {
           if (e.at) expect(Date.parse(e.at), `${r.id} ${e.url}`).toBeLessThanOrEqual(now);
-          const to = /[?&]to=(\d+)/.exec(e.url);
+          // A link's own time range must stop at the moment too: price series end with `to=`, ledger queries with `timestamp=lte:`.
+          const to = /[?&]to=(\d+)/.exec(e.url) ?? /[?&]timestamp=lte:(\d+)/.exec(e.url);
           if (to) expect(Number(to[1]) * 1000, `${r.id} ${e.url}`).toBeLessThanOrEqual(now);
         }
       }

@@ -107,8 +107,19 @@ function pricesUpTo(token: string, name: string, fromSec: number, toSec: number)
   };
 }
 
+/** The borrowing wallet's transactions up to the decision time, for the same reason. */
+function attackerTxsUpTo(toSec: number): Evidence {
+  return {
+    what: `Transactions of account 0.0.10633526 on 11 Jul 2026 up to ${new Date(toSec * 1000).toISOString()}, from the mirror node`,
+    url: `${MIRROR}/transactions?account.id=0.0.10633526&timestamp=gte:1783730000&timestamp=lte:${toSec}`,
+    at: SRC.attackerTxs.at,
+  };
+}
+
 const JUL10 = 1783641600; // 10 Jul 2026 00:00 UTC
+const JUL11_0052 = 1783731120;
 const JUL11_0100 = 1783731600;
+const JUL11_0110 = 1783732200;
 const JUL11_1400 = 1783778400;
 const MAR08 = 1678233600; // 8 Mar 2023 00:00 UTC
 const MAR11_0400 = 1678507200;
@@ -249,7 +260,7 @@ const bonzoLendDrain: Replay = {
       { venueId: v.id, at: now, open: true, holdings: [{ token: USDC, amount: 500_000_000n }], unclaimed: [], valueUsd: 500 },
       { venueId: v.id, at: now, priceUsd: { [USDC]: 1.0 }, tvlUsd: 13_900_000 },
       [
-        signal(this.id, 1, '2026-07-11T00:39:53Z', 'routine', v.id, 'A wallet created minutes earlier deposited 250 SAUCE as collateral.', [SRC.attackerTxs]),
+        signal(this.id, 1, '2026-07-11T00:39:53Z', 'routine', v.id, 'A wallet created minutes earlier deposited 250 SAUCE as collateral.', [attackerTxsUpTo(JUL11_0052)]),
         signal(
           this.id,
           2,
@@ -257,9 +268,9 @@ const bonzoLendDrain: Replay = {
           'alarm',
           v.id,
           'The oracle accepted a SAUCE price update sent by that same wallet, with a signature and public key that are all zeroes; the new price is far above the price on SaucerSwap.',
-          [SRC.attackerTxs],
+          [attackerTxsUpTo(JUL11_0052)],
         ),
-        signal(this.id, 3, '2026-07-11T00:51:47Z', 'alarm', v.id, 'The same wallet borrowed 6,634,528 USDC against its 250 SAUCE.', [SRC.attackerTxs]),
+        signal(this.id, 3, '2026-07-11T00:51:47Z', 'alarm', v.id, 'The same wallet borrowed 6,634,528 USDC against its 250 SAUCE.', [attackerTxsUpTo(JUL11_0052)]),
       ],
     );
   },
@@ -332,7 +343,7 @@ const bonzoSpillover: Replay = {
           'alarm',
           undefined,
           'At Bonzo Lend, a lending market on Hedera that this pool does not use, one wallet borrowed 6.6M USDC and 34.5M WHBAR against 250 SAUCE, seconds after an oracle update it sent itself.',
-          [SRC.attackerTxs],
+          [attackerTxsUpTo(JUL11_0110)],
         ),
         signal(
           this.id,
@@ -341,7 +352,7 @@ const bonzoSpillover: Replay = {
           'unusual',
           v.id,
           'That wallet is swapping the borrowed USDC through the SaucerSwap router (665,797 USDT0, then 300k USDC to WETH and 300k USDC to WBTC) and still holds 34.5M WHBAR, a token this pool holds.',
-          [SRC.attackerTxs],
+          [attackerTxsUpTo(JUL11_0110)],
         ),
         signal(this.id, 3, '2026-07-11T01:05:00Z', 'unusual', v.id, 'USDC trading on SaucerSwap in the hour to 01:00 UTC was about 28 times the hour before; USDC touched $0.975.', [pricesUpTo(USDC, 'USDC', JUL10, JUL11_0100)]),
       ],
