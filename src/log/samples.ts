@@ -70,7 +70,14 @@ export function sampleHandover(at: string): Handover {
   };
 }
 
-export function sampleProposal(kind: Proposal['kind'], id: string, at: string, challengeEndsAt: string, leash?: Leash): Proposal {
+export function sampleProposal(
+  kind: Proposal['kind'],
+  id: string,
+  at: string,
+  challengeEndsAt: string,
+  leash?: Leash,
+  questionId = 'rehearsal-question-1',
+): Proposal {
   const base = { id, at, challengeEndsAt };
   if (kind === 'leash') {
     if (!leash) throw new Error('a leash proposal needs the leash it asks for');
@@ -82,7 +89,7 @@ export function sampleProposal(kind: Proposal['kind'], id: string, at: string, c
     };
   }
   if (kind === 'market-answer') {
-    return { ...base, kind, body: { kind, questionId: 'rehearsal-question-1', answer: 'no', evidence: EVIDENCE } };
+    return { ...base, kind, body: { kind, questionId, answer: 'no', evidence: EVIDENCE } };
   }
   return { ...base, kind, body: { kind, handover: sampleHandover(at) } };
 }
