@@ -51,18 +51,12 @@ export interface GovernanceConfig {
   network: Network; // a leash written for another network is ignored
   now: Date | number | string; // the state is computed as of this time; later messages are left out
   challengePeriodMs?: number; // shortest wait from a proposal's consensus time; default four hours
-  /**
-   * Off by default: after the first leash, the owner lengthens the leash the same way as everyone
-   * else sees it happen, through the agent's proposal plus a labelled bypass. Switch it on to let a
-   * longer leash paid by the owner count at once.
-   */
-  ownerMayLengthenDirectly?: boolean;
   topicId?: string; // when given, entries from any other topic are ignored
 }
 
 export interface LeashInForce extends SignedLeash {
   since: string; // the consensus time from which it counts
-  via: 'first-leash' | 'cut' | 'exit-only' | 're-arm' | 'proposal' | 'owner-leash';
+  via: 'first-leash' | 'cut' | 'exit-only' | 're-arm' | 'proposal';
   proposalId?: string;
   note?: string;
 }
@@ -302,10 +296,9 @@ export function reduceGovernance(entries: readonly GovernanceEntry[], config: Go
           setLeash({ leash: { ...posted, version }, signedBy: payer, logRef: entry.ref, since: at, via: 'cut' }, atNs);
           return;
         }
-        if (fromOwner && config.ownerMayLengthenDirectly === true) {
-          setLeash({ leash: { ...posted, version }, signedBy: payer, logRef: entry.ref, since: at, via: 'owner-leash' }, atNs);
-          return;
-        }
+        // No account lengthens the leash with a leash message, the owner included: after the first
+        // leash, more comes only through the agent's proposal, and the owner's way to hurry one is
+        // the labelled bypass.
         if (posted.exitOnly && !leash.leash.exitOnly) {
           setLeash(
             {

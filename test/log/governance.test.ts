@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Leash } from '../../src/types.js';
-import { leashAt, longerOn, proposalState, reduceGovernance, type GovernanceEntry } from '../../src/log/governance.js';
+import { leashAt, longerOn, proposalState, reduceGovernance, type GovernanceConfig, type GovernanceEntry } from '../../src/log/governance.js';
 import {
   AGENT,
   ARBITRATOR,
@@ -162,20 +162,23 @@ describe('cuts', () => {
     expect(state.ignored[0]?.why).toMatch(/securityFloor/);
   });
 
-  it('a longer leash posted directly by the owner is ignored by default', () => {
+  it('a longer leash posted directly by the owner is ignored', () => {
     const topic = started();
     topic.leash(OWNER, bigger(), T0 + MINUTE);
     const state = reduceGovernance(topic.entries, config(T0 + HOUR));
     expect(state.leash?.leash).toEqual(leash());
   });
 
-  it('a longer leash from the owner counts only when the switch for it is on', () => {
+  it('no setting lets the owner’s leash message raise a limit or end exit-only', () => {
     const topic = started();
     topic.leash(OWNER, bigger(), T0 + MINUTE);
-    topic.leash(AGENT, bigger({ version: 3, maxTotalUsd: 5000 }), T0 + 2 * MINUTE);
-    const state = reduceGovernance(topic.entries, config(T0 + HOUR, { ownerMayLengthenDirectly: true }));
-    expect(state.leash?.leash.maxTotalUsd).toBe(2000);
-    expect(state.leash?.via).toBe('owner-leash');
+    topic.approval(OWNER, 'exit-only', T0 + 2 * MINUTE);
+    topic.leash(OWNER, leash({ version: 3 }), T0 + 3 * MINUTE); // the same limits with exit-only off
+    const settings = { ownerMayLengthenDirectly: true } as unknown as Partial<GovernanceConfig>;
+    const state = reduceGovernance(topic.entries, config(T0 + HOUR, settings));
+    expect(state.leash?.leash.maxTotalUsd).toBe(500);
+    expect(state.leash?.leash.exitOnly).toBe(true);
+    expect(state.ignored).toHaveLength(2);
   });
 
   it('a leash that sets exit-only and raises a limit only flips the switch', () => {
