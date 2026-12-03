@@ -47,7 +47,7 @@ export const LeashSchema = z
   .refine((l) => l.maxUsdByGrade.D === 0, 'grade D may never hold money');
 
 const DecidedBySchema = z.discriminatedUnion('by', [
-  z.strictObject({ by: z.literal('model'), model: text, promptHash: text }),
+  z.strictObject({ by: z.literal('model'), model: text, promptHash: text, thresholdsHash: text.optional() }),
   z.strictObject({
     by: z.literal('rule'),
     rule: z.enum(['range', 'loss-stop', 'log-slow', 'model-unavailable', 'leash', 'owner-order']),
@@ -141,6 +141,8 @@ const CapitalSchema = z.strictObject({
 });
 
 const v = z.literal(1);
+// The label of a rehearsal round, on the messages the agent writes (a call carries its own).
+const drill = z.boolean().optional();
 
 export const LogMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ v, type: z.literal('policy'), hash: text, at: isoTime }),
@@ -154,8 +156,9 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
     venueId: id,
     txId: text,
     consensusAt: isoTime,
+    drill,
   }),
-  z.strictObject({ v, type: z.literal('question'), question: QuestionSchema }),
+  z.strictObject({ v, type: z.literal('question'), question: QuestionSchema, drill }),
   z.strictObject({
     v,
     type: z.literal('answer'),
@@ -163,10 +166,11 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
     answer: YesNoVoid,
     evidence: z.array(EvidenceSchema).max(50),
     at: isoTime,
+    drill,
   }),
   z.strictObject({ v, type: z.literal('handover'), handover: HandoverSchema }),
   z.strictObject({ v, type: z.literal('ghost-call'), runId: id, version: BrainConfigSchema, call: CallSchema }),
-  z.strictObject({ v, type: z.literal('proposal'), proposal: ProposalSchema }),
+  z.strictObject({ v, type: z.literal('proposal'), proposal: ProposalSchema, drill }),
   z.strictObject({
     v,
     type: z.literal('challenge'),
@@ -184,9 +188,9 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
     note: text,
     at: isoTime,
   }),
-  z.strictObject({ v, type: z.literal('profile'), venueId: id, grade: GradeSchema, hash: text, at: isoTime }),
-  z.strictObject({ v, type: z.literal('books'), hash: text, totals: TotalsSchema, capital: CapitalSchema, at: isoTime }),
-  z.strictObject({ v, type: z.literal('incident'), what: text, at: isoTime, evidence: z.array(EvidenceSchema).max(50) }),
+  z.strictObject({ v, type: z.literal('profile'), venueId: id, grade: GradeSchema, hash: text, at: isoTime, drill }),
+  z.strictObject({ v, type: z.literal('books'), hash: text, totals: TotalsSchema, capital: CapitalSchema, at: isoTime, drill }),
+  z.strictObject({ v, type: z.literal('incident'), what: text, at: isoTime, evidence: z.array(EvidenceSchema).max(50), drill }),
   z.strictObject({ v, type: z.literal('config'), what: z.enum(['prompt', 'model', 'thresholds']), hash: text, at: isoTime }),
   z.strictObject({
     v,

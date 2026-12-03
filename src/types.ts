@@ -22,13 +22,17 @@ export type PriceExposure =
   | 'moving'; // it holds an asset whose price moves (HBAR, a staked or volatile token)
 
 export interface VenueRef {
-  id: string; // stable slug, e.g. "hedera:saucerswap-v2:USDC-HBAR-1500"
+  // Stable and unambiguous: the contract or token id is part of it, so two fee tiers of one pair never
+  // share an id. A pool is "hedera:saucerswap-v2:0.0.3964804"; a held token is "hedera:token:0.0.731861".
+  id: string;
   chain: Chain;
   network: Network; // mainnet or testnet of that chain
   kind: VenueKind;
   name: string; // human name, e.g. "SaucerSwap V2 USDC/HBAR 0.15%"
   contract?: string; // 0.0.N on Hedera, 0x address elsewhere
-  tokens: string[]; // token ids the venue holds (0.0.N on Hedera, 0x address elsewhere)
+  // Token ids the venue holds (0.0.N on Hedera, 0x address elsewhere). A pool lists the wrapped token it
+  // pairs; holdings, actions and receipts say 'HBAR' for the native coin, and the two count as one asset.
+  tokens: string[];
   exposure: PriceExposure;
 }
 
@@ -146,7 +150,8 @@ export type ActionGuard = (action: Action, ctx: GuardContext) => Verdict;
 export type Word = 'STAY' | 'PARTIAL' | 'LEAVE' | 'RE-ENTER';
 
 export type DecidedBy =
-  | { by: 'model'; model: string; promptHash: string }
+  // `thresholdsHash` completes the name of the version that decided (model, prompt, thresholds).
+  | { by: 'model'; model: string; promptHash: string; thresholdsHash?: string }
   | { by: 'rule'; rule: 'range' | 'loss-stop' | 'log-slow' | 'model-unavailable' | 'leash' | 'owner-order' };
 
 export interface Call {
@@ -233,8 +238,12 @@ export interface VenueAdapter {
 
 export type BookLine =
   | { side: 'revenue'; source: 'pool-fees' | 'check-sale' | 'watch-sale' }
-  | { side: 'cost'; source: 'network-fee' | 'data-purchase' | 'facilitator-fee' }
-  | { side: 'not-revenue'; source: 'team-test' | 'bond-return' | 'owner-funding' }
+  // venue-fee: what a venue charged on top of the network fee. failed-action: the fee of a transaction
+  // that moved nothing. market-reward: what the agent added to the winners' pot of a market it opened.
+  | { side: 'cost'; source: 'network-fee' | 'venue-fee' | 'failed-action' | 'market-reward' | 'data-purchase' | 'facilitator-fee' }
+  // unidentified-payer: a sale whose payer could not be told from the team. unconfirmed-sale: a sale whose
+  // payment was not found on the public record. Neither is counted as revenue.
+  | { side: 'not-revenue'; source: 'team-test' | 'unidentified-payer' | 'unconfirmed-sale' | 'bond-return' | 'owner-funding' }
   | { side: 'disclosed'; source: 'inference-on-owner-plan' }; // thinking the owner's plan paid for: shown, not hidden
 
 export type BookEntry = BookLine & {
@@ -259,24 +268,26 @@ export interface BooksSnapshot {
 
 // ---------- the public log ----------
 
+// `drill: true` marks a message from a labelled rehearsal round (test networks only). A call carries the
+// label inside itself; the other messages the agent writes carry it beside their fields.
 export type LogMessage =
   | { v: 1; type: 'policy'; hash: string; at: string }
   | { v: 1; type: 'leash'; leash: Leash }
   | { v: 1; type: 'call'; call: Call }
-  | { v: 1; type: 'receipt'; callSeq: number; action: Action['kind']; venueId: string; txId: string; consensusAt: string }
-  | { v: 1; type: 'question'; question: Question } // the agent is unsure and opens a market
-  | { v: 1; type: 'answer'; questionId: string; answer: 'yes' | 'no' | 'void'; evidence: Evidence[]; at: string }
+  | { v: 1; type: 'receipt'; callSeq: number; action: Action['kind']; venueId: string; txId: string; consensusAt: string; drill?: boolean }
+  | { v: 1; type: 'question'; question: Question; drill?: boolean } // the agent is unsure and opens a market
+  | { v: 1; type: 'answer'; questionId: string; answer: 'yes' | 'no' | 'void'; evidence: Evidence[]; at: string; drill?: boolean }
   | { v: 1; type: 'handover'; handover: Handover } // a new version takes the seat
   // A candidate version's decision during its ghost run. It moves no money and is logged beside the live calls.
   | { v: 1; type: 'ghost-call'; runId: string; version: BrainConfig; call: Call }
-  | { v: 1; type: 'proposal'; proposal: Proposal }
+  | { v: 1; type: 'proposal'; proposal: Proposal; drill?: boolean }
   | { v: 1; type: 'challenge'; proposalId: string; reason: string; evidence: Evidence[]; at: string } // from any account
   | { v: 1; type: 'ruling'; proposalId: string; upheld: boolean; note: string; at: string } // from the arbitrator
   // The owner ends a waiting period early. Always public, always labelled, never silent.
   | { v: 1; type: 'bypass'; target: 'challenge-period' | 'ghost-run'; proposalId: string; note: string; at: string }
-  | { v: 1; type: 'profile'; venueId: string; grade: Grade; hash: string; at: string }
-  | { v: 1; type: 'books'; hash: string; totals: BooksSnapshot['totals']; capital: BooksSnapshot['capital']; at: string }
-  | { v: 1; type: 'incident'; what: string; at: string; evidence: Evidence[] } // the agent reporting on itself
+  | { v: 1; type: 'profile'; venueId: string; grade: Grade; hash: string; at: string; drill?: boolean }
+  | { v: 1; type: 'books'; hash: string; totals: BooksSnapshot['totals']; capital: BooksSnapshot['capital']; at: string; drill?: boolean }
+  | { v: 1; type: 'incident'; what: string; at: string; evidence: Evidence[]; drill?: boolean } // the agent reporting on itself
   | { v: 1; type: 'config'; what: 'prompt' | 'model' | 'thresholds'; hash: string; at: string }
   | { v: 1; type: 'approval'; what: 'step-up' | 're-arm' | 'drill' | 'exit-only'; note: string; at: string };
 
@@ -359,6 +370,7 @@ export interface DecisionInput {
   venues: VenueState[];
   signals: Signal[]; // new since the last decision
   lastCalls: Call[];
+  openQuestions?: Question[]; // markets the agent has open; it never asks a second one about the same venue
 }
 
 export interface Decision {
