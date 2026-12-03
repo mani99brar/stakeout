@@ -1,0 +1,115 @@
+// Checks the model's answer before it can become a call. The model is treated as an outsider here:
+// whatever does not pass is dropped whole, and the agent runs on plain rules instead.
+import { WORDS } from '../config.js';
+import type { Call, DecisionInput, Evidence, RiskProfile, Word } from '../types.js';
+import { linksInInput, venuesInPlay } from './prompt.js';
+import { KINDS, MAX_EVIDENCE, MAX_QUESTION, MAX_REASON } from './schema.js';
+
+export interface CheckedAnswer {
+  ok: true;
+  venueId: string;
+  word: Word;
+  fractionBps?: number;
+  kind: Exclude<Call['kind'], 'owner'>;
+  reason: string;
+  evidence: Evidence[];
+  needsDeepReview: boolean;
+  unsure: null | { question: string; settlesBy: string; chance: number }; // chance: 0 to 1
+}
+export type Checked = CheckedAnswer | { ok: false; why: string };
+
+const no = (why: string): Checked => ({ ok: false, why });
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+// Anything that reads as a web address: with a scheme, with www., or a domain followed by a path.
+const LINK_IN_TEXT = /(?:https?:\/\/|www\.)[^\s<>"'`)\]]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\/[^\s<>"'`)\]]*/gi;
+
+/** Links written inside free text, with closing punctuation removed. */
+export function linksInText(text: string): string[] {
+  return (text.match(LINK_IN_TEXT) ?? []).map((l) => l.replace(/[.,;:!?]+$/, ''));
+}
+
+/** The newest profile for a venue, or undefined. */
+export function latestProfile(profiles: RiskProfile[], venueId: string): RiskProfile | undefined {
+  let best: RiskProfile | undefined;
+  for (const p of profiles) if (p.venue.id === venueId && (!best || p.at > best.at)) best = p;
+  return best;
+}
+
+export function checkAnswer(raw: unknown, input: DecisionInput): Checked {
+  if (!isObject(raw)) return no('the answer is not an object');
+
+  // 1. The word is one of the four.
+  const word = raw.word;
+  if (typeof word !== 'string' || !(WORDS as readonly string[]).includes(word)) return no('the word is not one of the four');
+
+  // 2. The venue is one the leash allows or one the agent holds.
+  const venueId = raw.venueId;
+  if (typeof venueId !== 'string' || !venuesInPlay(input).includes(venueId)) return no('the venue is neither allowed by the leash nor held');
+
+  const kind = raw.kind;
+  if (typeof kind !== 'string' || !(KINDS as readonly string[]).includes(kind)) return no('the kind is not security, price or allocation');
+
+  const reason = typeof raw.reason === 'string' ? raw.reason.trim() : '';
+  if (!reason || reason.length > MAX_REASON) return no('the reason is missing or too long');
+
+  // 3. Every evidence link already appears in the input.
+  const known = linksInInput(input);
+  if (!Array.isArray(raw.evidence) || raw.evidence.length > MAX_EVIDENCE) return no('the evidence is not a short list');
+  const evidence: Evidence[] = [];
+  for (const item of raw.evidence) {
+    if (typeof item !== 'string') return no('an evidence entry is not a link');
+    const found = known.get(item.trim());
+    if (!found) return no('an evidence link does not appear in the input');
+    if (!evidence.some((e) => e.url === found.url)) evidence.push(found);
+  }
+
+  let fractionBps: number | undefined;
+  if (word === 'PARTIAL') {
+    const f = raw.fractionBps;
+    if (typeof f !== 'number' || !Number.isInteger(f) || f < 1 || f > 9999) return no('PARTIAL needs a share between 1 and 9999 basis points');
+    fractionBps = f;
+  }
+
+  let unsure: CheckedAnswer['unsure'] = null;
+  if (raw.unsure !== null && raw.unsure !== undefined) {
+    const u = raw.unsure;
+    if (!isObject(u)) return no('the unsure block is malformed');
+    const question = typeof u.question === 'string' ? u.question.trim() : '';
+    const settlesBy = typeof u.settlesBy === 'string' ? u.settlesBy.trim() : '';
+    const pct = u.chancePct;
+    if (!question || question.length > MAX_QUESTION) return no('the question is missing or too long');
+    if (!settlesBy || settlesBy.length > MAX_QUESTION) return no('the settling record is missing or too long');
+    if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < 1 || pct > 99) return no('the chance is not between 1 and 99 percent');
+    if (word === 'RE-ENTER') return no('it cannot be unsure and go back in');
+    // LEAVE is already the most cautious move, and a market can only push toward caution: nothing to ask.
+    if (word !== 'LEAVE') unsure = { question, settlesBy, chance: pct / 100 };
+  }
+
+  // The model may not introduce a link anywhere, including inside its own sentences.
+  for (const text of [reason, unsure?.question ?? '', unsure?.settlesBy ?? '']) {
+    for (const link of linksInText(text)) if (!known.has(link)) return no('the text contains a link that does not appear in the input');
+  }
+
+  // Going back in is the one word that puts money at risk, so what code can check, code checks.
+  if (word === 'RE-ENTER') {
+    if (input.leash.exitOnly) return no('RE-ENTER while the leash is exit-only');
+    if (!input.leash.allowedVenues.includes(venueId)) return no('RE-ENTER into a venue the leash does not allow');
+    const profile = latestProfile(input.profiles, venueId);
+    if (!profile) return no('RE-ENTER into a venue with no risk profile');
+    if (profile.grade === 'D' || !(profile.scores.security >= input.leash.securityFloor)) return no('RE-ENTER into a venue under the security floor');
+    if (evidence.length === 0) return no('RE-ENTER without a public record');
+  }
+
+  return {
+    ok: true,
+    venueId,
+    word: word as Word,
+    ...(fractionBps === undefined ? {} : { fractionBps }),
+    kind: kind as CheckedAnswer['kind'],
+    reason,
+    evidence,
+    needsDeepReview: raw.needsDeepReview === true,
+    unsure,
+  };
+}
