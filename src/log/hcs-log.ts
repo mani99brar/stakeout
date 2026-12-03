@@ -224,9 +224,16 @@ export class HcsLog implements PublicLog {
     const rows = await this.mirror.topicRows(topicId, sinceSequence + 1);
     let { messages, partial } = assemble(rows);
     if (partial.length > 0 && sinceSequence > 0) {
-      // A chunked message may have started at or before `sinceSequence`. Look back once for its head.
+      // A chunked message may have started at or before `sinceSequence`. Look back for its head.
       const earlier = await this.mirror.rowsBefore(topicId, sinceSequence + 1, this.lookbackRows);
       ({ messages, partial } = assemble([...earlier, ...rows]));
+      const reachedStart = earlier.length === 0 || earlier[0]!.sequence_number === 1;
+      if (!reachedStart && partial.some((row) => row.sequence_number > sinceSequence)) {
+        // Still incomplete, and the head may lie further back than the look-back reaches. Read the
+        // whole topic once: a reader that keeps a cursor must not lose a challenge or a cut because
+        // other messages landed between its chunks.
+        ({ messages, partial } = assemble(await this.mirror.topicRows(topicId, 1)));
+      }
       messages = messages.filter((m) => m.sequenceNumber > sinceSequence);
       partial = partial.filter((row) => row.sequence_number > sinceSequence);
     }
@@ -243,7 +250,7 @@ export class HcsLog implements PublicLog {
       skipped.push({
         ref: this.refFor(topicId, row.sequence_number, row.consensus_timestamp),
         payer: row.payer_account_id,
-        why: 'a chunk of a message that is incomplete, or whose chunks were not all paid for by one account',
+        why: 'a chunk of a message that is incomplete, whose chunks were not all paid for by one account, or whose chunk fields cannot be read',
       });
     }
     skipped.sort((a, b) => a.ref.sequenceNumber - b.ref.sequenceNumber);

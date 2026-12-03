@@ -292,6 +292,19 @@ describe('long messages', () => {
     expect(entries[0]!.msg).toEqual(longCall(1, 'xy '));
   });
 
+  it('are found by a reader with a cursor even when more rows than the look-back lie between the chunks', async () => {
+    const { hedera, log } = setup();
+    const challenge = { v: 1, type: 'challenge', proposalId: 'p1', reason: 'C'.repeat(1500), evidence: [], at: AT };
+    const bytes = utf8(encodeJson(challenge));
+    const first = { account_id: OWNER, transaction_valid_start: hedera.nextValidStart() };
+    hedera.submitRow(OWNER, TOPICS.approvals, bytes.slice(0, 1024), { number: 1, total: 2, first }); // seq 1
+    for (let i = 0; i < 120; i++) hedera.submit(STRANGER, TOPICS.approvals, utf8('noise')); // seq 2..121
+    hedera.submitRow(OWNER, TOPICS.approvals, bytes.slice(1024), { number: 2, total: 2, first }); // seq 122
+    const { entries, skipped } = await log.readAll('approvals', 121);
+    expect(entries.map((e) => [e.payer, e.ref.sequenceNumber, e.msg])).toEqual([[OWNER, 122, challenge]]);
+    expect(skipped).toEqual([]);
+  });
+
   it('are left out, and listed, while a chunk is missing', async () => {
     const { hedera, log } = setup();
     const payload = utf8(encodeJson(longCall(1, 'abc ')));
@@ -339,6 +352,21 @@ describe('forged chunks on the open topic', () => {
     const { entries, skipped } = await log.readAll('approvals');
     expect(entries).toEqual([]);
     expect(skipped).toHaveLength(2);
+  });
+
+  it('assemble() sets aside a group of any size without failing', () => {
+    const first = { account_id: STRANGER, transaction_valid_start: '1.000000001', nonce: 0, scheduled: false };
+    const rows = Array.from({ length: 200_000 }, (_v, i) => ({
+      consensus_timestamp: '1796342400.000000001',
+      sequence_number: i + 1,
+      payer_account_id: STRANGER,
+      topic_id: TOPICS.approvals,
+      message: 'eA==',
+      chunk_info: { number: 1, total: 2, initial_transaction_id: first },
+    }));
+    const { messages, partial } = assemble(rows);
+    expect(messages).toEqual([]);
+    expect(partial).toHaveLength(200_000);
   });
 
   it('assemble() never joins rows paid for by different accounts', () => {
@@ -434,10 +462,32 @@ describe('reading from the mirror node', () => {
     await expect(mirror.get('https://elsewhere.example/api/v1/x')).rejects.toThrow(/outside the mirror API/);
   });
 
-  it('skips rows it cannot read instead of failing the page', async () => {
+  it('fails the read, instead of going on without it, when a row cannot be read', async () => {
     const { hedera, log } = await filled(2);
-    hedera.topics.get(TOPICS.calls)!.rows.push({ nonsense: true } as never);
-    expect(await log.read('calls')).toHaveLength(2);
+    hedera.topics.get(TOPICS.calls)!.rows.push({ nonsense: true } as never); // the newest row: it could be a challenge
+    await expect(log.read('calls')).rejects.toThrow(/cannot be read/);
+  });
+
+  it('fails the read when the answer has no list of messages, a row is missing, or a row is from another topic', async () => {
+    const { hedera, log, mirror } = await filled(3);
+    const rows = hedera.topics.get(TOPICS.calls)!.rows;
+    const broken = new Mirror('https://mirror.test', { fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }) });
+    await expect(broken.topicRows(TOPICS.calls)).rejects.toThrow(/without a list of messages/);
+    const [second] = rows.splice(1, 1);
+    await expect(log.read('calls')).rejects.toThrow(/expected message 2, got 3/);
+    await expect(mirror.topicRows(TOPICS.calls, 2)).rejects.toThrow(/expected message 2, got 3/);
+    rows.splice(1, 0, { ...second!, topic_id: TOPICS.books });
+    await expect(log.read('calls')).rejects.toThrow(/row of topic 0\.0\.502/);
+  });
+
+  it('sets aside a row whose chunk fields cannot be read, and reads on', async () => {
+    const { hedera, log } = await filled(2);
+    const rows = hedera.topics.get(TOPICS.calls)!.rows;
+    rows.push({ ...rows[0]!, sequence_number: 3, chunk_info: { number: 'one', total: -4 } } as never);
+    rows.push({ ...rows[0]!, sequence_number: 4, chunk_info: { ...rows[0]!.chunk_info!, number: 2, total: 1 } });
+    const { entries, skipped } = await log.readAll('calls');
+    expect(entries).toHaveLength(2);
+    expect(skipped.map((s) => s.ref.sequenceNumber)).toEqual([3, 4]);
   });
 
   it('tells how far the mirror node has caught up', async () => {
