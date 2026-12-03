@@ -219,7 +219,10 @@ export class Agent {
       await this.upkeep.snapBacks(s);
       const ruled = await this.rulesFirst(s);
       const closed = ruled ? false : await this.market.closeDue(s);
-      if (!ruled && !closed) await this.judge(s, this.report.allocation);
+      if (!ruled && !closed) {
+        await this.judge(s, this.report.allocation);
+        await this.placeByGrade(s, this.report.allocation);
+      }
       await this.market.settle(s);
       if (this.has('leash-requests')) await this.upkeep.leashRequests(s, this.report.allocation);
     }
@@ -485,6 +488,11 @@ export class Agent {
     const unusual = s.signals.filter((sig) => sig.severity !== 'routine');
     const lastAsked = this.state.lastModelAt ? Date.parse(this.state.lastModelAt) : 0;
     const hourDue = Date.parse(s.at) - lastAsked >= parts.tune.hourlyMs;
+    if (this.state.ownMove && unusual.length === 0 && !hourDue && this.state.lastModelPrint !== undefined) {
+      // The only thing that changed since the model was asked is the agent's own move: that is no news.
+      this.state.lastModelPrint = print;
+    }
+    this.state.ownMove = false;
     const why = unusual.length > 0 ? `${unusual.length} new signal(s)` : print !== this.state.lastModelPrint ? 'the situation changed' : hourDue ? 'the hourly check is due' : null;
     if (why === null) {
       this.note('a quiet round: nothing changed, the model is not asked');
@@ -543,6 +551,50 @@ export class Agent {
     await this.sayAndAct(s, decision);
   }
 
+  // ---------- (i) where the money goes ----------
+
+  /**
+   * The owner's policy: money goes among the venues the leash allows, by grade. When nothing was said this
+   * round that takes money out, and no alarm stands on a venue, the gap to the allocator's target is entered.
+   * It is a rule and is labelled as one. A venue the agent left on an alarm is different: going back there
+   * is a judgement, and waits for the model's own RE-ENTER.
+   */
+  private async placeByGrade(s: Situation, allocation: Allocation): Promise<void> {
+    const leash = s.leash!;
+    if (leash.exitOnly || this.stopping) return;
+    const saidThisRound = this.report.said.flatMap((m) => (m.type === 'call' ? [m.call] : []));
+    if (saidThisRound.some((c) => c.word !== 'STAY')) return;
+    const targets = [...allocation.targets].sort((x, y) => y.changeUsd - x.changeUsd);
+    for (const target of targets) {
+      if (target.changeUsd < this.parts.tune.minMoveUsd) continue;
+      const venueId = target.venueId;
+      if (this.market.holds(venueId)) continue;
+      if (s.signals.some((sig) => sig.severity === 'alarm' && (sig.venueId === undefined || sig.venueId === venueId))) continue;
+      const last = [...this.record.calls].reverse().find((c) => c.call.venueId === venueId && c.call.word !== 'STAY');
+      if (last && last.call.word !== 'RE-ENTER') {
+        this.note(`${venueId}: the allocator has room for $${target.changeUsd.toFixed(2)}, but the agent left it under call #${last.call.seq}; going back waits for the model's RE-ENTER`);
+        continue;
+      }
+      const check = this.report.entryChecks.find((c) => c.venueId === venueId);
+      if (check && !check.ok) continue;
+      if (this.entryGive(s, venueId).length === 0) continue;
+      const profile = s.profiles.find((p) => p.venue.id === venueId);
+      const evidence: Evidence[] = [this.venueLink(s, venueId)];
+      await this.sayAndAct(s, {
+        venueId,
+        word: 'RE-ENTER',
+        reason:
+          `Plain rule (allocation): ${profile?.venue.name ?? venueId} is graded ${target.grade ?? '-'} and the leash allows it. ` +
+          `The agent holds $${target.currentUsd.toFixed(2)} there and the target is $${target.targetUsd.toFixed(2)} (${target.why}). ` +
+          'No alarm is on record for it, so the gap is placed.',
+        kind: 'allocation',
+        evidence,
+        decidedBy: { by: 'rule', rule: 'allocation' },
+      });
+      return; // one entry a round: the next round reads the chain again before placing more
+    }
+  }
+
   // ---------- (h) say it, then do it, then publish the receipt ----------
 
   /** Publishes one message. In a dry run it is only recorded. A drill round labels what it writes. */
@@ -562,7 +614,8 @@ export class Agent {
 
   private buildCall(s: Situation, decision: Decision): Call {
     return {
-      seq: this.record.nextCallSeq,
+      // A dry run records nothing, so it counts the calls of this round itself.
+      seq: this.record.nextCallSeq + (this.parts.dryRun ? this.report.said.filter((m) => m.type === 'call').length : 0),
       at: s.at,
       venueId: decision.venueId,
       word: decision.word,
@@ -859,6 +912,7 @@ export class Agent {
 
   private async afterMove(s: Situation, receipt: ActionReceipt, publishNow = true): Promise<void> {
     this.report.moved.push(receipt);
+    this.state.ownMove = true;
     // HBAR that came out of a position belongs to the book; HBAR that went into one leaves it.
     const venueFee = (receipt as { venueFee?: TokenAmount }).venueFee;
     const inHbar = receipt.received.filter((t) => t.token === NATIVE).reduce((sum, t) => sum + t.amount, 0n);

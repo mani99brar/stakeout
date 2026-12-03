@@ -49,7 +49,7 @@ export interface GhostRunOptions {
 }
 
 const KINDS: readonly Call['kind'][] = ['security', 'price', 'allocation', 'owner'];
-const RULES = ['range', 'loss-stop', 'log-slow', 'model-unavailable', 'leash', 'owner-order'];
+const RULES = ['range', 'loss-stop', 'log-slow', 'model-unavailable', 'leash', 'owner-order', 'market', 'allocation'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

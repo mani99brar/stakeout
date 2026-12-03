@@ -145,6 +145,18 @@ export class FakeWorld implements ChainReader {
   openAllowances(): string[] {
     return [...this.state.allowances].filter(([, amount]) => amount > 0n).map(([key]) => key);
   }
+  /** A pool as it stands, for tests that answer for it over HTTP. */
+  poolOf(poolId: string): FakePool {
+    const pool = this.state.pools.get(poolId);
+    if (!pool) throw new Error(`no pool ${poolId}`);
+    return pool;
+  }
+
+  /** The open positions of one owner. */
+  positionsOf(owner: string): FakePosition[] {
+    return [...this.state.positions.values()].filter((p) => p.owner === lower(owner) && p.liquidity > 0n);
+  }
+
   positionCount(): number {
     return this.state.positions.size;
   }

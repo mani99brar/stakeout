@@ -22,7 +22,7 @@ export class Venues {
   private readonly open = new Map<string, SaucerV2Adapter>();
   private readonly refused = new Map<string, string>();
 
-  constructor(private readonly parts: Pick<Parts, 'chain' | 'sender' | 'network'>) {}
+  constructor(private readonly parts: Pick<Parts, 'chain' | 'sender' | 'network' | 'now'>) {}
 
   adapter(venueId: string): SaucerV2Adapter | undefined {
     return this.open.get(venueId);
@@ -46,7 +46,8 @@ export class Venues {
       // Read-only first, to learn the pool's tokens; a dollar-to-dollar pool is a steady placement.
       const probe = await SaucerV2Adapter.open({ chain, poolId: parsed.entity, venueId });
       const steady = probe.ref.tokens.every((t) => isDollarToken(network, t));
-      const adapter = await SaucerV2Adapter.open({ chain, poolId: parsed.entity, venueId, exposure: steady ? 'steady' : 'moving', ...(sender ? { sender } : {}) });
+      const now = (): number => this.parts.now().getTime();
+      const adapter = await SaucerV2Adapter.open({ chain, poolId: parsed.entity, venueId, exposure: steady ? 'steady' : 'moving', now, ...(sender ? { sender } : {}) });
       this.open.set(venueId, adapter);
       this.refused.delete(venueId);
       return adapter;

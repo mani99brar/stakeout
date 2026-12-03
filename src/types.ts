@@ -153,7 +153,8 @@ export type DecidedBy =
   // `thresholdsHash` completes the name of the version that decided (model, prompt, thresholds).
   | { by: 'model'; model: string; promptHash: string; thresholdsHash?: string }
   // market: the rule the agent stated before it opened a market, applied to the pots at the close.
-  | { by: 'rule'; rule: 'range' | 'loss-stop' | 'log-slow' | 'model-unavailable' | 'leash' | 'owner-order' | 'market' };
+  // allocation: money placed by grade among the venues the leash allows, when no alarm stands in the way.
+  | { by: 'rule'; rule: 'range' | 'loss-stop' | 'log-slow' | 'model-unavailable' | 'leash' | 'owner-order' | 'market' | 'allocation' };
 
 export interface Call {
   seq: number; // 1, 2, 3 ... with no gaps
