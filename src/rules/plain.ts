@@ -5,23 +5,28 @@
 //   range              price left a position's range: pull the liquidity
 //   loss-stop          the book is at or under its start less the leash's stop: leave everything and
 //                      sell the moving side for USDC in slices, each with a minimum out
-//   log-slow           a call missed its publish deadline: leave anyway, and report the late call
+//   log-slow           a call missed its publish deadline. An exit (PARTIAL or LEAVE) goes ahead exactly as
+//                      called, and the late call is reported. Any other call moves nothing: the round is
+//                      tried again. A slow log alone never causes an exit.
 //   model-unavailable  the model did not answer: this round runs on the rules above alone
+//   leash              in such a round, a venue under the leash's security floor is left
+import { NETWORKS, WORDS, type Network } from '../config.js';
+import { isoToNanos } from '../log/time.js';
 import { tickInRange } from '../score/clmath.js';
 import type {
-  Call,
   DecidedBy,
   Decision,
   Evidence,
   Leash,
   LogMessage,
+  LogRef,
   PositionState,
   RiskProfile,
   TokenAmount,
   VenueState,
   Word,
 } from '../types.js';
-import { planStopSale, sumByToken, type PoolQuote, type SwapAction } from './sale.js';
+import { NATIVE_HBAR, poolPairs, planStopSale, sumByToken, type PoolQuote, type SwapAction } from './sale.js';
 import { hasPublicRecord } from './snapback.js';
 
 export type RuleName = Extract<DecidedBy, { by: 'rule' }>['rule'];
@@ -103,8 +108,10 @@ export interface StopInput {
   startUsd: number; // the book's dollar value when the stop was last armed
   bookUsd: number; // the book's dollar value now
   positions: PositionState[];
-  usdc: string; // the dollar token the moving side is sold for
-  dollarTokens: string[]; // every token that counts as a dollar and is not sold (USDC is always one)
+  // The network the book is on. It names the dollar token every sale pays out (its USDC, the only token
+  // the action module lets a stop sale end in) and the wrapped-HBAR token its pools pair.
+  network: Network;
+  dollarTokens: string[]; // other tokens that count as a dollar and are not sold (the network's USDC always is one)
   pools: PoolQuote[]; // pools the sale may use, with their current prices
   idle?: TokenAmount[]; // book tokens outside any position that the stop should also sell; leave gas money out
   slices?: number;
@@ -117,26 +124,35 @@ export interface StopOutcome {
   decisions: Decision[]; // one LEAVE per venue with an open position or a planned sale
   // The sale, sized from what the positions hold now. Plan again with planStopSale once the exits have
   // paid out and the real amounts are known.
+  // Each step gives one moving token (the HBAR side as 'HBAR') and names the network's USDC in `min`.
   sale: SwapAction[];
-  // Moving tokens with no planned sale: no listed pool pairs them with USDC, or the sale could not be
-  // planned from the pool read or the settings given. Not empty means the stop has not finished.
+  // Moving tokens with no planned sale: no listed pool pairs them with USDC, the sale could not be
+  // planned from the pool read or the settings given, or the amount is too small for a swap to have a
+  // minimum. Not empty means the stop has not finished.
   unsold: TokenAmount[];
 }
 
+/**
+ * What the stop has to sell, added up per asset. A pool position reports its HBAR side as 'HBAR', and
+ * a record may name the wrapped token instead: both are one asset here, counted once, under 'HBAR'.
+ */
 function movingTokens(input: StopInput): TokenAmount[] {
-  const steady = new Set([input.usdc, ...input.dollarTokens]);
+  const { usdc, whbar } = NETWORKS[input.network].tokens;
+  const steady = new Set([usdc, ...input.dollarTokens]);
   const all = [
     ...input.positions.filter((p) => p.open).flatMap((p) => [...p.holdings, ...p.unclaimed]),
     ...(input.idle ?? []),
-  ];
+  ].map((t) => (t.token === whbar ? { token: NATIVE_HBAR, amount: t.amount } : t));
   return sumByToken(all).filter((t) => !steady.has(t.token) && t.amount > 0n);
 }
 
 function planSales(input: StopInput): Pick<StopOutcome, 'sale' | 'unsold'> {
+  const { usdc, whbar } = NETWORKS[input.network].tokens;
   const sale: SwapAction[] = [];
   const unsold: TokenAmount[] = [];
   for (const sell of movingTokens(input)) {
-    const pool = input.pools.find((p) => [p.token0, p.token1].includes(sell.token) && [p.token0, p.token1].includes(input.usdc));
+    // 'HBAR' finds the pool that pairs the wrapped token: the two names are one asset.
+    const pool = input.pools.find((p) => poolPairs(p, sell.token, usdc, whbar));
     if (!pool) {
       unsold.push(sell);
       continue;
@@ -144,7 +160,10 @@ function planSales(input: StopInput): Pick<StopOutcome, 'sale' | 'unsold'> {
     // A sale that cannot be planned (a pool read with no price, a setting the planner refuses) must not
     // stop the exits from being ordered. The token is reported as unsold and the withdrawals go ahead.
     try {
-      sale.push(...planStopSale({ sell, forToken: input.usdc, pool, slices: input.slices, slippageBps: input.slippageBps }));
+      const steps = planStopSale({ sell, forToken: usdc, pool, slices: input.slices, slippageBps: input.slippageBps, wrappedHbar: whbar });
+      // No step at all means the amount is too small for any minimum: it stays in the account, and is reported.
+      if (steps.length === 0) unsold.push(sell);
+      else sale.push(...steps);
     } catch {
       unsold.push(sell);
     }
@@ -181,64 +200,78 @@ export function lossStopRule(input: StopInput): StopOutcome | null {
 
 export const LATE_CALL = 'late-call'; // every late-call incident starts with this word
 
-export interface MissedPublish {
-  venueId: string;
-  word: Word; // what the call said
-  kind: Call['kind'];
-  evidence: Evidence[];
-  seq?: number;
-  deadlineMs: number; // how long the publish was given
-  at: string; // when the deadline passed
+/** True for an incident the slow-log rule wrote: the agent reporting that an exit's call reached the log late. */
+export function isLateCallReport(incident: Pick<IncidentMessage, 'what'>): boolean {
+  return typeof incident.what === 'string' && incident.what.startsWith(`${LATE_CALL}:`);
 }
 
-export interface LogSlowOutcome {
-  decision: Decision | null; // LEAVE where money is in the venue; null where there is none to move
-  incident: IncidentMessage; // to publish as soon as the log answers again
+/**
+ * A call that was not confirmed on the public log within its deadline. Two cases arrive here and are
+ * treated alike: the publish is still unconfirmed, and the publish failed in time but the message did
+ * land, only late (`landed` then says where).
+ */
+export interface MissedPublish {
+  // The decision behind the call, exactly as it was sent to the log. A Call fits here as it is.
+  decision: Decision;
+  seq?: number; // the call's number, when it has one
+  deadlineMs: number; // how long the publish was given
+  at: string; // when the deadline passed
+  landed?: Pick<LogRef, 'consensusAt' | 'url'>; // the call's place on the log, once it is known to have landed late
 }
+
+export type LogSlowOutcome =
+  // The missed call was an exit. It goes ahead exactly as decided, and the agent reports the late call.
+  | { outcome: 'exit'; decision: Decision; incident: IncidentMessage }
+  // The missed call was a STAY or a RE-ENTER. Nothing moves and nothing is reported: the round is tried again.
+  | { outcome: 'retry'; decision: null; incident: null; why: string };
 
 const isExit = (word: Word): boolean => word === 'LEAVE' || word === 'PARTIAL';
 
+/** The link to the late call. Its time is added only in the one spelling the public log accepts in evidence. */
+function lateCallLink(landed: NonNullable<MissedPublish['landed']>): Evidence {
+  const link = { what: 'The call, where it reached the public log late', url: landed.url };
+  return isoToNanos(landed.consensusAt) === null ? link : { ...link, at: landed.consensusAt };
+}
+
 /**
- * A call missed its publish deadline. The agent cannot say what it is doing, so wherever it has money
- * it leaves anyway, and it reports the late call on the log itself. A missed RE-ENTER never enters.
+ * A call missed its publish deadline.
  *
- * The exit keeps the label of the call it replaces only where that call was itself an exit: a security
- * exit stays one only if it carries its public records. Every other case is labelled an allocation move,
- * so a log outage is never dressed up as a security or a price alarm.
+ * An exit that is already due does not wait for the log. The decision comes back unchanged (the same
+ * word, share, label, evidence and decider), so what moves is what the call says when it does land, and
+ * whoever scores the exit later judges the decision behind it and nothing else: being late neither makes
+ * an exit a false alarm nor excuses one. The incident is the agent's own report of the late call, to
+ * publish as soon as the log answers.
+ *
+ * Any other call (STAY, RE-ENTER) moves nothing. The outcome is 'retry': run the round again and publish
+ * a fresh call. The rule never turns such a call into an exit, so a slow log alone never moves money.
  */
-export function logSlowRule(missed: MissedPublish, position?: PositionState, incidentEvidence: Evidence[] = []): LogSlowOutcome {
-  if (position && position.venueId !== missed.venueId) {
-    throw new Error(`position is in ${position.venueId}, the missed call was for ${missed.venueId}`);
-  }
+export function logSlowRule(missed: MissedPublish, incidentEvidence: Evidence[] = []): LogSlowOutcome {
+  const { decision } = missed;
   if (!Number.isFinite(missed.deadlineMs) || missed.deadlineMs < 0) throw new Error(`bad deadline: ${missed.deadlineMs}`);
-  const moves = position?.open === true;
-  const keepsLabel = isExit(missed.word) && (missed.kind !== 'security' || hasPublicRecord(missed.evidence));
-  const name = `${missed.word} call${missed.seq === undefined ? '' : ` #${missed.seq}`} for ${missed.venueId}`;
-  const decision: Decision | null = moves
-    ? {
-        venueId: missed.venueId,
-        word: 'LEAVE',
-        reason:
-          `Plain rule (log slow): the ${name} did not reach the public log within ${missed.deadlineMs} ms. ` +
-          'Leaving anyway; the late call is reported on the log as an incident.',
-        kind: keepsLabel ? missed.kind : 'allocation',
-        evidence: keepsLabel ? missed.evidence : [],
-        decidedBy: byRule('log-slow'),
-      }
-    : null;
+  if (!(WORDS as readonly string[]).includes(decision.word)) throw new Error(`not one of the four words: ${String(decision.word)}`);
+  const name = `${decision.word} call${missed.seq === undefined ? '' : ` #${missed.seq}`} for ${decision.venueId}`;
+  const missedIt = `the ${name} did not reach the public log within ${missed.deadlineMs} ms`;
+  if (!isExit(decision.word)) {
+    return {
+      outcome: 'retry',
+      decision: null,
+      incident: null,
+      why: `Plain rule (log slow): ${missedIt}. It is not an exit, so nothing moves; the round is tried again.`,
+    };
+  }
+  const landed = missed.landed;
   const incident: IncidentMessage = {
     v: 1,
     type: 'incident',
     what:
-      `${LATE_CALL}: the ${name} did not reach the public log within ${missed.deadlineMs} ms. ` +
-      (moves
-        ? 'Its log-slow rule ordered an exit from the venue before a call was public, and the agent reports that here itself. ' +
-          "The exit's own receipt is the record of what moved."
-        : "The agent's last read showed no open position in the venue, so the rule ordered no move."),
+      `${LATE_CALL}: ${missedIt}` +
+      (landed ? `; it reached the log late, at ${landed.consensusAt}. ` : '. ') +
+      'The exit it called was already due and was not held back for the log, and the agent reports that here itself. ' +
+      "The exit's own receipts are the record of what moved.",
     at: missed.at,
-    evidence: incidentEvidence,
+    evidence: landed ? [...incidentEvidence, lateCallLink(landed)] : incidentEvidence,
   };
-  return { decision, incident };
+  return { outcome: 'exit', decision: { ...decision, evidence: [...decision.evidence] }, incident };
 }
 
 // ---------- the rules together, and the model-unavailable round ----------
@@ -272,6 +305,41 @@ export function plainRules(input: RulesInput): RulesOutcome {
   return { stopFired: false, decisions, sale: [], unsold: [] };
 }
 
+export interface FloorInput {
+  position: PositionState;
+  profile: Pick<RiskProfile, 'venue' | 'scores' | 'factors'>; // the venue's latest risk profile
+  securityFloor: number; // the leash's floor
+  note?: string; // a sentence added to the reason, such as why the fixed rules are speaking this round
+}
+
+/**
+ * The under-floor exit, labelled as the `leash` rule. The owner's security floor is a fixed limit, not a
+ * judgement: a venue whose security score is under it holds no money, whatever its other scores are.
+ * This is the one place that issues it. Returns null for a closed position and for a score at or above
+ * the floor. A score that is not a number counts as under the floor: when in doubt the fixed rules leave.
+ */
+export function floorRule({ position, profile, securityFloor, note }: FloorInput): Decision | null {
+  if (profile.venue.id !== position.venueId) {
+    throw new Error(`the profile is for ${profile.venue.id}, the position is in ${position.venueId}`);
+  }
+  if (!Number.isFinite(securityFloor)) throw new Error(`the security floor is not a number: ${securityFloor}`);
+  if (!position.open || profile.scores.security >= securityFloor) return null;
+  const concerns = profile.factors.filter((f) => f.concern !== 'none').flatMap((f) => f.evidence);
+  const linked = hasPublicRecord(concerns);
+  return {
+    venueId: position.venueId,
+    word: 'LEAVE',
+    reason:
+      `Plain rule (leash): the venue's security score is ${profile.scores.security}, under the leash's floor of ${securityFloor}, ` +
+      'and a venue under the floor holds no money.' +
+      (note ? ` ${note}` : ''),
+    // Labelled a security exit only with the public records behind the score.
+    kind: linked ? 'security' : 'allocation',
+    evidence: linked ? concerns : [],
+    decidedBy: byRule('leash'),
+  };
+}
+
 /**
  * The model did not answer: the round runs on the plain rules alone. Every open position gets a decision.
  * Where no rule fires it is STAY, labelled `model-unavailable` so the log shows no model looked at it,
@@ -282,9 +350,6 @@ export function rulesOnly(input: RulesInput): RulesOutcome {
   const fired = plainRules(input);
   const decided = new Set(fired.decisions.map((d) => d.venueId));
   const floor = input.leash.securityFloor;
-  // A score that is not a number counts as under the floor: when in doubt the fixed rules leave.
-  const underFloor = (venueId: string) =>
-    floor === undefined ? undefined : input.profiles?.find((r) => r.venue.id === venueId && !(r.scores.security >= floor));
   const stay = (p: PositionState): Decision => ({
     venueId: p.venueId,
     word: 'STAY',
@@ -296,27 +361,12 @@ export function rulesOnly(input: RulesInput): RulesOutcome {
     evidence: [],
     decidedBy: byRule('model-unavailable'),
   });
-  // The owner's security floor is a fixed limit, not a judgement, so it holds with no model to apply it.
-  const leaveUnderFloor = (p: PositionState, risky: NonNullable<ReturnType<typeof underFloor>>): Decision => {
-    const concerns = risky.factors.filter((f) => f.concern !== 'none').flatMap((f) => f.evidence);
-    const linked = hasPublicRecord(concerns);
-    return {
-      venueId: p.venueId,
-      word: 'LEAVE',
-      reason:
-        `Plain rule (leash): the venue's security score is ${risky.scores.security}, under the leash's floor of ${floor}, ` +
-        'and a venue under the floor holds no money. The model did not answer, so this round ran on the fixed rules alone.',
-      // Labelled a security exit only with the public records behind the score.
-      kind: linked ? 'security' : 'allocation',
-      evidence: linked ? concerns : [],
-      decidedBy: byRule('leash'),
-    };
+  // The floor holds with no model to apply it. It needs the leash's floor and the venue's profile to speak.
+  const underFloor = (p: PositionState): Decision | null => {
+    const profile = input.profiles?.find((r) => r.venue.id === p.venueId);
+    if (floor === undefined || !profile) return null;
+    return floorRule({ position: p, profile, securityFloor: floor, note: 'The model did not answer, so this round ran on the fixed rules alone.' });
   };
-  const rest: Decision[] = input.positions
-    .filter((p) => p.open && !decided.has(p.venueId))
-    .map((p) => {
-      const risky = underFloor(p.venueId);
-      return risky ? leaveUnderFloor(p, risky) : stay(p);
-    });
+  const rest: Decision[] = input.positions.filter((p) => p.open && !decided.has(p.venueId)).map((p) => underFloor(p) ?? stay(p));
   return { ...fired, decisions: [...fired.decisions, ...rest] };
 }

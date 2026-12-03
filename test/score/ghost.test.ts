@@ -219,6 +219,15 @@ describe('a book from live positions', () => {
     expect(made.idle).toEqual([{ token: USDC, amount: 3n }]);
   });
 
+  it('reads fees reported as HBAR as fees of the wrapped side of the pool', () => {
+    // The pool adapter reports the HBAR side as 'HBAR'; the pool's own token order names the wrapped token.
+    const reported = { ...pool, unclaimed: [{ token: 'HBAR', amount: 9n }, { token: USDC, amount: 4n }] };
+    const order = { [POOL]: { token0: USDC, token1: WHBAR } };
+    expect(bookFromPositions([reported], order, [], WHBAR).placements).toEqual([{ ...placement, fees0: 4n, fees1: 9n }]);
+    // Without the wrapped id the two names cannot be matched, and that is said rather than counted as no fees.
+    expect(() => bookFromPositions([reported], order)).toThrow(/not one of the pool/);
+  });
+
   it('refuses a pool whose token order it was not told, and fees in a foreign token', () => {
     expect(() => bookFromPositions([pool], {})).toThrow(/token order/);
     const odd = { ...pool, unclaimed: [{ token: USDT, amount: 1n }] };

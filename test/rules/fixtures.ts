@@ -1,8 +1,11 @@
 import type { Call, Evidence, Leash, PositionState, PublishedCall, VenueState } from '../../src/types.js';
 import type { PoolQuote } from '../../src/rules/sale.js';
 
+// The mainnet ids: the stop takes its dollar token and its wrapped-HBAR token from the network config.
+export const NETWORK = 'mainnet';
 export const USDC = '0.0.456858';
 export const WHBAR = '0.0.1456986';
+export const HBAR = 'HBAR'; // the native coin, as pool positions report their HBAR side
 export const USDT = '0.0.1055472';
 export const POOL = 'hedera:saucerswap-v2:USDC-HBAR-1500';
 export const STABLE = 'hedera:saucerswap-v2:USDC-USDT-500';

@@ -7,6 +7,7 @@
 //              the dollar token at that point's prices, less a stated sale cost
 // The plain rules have no re-entry, so once the twin has pulled a placement it stays out, and once its
 // stop has fired it holds dollars to the end. It acts only at the points of the series, never between.
+import { NETWORKS, type Network } from '../config.js';
 import { lossStopRule, rangeRule } from '../rules/plain.js';
 import { sumByToken } from '../rules/sale.js';
 import type { Decision, PositionState, TokenAmount } from '../types.js';
@@ -28,7 +29,7 @@ import { stepFees, type Line, type LinePoint } from './ghost.js';
 
 export interface TwinOptions {
   lossStopPct: number | null; // the leash's stop; null = switched off
-  usdc: string; // the dollar token the stop sells into
+  network: Network; // the network the book is on; the stop sells into its USDC
   dollarTokens: string[]; // other tokens that count as dollars and are not sold
   // What the stop sale loses to the pool fee and price impact, in basis points of the amount sold.
   saleCostBps: number;
@@ -104,9 +105,10 @@ export function twinLine(start: Book, series: SeriesPoint[], tokens: TokenTable,
   }
   const moveCostUsd = opts.moveCostUsd ?? 0;
   if (!Number.isFinite(moveCostUsd) || moveCostUsd < 0) throw new Error(`moveCostUsd must be zero or more: ${moveCostUsd}`);
-  const usdcDecimals = tokens[opts.usdc]?.decimals;
-  if (usdcDecimals === undefined) throw new Error(`decimals not known for the dollar token ${opts.usdc}`);
-  const steady = new Set([opts.usdc, ...opts.dollarTokens]);
+  const usdc = NETWORKS[opts.network].tokens.usdc;
+  const usdcDecimals = tokens[usdc]?.decimals;
+  if (usdcDecimals === undefined) throw new Error(`decimals not known for the dollar token ${usdc}`);
+  const steady = new Set([usdc, ...opts.dollarTokens]);
   const startUsd = opts.startUsd ?? bookValueUsd(start, series[0]!, tokens);
 
   let book = start;
@@ -133,7 +135,7 @@ export function twinLine(start: Book, series: SeriesPoint[], tokens: TokenTable,
         startUsd,
         bookUsd: bookValueUsd(book, point, tokens) - costUsd,
         positions,
-        usdc: opts.usdc,
+        network: opts.network,
         dollarTokens: opts.dollarTokens,
         pools: [], // the twin sells at the series' prices below, not through a quoted pool
         idle: book.idle,
@@ -148,10 +150,10 @@ export function twinLine(start: Book, series: SeriesPoint[], tokens: TokenTable,
         const kept = all.filter((t) => steady.has(t.token));
         let boughtUsdc = 0n;
         for (const sell of all.filter((t) => !steady.has(t.token) && t.amount > 0n)) {
-          boughtUsdc += simulatedSale(sell, point, tokens, opts.usdc, opts.saleCostBps);
+          boughtUsdc += simulatedSale(sell, point, tokens, usdc, opts.saleCostBps);
           costUsd += moveCostUsd;
         }
-        book = { placements: [], idle: sumByToken([...kept, { token: opts.usdc, amount: boughtUsdc }]) };
+        book = { placements: [], idle: sumByToken([...kept, { token: usdc, amount: boughtUsdc }]) };
       } else {
         const stay: Placement[] = [];
         const pulled: TokenAmount[] = [];

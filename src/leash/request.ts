@@ -5,133 +5,10 @@
 // and ask for paid data with its daily price. A request changes those things and nothing else: the
 // security floor, the loss stop, the network and exit-only mode are the owner's alone.
 import { createHash } from 'node:crypto';
+import { renderPromise, type LeashPromise } from '../rules/promise.js';
 import type { Leash, Proposal } from '../types.js';
 
 export const CHALLENGE_HOURS = 4;
-
-// ---------- the promise ----------
-
-/** A promise in a form code can check. `withinHours` counts from the moment the request comes into force. */
-export type LeashPromise =
-  | { kind: 'no-loss-stop'; withinHours: number } // the loss stop does not fire
-  | { kind: 'drawdown-under-pct'; pct: number; withinHours: number } // the book never falls this far below its value at the start
-  | { kind: 'fees-at-least-usd'; usd: number; withinHours: number } // fees earned reach this much
-  | { kind: 'data-spend-at-most-usd-per-day'; usd: number; withinHours: number }; // no day's spend on paid data passes this
-
-/**
- * What public records show for the promise's own window: from the moment the request came into force until
- * the window ended, or until now while it is still running. Whoever fills this in must leave out everything
- * after the window's end. A loss stop that fires later does not break the promise, and fees earned later do
- * not keep it; checkPromise cannot tell early from late in a total, so it trusts these numbers to stop there.
- */
-export interface PromiseFacts {
-  hoursSinceInForce: number;
-  lossStopFired: boolean;
-  worstDrawdownPct: number; // the deepest fall of the book below its starting value, as a positive percent
-  feesEarnedUsd: number;
-  mostDataSpentInOneDayUsd: number;
-}
-
-const PROMISE_TAG = 'promise/v1';
-const MAX_WINDOW_HOURS = 24 * 90;
-const n = (x: number): string => String(+x.toFixed(6));
-
-// Numbers are judged as they will be written (six decimals), so a promise that passes here reads back the same.
-const written = (x: number): number => (typeof x === 'number' && Number.isFinite(x) ? Number(n(x)) : NaN);
-
-function promiseProblem(p: LeashPromise): string | undefined {
-  const hours = written(p.withinHours);
-  if (!(hours > 0) || !(hours <= MAX_WINDOW_HOURS)) return 'the promise needs a window between 0 and ' + MAX_WINDOW_HOURS + ' hours';
-  if (p.kind === 'no-loss-stop') return undefined;
-  if (p.kind === 'drawdown-under-pct') {
-    const pct = written(p.pct);
-    return pct > 0 && pct <= 100 ? undefined : 'the drawdown promise needs a percent above 0 and at most 100';
-  }
-  if (p.kind === 'fees-at-least-usd' || p.kind === 'data-spend-at-most-usd-per-day') {
-    return written(p.usd) > 0 ? undefined : 'the promise needs a dollar amount above 0';
-  }
-  return 'the promise is of an unknown kind';
-}
-
-/** The promise as one line: a part code reads back, then the same thing in plain words. */
-export function renderPromise(p: LeashPromise): string {
-  const problem = promiseProblem(p);
-  if (problem) throw new LeashRequestError(problem);
-  const hours = n(p.withinHours);
-  const head = PROMISE_TAG + ' kind=' + p.kind + ' within-hours=' + hours;
-  const since = 'For ' + hours + ' hours after this request comes into force, ';
-  switch (p.kind) {
-    case 'no-loss-stop':
-      return head + ' | ' + since + 'my loss stop will not fire.';
-    case 'drawdown-under-pct':
-      return head + ' pct=' + n(p.pct) + ' | ' + since + 'my book will not fall ' + n(p.pct) + '% or more below its value at that moment.';
-    case 'fees-at-least-usd':
-      return head + ' usd=' + n(p.usd) + ' | Within ' + hours + ' hours of this request coming into force, I will have earned at least $' + n(p.usd) + ' in fees.';
-    case 'data-spend-at-most-usd-per-day':
-      return head + ' usd=' + n(p.usd) + ' | ' + since + 'I will spend no more than $' + n(p.usd) + ' on paid data in any one day.';
-  }
-}
-
-/**
- * Reads a rendered promise back. Returns null for anything that is not one, and for a line whose plain words
- * are not exactly the ones renderPromise writes for its coded part: people and code must read the same promise.
- */
-export function parsePromise(text: string): LeashPromise | null {
-  if (typeof text !== 'string') return null;
-  const head = text.split(' | ')[0] ?? '';
-  const parts = head.trim().split(/\s+/);
-  if (parts[0] !== PROMISE_TAG) return null;
-  const fields = new Map<string, string>();
-  for (const part of parts.slice(1)) {
-    const eq = part.indexOf('=');
-    if (eq < 1 || fields.has(part.slice(0, eq))) return null;
-    fields.set(part.slice(0, eq), part.slice(eq + 1));
-  }
-  const num = (key: string): number => (/^\d+(\.\d+)?$/.test(fields.get(key) ?? '') ? Number(fields.get(key)) : NaN);
-  const withinHours = num('within-hours');
-  let p: LeashPromise;
-  switch (fields.get('kind')) {
-    case 'no-loss-stop':
-      p = { kind: 'no-loss-stop', withinHours };
-      break;
-    case 'drawdown-under-pct':
-      p = { kind: 'drawdown-under-pct', pct: num('pct'), withinHours };
-      break;
-    case 'fees-at-least-usd':
-      p = { kind: 'fees-at-least-usd', usd: num('usd'), withinHours };
-      break;
-    case 'data-spend-at-most-usd-per-day':
-      p = { kind: 'data-spend-at-most-usd-per-day', usd: num('usd'), withinHours };
-      break;
-    default:
-      return null;
-  }
-  if (promiseProblem(p)) return null;
-  return renderPromise(p) === text.trim() ? p : null;
-}
-
-/**
- * Was the promise kept? 'open' means the window is still running and nothing has broken it yet.
- * Throws RangeError when a fact it needs is not a number: an unreadable record is neither kept nor broken.
- */
-export function checkPromise(p: LeashPromise, facts: PromiseFacts): 'kept' | 'broken' | 'open' {
-  const need = (value: number, name: string): number => {
-    if (!Number.isFinite(value) || value < 0) throw new RangeError('the promise check needs ' + name);
-    return value;
-  };
-  const over = need(facts.hoursSinceInForce, 'the hours since the request came into force') >= p.withinHours;
-  switch (p.kind) {
-    case 'no-loss-stop':
-      if (typeof facts.lossStopFired !== 'boolean') throw new RangeError('the promise check needs to know whether the loss stop fired');
-      return facts.lossStopFired ? 'broken' : over ? 'kept' : 'open';
-    case 'drawdown-under-pct':
-      return need(facts.worstDrawdownPct, 'the worst drawdown') >= p.pct ? 'broken' : over ? 'kept' : 'open';
-    case 'fees-at-least-usd':
-      return need(facts.feesEarnedUsd, 'the fees earned') >= p.usd ? 'kept' : over ? 'broken' : 'open';
-    case 'data-spend-at-most-usd-per-day':
-      return need(facts.mostDataSpentInOneDayUsd, 'the data spend') > p.usd ? 'broken' : over ? 'kept' : 'open';
-  }
-}
 
 // ---------- the request ----------
 
@@ -144,12 +21,18 @@ export interface LeashWish {
   /** Paid data: the sources to add, and what they cost per day. The daily data budget rises by that price. */
   paidData?: { sources: string[]; usdPerDay: number };
   why: string;
+  // What the agent promises in return, as one of the kinds src/rules/promise.ts can write and check.
+  // That module alone turns it into the line that goes on the log.
   promise: LeashPromise;
 }
 
 export class LeashRequestError extends Error {}
 
 const MAX_WHY = 500;
+// A request id is quoted on a court case page: at most 64 printable ASCII characters, with no space and
+// none of " \ { }.
+const MAX_ID_CHARS = 64;
+const ID_SAFE = /^[!#-\[\]-z|~]+$/;
 
 function raised(name: string, wished: number | undefined, current: number): number {
   if (wished === undefined) return current;
@@ -186,7 +69,7 @@ export function describeLeashChange(from: Leash, to: Leash): string[] {
 
 /**
  * Builds the public request. Throws LeashRequestError when the wish asks for nothing, asks for less,
- * or carries a promise code cannot check. The result is only a proposal: it moves no limit until it is
+ * or carries no promise, or one that code cannot check. The result is only a proposal: it moves no limit until it is
  * in force, and the leash check keeps reading the signed leash, not this.
  */
 export function buildLeashRequest(current: Leash, wish: LeashWish, opts: { now: string; challengeHours?: number }): Proposal {
@@ -200,7 +83,14 @@ export function buildLeashRequest(current: Leash, wish: LeashWish, opts: { now: 
   }
   const why = (wish.why ?? '').trim();
   if (!why || why.length > MAX_WHY) throw new LeashRequestError('the request needs a reason of at most ' + MAX_WHY + ' characters');
-  const promise = renderPromise(wish.promise);
+  // No promise, no request. The line is written by the promise module, which refuses what it could not read back.
+  if (wish.promise === undefined || wish.promise === null) throw new LeashRequestError('the request needs a promise anyone can check');
+  let promise: string;
+  try {
+    promise = renderPromise(wish.promise);
+  } catch (err) {
+    throw new LeashRequestError(err instanceof Error ? err.message : 'the promise cannot be written');
+  }
 
   const allowedVenues = [...current.allowedVenues];
   for (const raw of wish.addVenues ?? []) {
@@ -250,5 +140,8 @@ export function buildLeashRequest(current: Leash, wish: LeashWish, opts: { now: 
   const challengeEndsAt = new Date(at + hours * 3_600_000).toISOString();
   // The deadline is part of the fingerprint: two requests that differ only in when they come into force are two requests.
   const id = 'leash-v' + leash.version + '-' + createHash('sha256').update(stable({ at: atIso, body, challengeEndsAt, promise })).digest('hex').slice(0, 12);
+  if (!Number.isSafeInteger(leash.version) || leash.version < 1 || id.length > MAX_ID_CHARS || !ID_SAFE.test(id)) {
+    throw new LeashRequestError('the leash in force has no usable version number, so the request cannot be given an id');
+  }
   return { id, kind: 'leash', at: atIso, challengeEndsAt, promise, body };
 }

@@ -1,29 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { fieldProblems } from '../../src/court/template.js';
 import { checkAction } from '../../src/leash/guard.js';
-import {
-  buildLeashRequest,
-  checkPromise,
-  describeLeashChange,
-  type LeashPromise,
-  LeashRequestError,
-  type LeashWish,
-  parsePromise,
-  type PromiseFacts,
-  renderPromise,
-} from '../../src/leash/request.js';
+import * as request from '../../src/leash/request.js';
+import { buildLeashRequest, describeLeashChange, LeashRequestError, type LeashWish } from '../../src/leash/request.js';
+import { ProposalSchema } from '../../src/log/schema.js';
+import { checkPromise, parsePromise, PROMISE_KINDS, renderPromise, type LeashPromise } from '../../src/rules/promise.js';
 import { AT, context, leash, POOL, profile, STABLE, TOKEN, usdc, USDC, venueState } from './fixtures.js';
 
 const promise: LeashPromise = { kind: 'drawdown-under-pct', pct: 4, withinHours: 72 };
 const wish = (over: Partial<LeashWish> = {}): LeashWish => ({ why: 'The first $500 earned fees for three days with no alarm.', promise, ...over });
-const facts = (over: Partial<PromiseFacts> = {}): PromiseFacts => ({
-  hoursSinceInForce: 10,
-  lossStopFired: false,
-  worstDrawdownPct: 1,
-  feesEarnedUsd: 2,
-  mostDataSpentInOneDayUsd: 0,
-  ...over,
-});
-
 describe('a leash request', () => {
   it('is a proposal of kind leash with a four-hour challenge period', () => {
     const p = buildLeashRequest(leash(), wish({ maxTotalUsd: 2000 }), { now: AT });
@@ -147,80 +132,72 @@ describe('a leash request', () => {
   });
 });
 
-describe('the promise', () => {
+describe('the promise in a request', () => {
   const all: LeashPromise[] = [
     { kind: 'no-loss-stop', withinHours: 48 },
     { kind: 'drawdown-under-pct', pct: 4.5, withinHours: 72 },
     { kind: 'fees-at-least-usd', usd: 12.5, withinHours: 168 },
     { kind: 'data-spend-at-most-usd-per-day', usd: 3, withinHours: 24 },
+    { kind: 'clean-hours', withinHours: 24 },
+    { kind: 'clean-exit-reentry', count: 1, venueId: POOL, withinHours: 12 },
+    { kind: 'no-late-calls', withinHours: 24 },
   ];
+  const ask = (p: LeashPromise) => buildLeashRequest(leash(), wish({ maxTotalUsd: 900, promise: p }), { now: AT });
 
-  it('is written into the proposal as text that code reads back', () => {
+  it('is written by the one promise module, for every kind, and reads back the same', () => {
+    expect(all.map((p) => p.kind)).toEqual([...PROMISE_KINDS]);
     for (const p of all) {
-      const proposal = buildLeashRequest(leash(), wish({ maxTotalUsd: 900, promise: p }), { now: AT });
+      const proposal = ask(p);
+      expect(proposal.promise).toBe(renderPromise(p));
       expect(parsePromise(proposal.promise ?? '')).toEqual(p);
     }
   });
 
-  it('says the same thing in plain words', () => {
-    expect(renderPromise(promise)).toBe(
-      'promise/v1 kind=drawdown-under-pct within-hours=72 pct=4 | For 72 hours after this request comes into force, my book will not fall 4% or more below its value at that moment.',
-    );
+  it('keeps no promise code of its own', () => {
+    expect(Object.keys(request).sort()).toEqual(['CHALLENGE_HOURS', 'LeashRequestError', 'buildLeashRequest', 'describeLeashChange']);
   });
 
-  it('is not read back from text that is not a promise', () => {
-    expect(parsePromise('I will be careful.')).toBeNull();
-    expect(parsePromise('promise/v1 kind=drawdown-under-pct within-hours=72')).toBeNull(); // no percent
-    expect(parsePromise('promise/v1 kind=no-loss-stop within-hours=-5')).toBeNull();
-    expect(parsePromise('promise/v1 kind=trust-me within-hours=5')).toBeNull();
-    expect(parsePromise('promise/v1 kind=no-loss-stop within-hours=5 within-hours=500')).toBeNull();
+  it('is refused when it is missing, of an unknown kind, or could not be read back', () => {
+    const none = { why: 'More room.', maxTotalUsd: 900 } as unknown as LeashWish;
+    expect(() => buildLeashRequest(leash(), none, { now: AT })).toThrow(/needs a promise/);
+    expect(() => buildLeashRequest(leash(), none, { now: AT })).toThrow(LeashRequestError);
+    const vague = { kind: 'be-careful', withinHours: 10 } as unknown as LeashPromise;
+    expect(() => ask(vague)).toThrow(LeashRequestError);
+    expect(() => ask('I will be careful.' as unknown as LeashPromise)).toThrow(LeashRequestError);
+    expect(() => ask({ kind: 'drawdown-under-pct', pct: 0, withinHours: 72 })).toThrow(LeashRequestError);
+    expect(() => ask({ kind: 'no-loss-stop', withinHours: 0.0000004 })).toThrow(LeashRequestError);
+    expect(() => ask({ kind: 'clean-exit-reentry', count: 1, venueId: 'two words', withinHours: 6 })).toThrow(LeashRequestError);
   });
 
-  it('is refused when a number in it would be written as zero, so every promise posted can be read back', () => {
-    expect(() => renderPromise({ kind: 'no-loss-stop', withinHours: 0.0000004 })).toThrow(LeashRequestError);
-    expect(() => renderPromise({ kind: 'fees-at-least-usd', usd: 0.0000001, withinHours: 24 })).toThrow(LeashRequestError);
-    const fine: LeashPromise = { kind: 'no-loss-stop', withinHours: 0.5 };
-    expect(parsePromise(renderPromise(fine))).toEqual(fine);
+  it('gives a request the public log accepts and a court case can quote, for every kind', () => {
+    for (const p of all) {
+      const proposal = ask(p);
+      expect(ProposalSchema.safeParse(proposal).success).toBe(true);
+      expect(fieldProblems({ requestId: proposal.id, requestUrl: 'https://hashscan.io/testnet/topic/0.0.1/message/7', promise: proposal.promise ?? '' })).toEqual([]);
+    }
   });
 
-  it('is not read back when its plain words say something else than its coded part', () => {
-    const honest = renderPromise({ kind: 'drawdown-under-pct', pct: 4, withinHours: 72 });
-    expect(parsePromise(honest)).not.toBeNull();
-    expect(parsePromise(honest.replace('will not fall 4%', 'will not fall 40%'))).toBeNull();
-    expect(parsePromise(honest.split(' | ')[0] + ' | I promise nothing at all.')).toBeNull();
+  it('starts out pending: nothing is kept before the request is in force', () => {
+    const proposal = ask(all[0]!);
+    const check = checkPromise(proposal.promise ?? '', { readThrough: AT, calls: [], receipts: [], blemishes: [], books: [] });
+    expect(check).toMatchObject({ state: 'pending', needsArbitrator: false });
+  });
+});
+
+describe('the request id', () => {
+  it('is at most 64 printable ASCII characters with no spaces, even for the largest version number', () => {
+    for (const version of [1, 41, Number.MAX_SAFE_INTEGER - 1]) {
+      const { id } = buildLeashRequest(leash({ version }), wish({ maxTotalUsd: 900 }), { now: AT });
+      expect(id.length).toBeLessThanOrEqual(64);
+      expect(id).toMatch(/^[\x21-\x7e]+$/);
+      expect(id).not.toMatch(/["\\{}\s]/);
+      expect(id.startsWith(`leash-v${version + 1}-`)).toBe(true);
+    }
   });
 
-  it('no loss stop: broken the moment it fires, kept when the window ends without it', () => {
-    const p = all[0]!;
-    expect(checkPromise(p, facts({ hoursSinceInForce: 10 }))).toBe('open');
-    expect(checkPromise(p, facts({ hoursSinceInForce: 10, lossStopFired: true }))).toBe('broken');
-    expect(checkPromise(p, facts({ hoursSinceInForce: 48 }))).toBe('kept');
-  });
-
-  it('drawdown: broken at the promised percent, kept when the window ends under it', () => {
-    const p = all[1]!;
-    expect(checkPromise(p, facts({ worstDrawdownPct: 4.49 }))).toBe('open');
-    expect(checkPromise(p, facts({ worstDrawdownPct: 4.5 }))).toBe('broken');
-    expect(checkPromise(p, facts({ hoursSinceInForce: 72, worstDrawdownPct: 4.49 }))).toBe('kept');
-    expect(checkPromise(p, facts({ hoursSinceInForce: 500, worstDrawdownPct: 9 }))).toBe('broken');
-  });
-
-  it('fees: kept once reached, broken when the window ends short', () => {
-    const p = all[2]!;
-    expect(checkPromise(p, facts({ feesEarnedUsd: 12.49 }))).toBe('open');
-    expect(checkPromise(p, facts({ feesEarnedUsd: 12.5 }))).toBe('kept');
-    expect(checkPromise(p, facts({ hoursSinceInForce: 168, feesEarnedUsd: 12.49 }))).toBe('broken');
-  });
-
-  it('data spend: broken by one day over the price, kept when the window ends within it', () => {
-    const p = all[3]!;
-    expect(checkPromise(p, facts({ mostDataSpentInOneDayUsd: 3 }))).toBe('open');
-    expect(checkPromise(p, facts({ mostDataSpentInOneDayUsd: 3.01 }))).toBe('broken');
-    expect(checkPromise(p, facts({ hoursSinceInForce: 24, mostDataSpentInOneDayUsd: 3 }))).toBe('kept');
-  });
-
-  it('gives no verdict on a record it cannot read', () => {
-    expect(() => checkPromise(all[1]!, facts({ worstDrawdownPct: Number.NaN }))).toThrow(RangeError);
-    expect(() => checkPromise(all[0]!, facts({ hoursSinceInForce: Number.NaN }))).toThrow(RangeError);
+  it('is not made up for a leash whose version is not a whole number', () => {
+    for (const version of [Number.NaN, Number.POSITIVE_INFINITY, 1.5, -3, Number.MAX_SAFE_INTEGER, 1e30]) {
+      expect(() => buildLeashRequest(leash({ version }), wish({ maxTotalUsd: 900 }), { now: AT })).toThrow(LeashRequestError);
+    }
   });
 });
