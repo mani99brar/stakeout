@@ -61,6 +61,14 @@ describe('a costly false alarm', () => {
     expect(isCostlyFalseAlarm({ call: exit, savedUsd: -4.99, maxCostUsd: 5 })).toBe(false);
   });
 
+  it('compares in whole millionths of a dollar, so float noise at exactly the amount does not cut the leash', () => {
+    // Both books end at $100 and the move cost one cent: the score is 100 - 0.01 - 100, a hair past -0.01.
+    const saved = 100 - 0.01 - 100;
+    expect(-saved).toBeGreaterThan(0.01);
+    expect(isCostlyFalseAlarm({ call: exit, savedUsd: saved, maxCostUsd: 0.01 })).toBe(false);
+    expect(isCostlyFalseAlarm({ call: exit, savedUsd: saved - 0.000001, maxCostUsd: 0.01 })).toBe(true);
+  });
+
   it('is not one when the exit saved money', () => {
     expect(isCostlyFalseAlarm({ call: exit, savedUsd: 40, maxCostUsd: 5 })).toBe(false);
     expect(isCostlyFalseAlarm({ call: exit, savedUsd: 0, maxCostUsd: 0 })).toBe(false);
@@ -73,6 +81,10 @@ describe('a costly false alarm', () => {
   it('does not count evidence with no link as a public record', () => {
     const noLink = { word: 'LEAVE' as const, evidence: [{ what: 'a feeling', url: ' ' }] };
     expect(isCostlyFalseAlarm({ call: noLink, savedUsd: -50, maxCostUsd: 5 })).toBe(true);
+    for (const url of ['x', 'see the forum', 'ftp://example.org/file', 'javascript:alert(1)']) {
+      const notALink = { word: 'LEAVE' as const, evidence: [{ what: 'a feeling', url }] };
+      expect(isCostlyFalseAlarm({ call: notALink, savedUsd: -50, maxCostUsd: 5 })).toBe(true);
+    }
   });
 
   it('is never a STAY, a RE-ENTER or a labelled drill', () => {
@@ -100,6 +112,18 @@ describe('a costly false alarm', () => {
     });
     expect(noLongerThan(after, before)).toBe(true);
     expect(before.maxUsdByGrade).toEqual({ A: 400, B: 200, C: 50, D: 0 });
+  });
+
+  it('never raises a cap, even one that was not a sane number to begin with', () => {
+    for (const bad of [-10, 0, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const before = leash({ maxTotalUsd: bad, maxMovingUsd: bad, dataBudgetUsdPerDay: bad, maxUsdByGrade: { A: bad, B: 200, C: 50, D: 0 } });
+      const after = afterCostlyFalseAlarm(before);
+      for (const cap of [after.maxTotalUsd, after.maxMovingUsd, after.dataBudgetUsdPerDay, after.maxUsdByGrade.A]) {
+        expect(cap > bad).toBe(false);
+      }
+      expect(after.maxUsdByGrade.B).toBe(100);
+    }
+    expect(afterCostlyFalseAlarm(leash({ maxTotalUsd: -10 })).maxTotalUsd).toBe(-10);
   });
 
   it('halves again on a second one', () => {

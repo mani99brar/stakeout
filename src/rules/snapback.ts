@@ -8,7 +8,7 @@
 // Each function returns the new, shorter leash. None of them can lengthen anything: a cap only falls,
 // the list of venues only shrinks, the security floor only rises, and exit-only is never switched off.
 // Only the owner re-arms.
-import type { Call, Grade, Leash } from '../types.js';
+import type { Call, Evidence, Grade, Leash } from '../types.js';
 
 const GRADES: Grade[] = ['A', 'B', 'C', 'D'];
 
@@ -35,29 +35,50 @@ export interface AlarmCheck {
 }
 
 /**
+ * True when at least one evidence item links to something anyone can open: a web address, http or https.
+ * It does not check that the record says what the call claims; that is for whoever reads the call.
+ */
+export function hasPublicRecord(evidence: Evidence[]): boolean {
+  return evidence.some((e) => {
+    try {
+      const { protocol, hostname } = new URL(e.url.trim());
+      return (protocol === 'https:' || protocol === 'http:') && hostname !== '';
+    } catch {
+      return false;
+    }
+  });
+}
+
+const MICRO_USD = 1_000_000;
+
+/**
  * A costly false alarm is an exit (LEAVE or PARTIAL) that cited no public record and cost more than the
  * set amount against the ghost. "More than" is strict: an exit that cost exactly the amount is not one.
- * A labelled drill is a rehearsal the owner approved, not an alarm.
+ * The two figures are compared in whole millionths of a dollar, so float noise in the score cannot tip
+ * an exit that cost exactly the amount over the line. A labelled drill is a rehearsal the owner
+ * approved, not an alarm.
  */
 export function isCostlyFalseAlarm({ call, savedUsd, maxCostUsd }: AlarmCheck): boolean {
   if (!Number.isFinite(savedUsd)) throw new Error(`savedUsd is not a number: ${savedUsd}`);
   if (!Number.isFinite(maxCostUsd) || maxCostUsd < 0) throw new Error(`maxCostUsd must be zero or more: ${maxCostUsd}`);
   if (call.drill) return false;
   if (call.word !== 'LEAVE' && call.word !== 'PARTIAL') return false;
-  const hasRecord = call.evidence.some((e) => e.url.trim() !== '');
-  if (hasRecord) return false;
-  return -savedUsd > maxCostUsd;
+  if (hasPublicRecord(call.evidence)) return false;
+  return Math.round(-savedUsd * MICRO_USD) > Math.round(maxCostUsd * MICRO_USD);
 }
+
+// Half of a cap. A cap that is not above zero is returned as it is: halving a negative number would raise it.
+const halved = (cap: number): number => (cap > 0 ? cap / 2 : cap);
 
 /** A costly false alarm: every cap is halved. The venue list, the floor and the stop stay as they are. */
 export function afterCostlyFalseAlarm(leash: Leash): Leash {
   const maxUsdByGrade = { ...leash.maxUsdByGrade };
-  for (const g of GRADES) maxUsdByGrade[g] = leash.maxUsdByGrade[g] / 2;
+  for (const g of GRADES) maxUsdByGrade[g] = halved(leash.maxUsdByGrade[g]);
   return next(leash, {
-    maxTotalUsd: leash.maxTotalUsd / 2,
+    maxTotalUsd: halved(leash.maxTotalUsd),
     maxUsdByGrade,
-    maxMovingUsd: leash.maxMovingUsd / 2,
-    dataBudgetUsdPerDay: leash.dataBudgetUsdPerDay / 2,
+    maxMovingUsd: halved(leash.maxMovingUsd),
+    dataBudgetUsdPerDay: halved(leash.dataBudgetUsdPerDay),
   });
 }
 
