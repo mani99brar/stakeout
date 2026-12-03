@@ -71,6 +71,7 @@ export function planAsk(value: AnswerValue, settings: AskSettings): AskPlan {
   const rewardUsd = Math.floor(raw * 100) / 100;
   if (!(rewardUsd >= MIN_REWARD_USD)) return no('The reward it could offer rounds to nothing, so no market.');
   if (!(rewardUsd < value.valueUsd)) return no('The reward would not be less than the value, so no market.');
+  if (!(rewardUsd + cost < value.valueUsd)) return no('The reward and the cost together would not be less than the value, so no market.');
   return {
     worthAsking: true,
     valueUsd: value.valueUsd,

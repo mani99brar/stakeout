@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { checkAnswer, linksInText } from '../../src/brain/validate.js';
 import { AT, leash, POOL, position, profile, STABLE } from '../leash/fixtures.js';
-import { answer, decisionInput, LINK_FREEZE, LINK_NOTICE, LINK_PROFILE } from './fixtures.js';
+import { answer, decisionInput, lastCall, LINK_FREEZE, LINK_NOTICE, LINK_PROFILE, signal } from './fixtures.js';
 
 const input = decisionInput();
 const why = (raw: unknown, i = input): string => {
@@ -38,8 +38,13 @@ describe('an answer that passes', () => {
     expect(checkAnswer(answer({ word: 'LEAVE', evidence: [] }), input).ok).toBe(true);
   });
 
-  it('may go back in when the leash, the profile and a public record all allow it', () => {
-    expect(checkAnswer(answer({ word: 'RE-ENTER', venueId: STABLE, evidence: [LINK_NOTICE] }), input)).toMatchObject({ ok: true, word: 'RE-ENTER' });
+  it('may go back in when the leash, the profile and a public record about that venue all allow it', () => {
+    const reenter = answer({ word: 'RE-ENTER', venueId: STABLE, evidence: [LINK_NOTICE] });
+    // The notice is on the venue's own last call...
+    expect(checkAnswer(reenter, decisionInput({ lastCalls: [lastCall({ venueId: STABLE })] }))).toMatchObject({ ok: true, word: 'RE-ENTER' });
+    // ...or on a signal about the whole network.
+    const networkWide = signal({ id: 'status:1', venueId: undefined, evidence: [{ what: 'Status page', url: LINK_NOTICE }] });
+    expect(checkAnswer(reenter, decisionInput({ signals: [networkWide], lastCalls: [] }))).toMatchObject({ ok: true, word: 'RE-ENTER' });
   });
 });
 
@@ -133,6 +138,27 @@ describe('an answer is rejected when', () => {
   it('RE-ENTER cites no public record', () => {
     expect(why(answer({ word: 'RE-ENTER', venueId: STABLE, evidence: [] }))).toMatch(/without a public record/);
   });
+
+  it('RE-ENTER cites only records about some other venue', () => {
+    // In the plain input the notice sits on a call about POOL and the freeze on a signal about POOL.
+    expect(why(answer({ word: 'RE-ENTER', venueId: STABLE, evidence: [LINK_NOTICE, LINK_FREEZE] }))).toMatch(/about that venue/);
+  });
+
+  it('RE-ENTER names a venue on another network than the leash', () => {
+    const i = decisionInput({ profiles: [profile(STABLE, 'A', 'steady', { network: 'mainnet' })], lastCalls: [lastCall({ venueId: STABLE })] });
+    expect(why(answer({ word: 'RE-ENTER', venueId: STABLE, evidence: [LINK_NOTICE] }), i)).toMatch(/another network/);
+  });
+
+  it('needsDeepReview is not true or false: a request for a closer look is never lost to a wrong type', () => {
+    expect(why(answer({ needsDeepReview: 'true' }))).toMatch(/needsDeepReview/);
+    expect(why(answer({ needsDeepReview: undefined }))).toMatch(/needsDeepReview/);
+    expect(why(answer({ needsDeepReview: 1 }))).toMatch(/needsDeepReview/);
+  });
+
+  it('its reason points at a web address without a scheme', () => {
+    expect(why(answer({ reason: 'See the [record](//notice.example) for proof.' }))).toMatch(/link that does not appear/);
+    expect(why(answer({ reason: 'Proof is at //notice.example/incident/7.' }))).toMatch(/link that does not appear/);
+  });
 });
 
 describe('being unsure', () => {
@@ -152,6 +178,11 @@ describe('finding links in text', () => {
   it('finds addresses with a scheme, with www, and domains followed by a path', () => {
     expect(linksInText('a https://x.example/a?b=1, b www.y.example. c z.example/path!')).toEqual(['https://x.example/a?b=1', 'www.y.example', 'z.example/path']);
   });
+  it('finds an address written with two slashes and no scheme', () => {
+    expect(linksInText('see [the record](//notice.example) and //status.example.org/a/b.')).toEqual(['//notice.example', '//status.example.org/a/b']);
+    expect(linksInText('USDC // HBAR, and/or, 1//2, a//b')).toEqual([]);
+  });
+
   it('does not take numbers, ids and plain sentences for links', () => {
     expect(linksInText('Token 0.0.5449 fell 2.5% to $0.15/unit; fee 0.3%. e.g. nothing and/or more.')).toEqual([]);
   });

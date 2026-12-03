@@ -2,6 +2,7 @@
 // whatever does not pass is dropped whole, and the agent runs on plain rules instead.
 import { WORDS } from '../config.js';
 import type { Call, DecisionInput, Evidence, RiskProfile, Word } from '../types.js';
+import { isLater } from '../leash/value.js';
 import { linksInInput, venuesInPlay } from './prompt.js';
 import { KINDS, MAX_EVIDENCE, MAX_QUESTION, MAX_REASON } from './schema.js';
 
@@ -21,8 +22,9 @@ export type Checked = CheckedAnswer | { ok: false; why: string };
 const no = (why: string): Checked => ({ ok: false, why });
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-// Anything that reads as a web address: with a scheme, with www., or a domain followed by a path.
-const LINK_IN_TEXT = /(?:https?:\/\/|www\.)[^\s<>"'`)\]]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\/[^\s<>"'`)\]]*/gi;
+// Anything that reads as a web address: with a scheme, with www., with a bare "//" in front of a host, or a
+// domain followed by a path.
+const LINK_IN_TEXT = /(?:https?:\/\/|www\.)[^\s<>"'`)\]]+|\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+[^\s<>"'`)\]]*|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\/[^\s<>"'`)\]]*/gi;
 
 /** Links written inside free text, with closing punctuation removed. */
 export function linksInText(text: string): string[] {
@@ -32,8 +34,20 @@ export function linksInText(text: string): string[] {
 /** The newest profile for a venue, or undefined. */
 export function latestProfile(profiles: RiskProfile[], venueId: string): RiskProfile | undefined {
   let best: RiskProfile | undefined;
-  for (const p of profiles) if (p.venue.id === venueId && (!best || p.at > best.at)) best = p;
+  for (const p of profiles) if (p.venue.id === venueId && (!best || isLater(p.at, best.at))) best = p;
   return best;
+}
+
+/** Links of the records that are about one venue: its signals and network-wide ones, its profile, its own calls. */
+function linksAbout(input: DecisionInput, venueId: string): Set<string> {
+  const links = new Set<string>();
+  const add = (list: Evidence[] | undefined) => {
+    for (const e of list ?? []) if (typeof e?.url === 'string') links.add(e.url.trim());
+  };
+  for (const s of input.signals) if (s.venueId === undefined || s.venueId === venueId) add(s.evidence);
+  for (const p of input.profiles) if (p.venue.id === venueId) for (const f of p.factors) add(f.evidence);
+  for (const c of input.lastCalls) if (c.venueId === venueId) add(c.evidence);
+  return links;
 }
 
 export function checkAnswer(raw: unknown, input: DecisionInput): Checked {
@@ -52,6 +66,10 @@ export function checkAnswer(raw: unknown, input: DecisionInput): Checked {
 
   const reason = typeof raw.reason === 'string' ? raw.reason.trim() : '';
   if (!reason || reason.length > MAX_REASON) return no('the reason is missing or too long');
+
+  // A value of the wrong type is never read as "false": a quick check that meant to ask for a closer look
+  // must not lose that request to a malformed field.
+  if (typeof raw.needsDeepReview !== 'boolean') return no('needsDeepReview is not true or false');
 
   // 3. Every evidence link already appears in the input.
   const known = linksInInput(input);
@@ -97,8 +115,13 @@ export function checkAnswer(raw: unknown, input: DecisionInput): Checked {
     if (!input.leash.allowedVenues.includes(venueId)) return no('RE-ENTER into a venue the leash does not allow');
     const profile = latestProfile(input.profiles, venueId);
     if (!profile) return no('RE-ENTER into a venue with no risk profile');
+    if (profile.venue.network !== input.leash.network) return no('RE-ENTER into a venue on another network than the leash');
     if (profile.grade === 'D' || !(profile.scores.security >= input.leash.securityFloor)) return no('RE-ENTER into a venue under the security floor');
     if (evidence.length === 0) return no('RE-ENTER without a public record');
+    // The cause must be resolved on the record, so at least one cited record has to be about this venue
+    // (or about the whole network). A record about some other venue shows nothing here.
+    const about = linksAbout(input, venueId);
+    if (!evidence.some((e) => about.has(e.url))) return no('RE-ENTER without a public record about that venue');
   }
 
   return {

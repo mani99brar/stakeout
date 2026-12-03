@@ -67,6 +67,13 @@ describe('whether to ask a market', () => {
     expect(planAsk(value(40), { ...settings, maxRewardUsd: Number.NaN }).worthAsking).toBe(false);
   });
 
+  it('does not ask when the reward and the cost together would only equal the value', () => {
+    // A share this close to 1 leaves a one-cent reward on a one-cent margin: $0.01 + $1.00 is the whole $1.01.
+    const plan = planAsk(value(1.01), { marketCostUsd: 1, rewardShare: 0.9999999999999999, maxRewardUsd: 25 });
+    expect(plan.worthAsking).toBe(false);
+    expect(plan.rewardUsd).toBe(0);
+  });
+
   it('always proposes a reward that is less than the value, and reward plus cost under the value', () => {
     let asked = 0;
     for (const cost of [0, 0.01, 0.5, 3, 40]) {
