@@ -2,7 +2,8 @@
 //
 // One template is registered per case. It is fixed text from dispute-template.json with three fields
 // placed in it: the request's id, the link to its public record, and the promise as the challenger
-// quotes it. The contract does the joining on-chain, so this file's job is to cut the text into the four
+// quotes it. Two more values are fixed at deployment: the policy link, and the name of the agent's public
+// log, so that jurors can tell a real request from a look-alike posted somewhere else. The contract does the joining on-chain, so this file's job is to cut the text into the four
 // parts the contract stores, and to mirror the contract's rules so a bad field is caught before any
 // money is sent.
 import { readFileSync } from 'node:fs';
@@ -12,6 +13,8 @@ const TEMPLATE_FILE = new URL('./dispute-template.json', import.meta.url);
 
 const FIELD_MARKS = ['%REQUEST_ID%', '%REQUEST_URL%', '%PROMISE%'] as const;
 const POLICY_MARK = '%POLICY_URI%';
+const LOG_MARK = '%PUBLIC_LOG%';
+const MAX_PUBLIC_LOG_CHARS = 200;
 
 export type TemplateParts = [string, string, string, string];
 
@@ -30,15 +33,30 @@ export function loadTemplateText(): string {
 }
 
 /**
- * Cuts the template into the four parts the contract stores, after filling in the policy link.
- * Each field mark must appear exactly once, in the order id, link, promise.
+ * How the template names the agent's public log: the Hedera topic its requests are posted on and the
+ * account that posts them. Both are public ids; a juror checks a linked record against them.
  */
-export function splitTemplate(templateText: string, policyUri: string): TemplateParts {
+export function publicLogText(network: string, topicId: string, agentAccount: string): string {
+  if (network !== 'mainnet' && network !== 'testnet') throw new Error(`the Hedera network must be mainnet or testnet, got ${network}`);
+  for (const [what, id] of [['log topic', topicId], ['agent account', agentAccount]] as const) {
+    if (!/^0\.0\.[1-9]\d*$/.test(id)) throw new Error(`the ${what} must be a Hedera id such as 0.0.1234, got ${id}`);
+  }
+  return `topic ${topicId} on Hedera ${network}, written by account ${agentAccount}`;
+}
+
+/**
+ * Cuts the template into the four parts the contract stores, after filling in the policy link and the
+ * name of the agent's public log. Each field mark must appear exactly once, in the order id, link, promise.
+ */
+export function splitTemplate(templateText: string, policyUri: string, publicLog: string): TemplateParts {
   if (!isMultiaddr(policyUri)) throw new Error(`policy link must be an IPFS path such as /ipfs/<cid>, got ${policyUri}`);
   if (!isPlainText(policyUri, false)) throw new Error('policy link holds a character the template cannot carry');
   if (count(templateText, POLICY_MARK) !== 1) throw new Error(`template must hold ${POLICY_MARK} exactly once`);
   // A function, so the link goes in exactly as given: a plain string would have its $ sequences rewritten.
-  let rest = templateText.replace(POLICY_MARK, () => policyUri);
+  if (publicLog.trim().length === 0 || publicLog.length > MAX_PUBLIC_LOG_CHARS || !isPlainText(publicLog, true))
+    throw new Error("the name of the agent's public log must be short plain text");
+  if (count(templateText, LOG_MARK) !== 1) throw new Error(`template must hold ${LOG_MARK} exactly once`);
+  let rest = templateText.replace(POLICY_MARK, () => policyUri).replace(LOG_MARK, () => publicLog);
   if (/[^\x20-\x7e]/.test(rest)) throw new Error('template text must be printable ASCII');
   const parts: string[] = [];
   for (const mark of FIELD_MARKS) {

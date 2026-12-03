@@ -25,10 +25,13 @@ contract, and the challenger has put up a deposit.
 
 ## How to check
 
-1. **Find the promise.** The case page gives the request's id and a link to its public record. The record is
-   a message on a Hedera Consensus Service topic. Its content is JSON with `"type": "proposal"`, and the
-   promise is the text under `"promise"`. The page also shows the promise as the challenger quoted it. If the
-   quote and the record differ, the record governs.
+1. **Find the promise.** The case page names the agent's public log: a Hedera Consensus Service topic and
+   the account the agent posts from. It also gives the request's id and a link to its public record. The
+   link was typed by the challenger, so check that it leads to a message on that topic sent by that
+   account. A message on another topic, or from another account, is not a leash request, whatever it says.
+   The record's content is JSON with `"type": "proposal"`, and the promise is the text under `"promise"`.
+   The page also shows the promise as the challenger quoted it. If the quote and the record differ, the
+   record governs.
 2. **Read the evidence.** The challenger's evidence is a list of links to public records, each with one
    sentence saying what it shows. Open each link. Anyone, including the agent's side, can add evidence
    during the evidence period.
@@ -55,7 +58,8 @@ contract, and the challenger has put up a deposit.
 
 - A topic message: `https://mainnet-public.mirrornode.hedera.com/api/v1/topics/<topic id>/messages/<sequence number>`.
   The `message` field is base64; decoded, it is the JSON the agent posted. `consensus_timestamp` is when
-  the network recorded it, in seconds since 1970 (UTC).
+  the network recorded it, in seconds since 1970 (UTC). `topic_id` is the topic it is on and
+  `payer_account_id` is the account that sent it.
 - A transaction: `https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/<transaction id>`, with the
   id written as `0.0.<account>-<seconds>-<nanoseconds>`. The answer lists what moved, from which account to
   which, and its `consensus_timestamp`. The HashScan explorer (hashscan.io) shows the same record as a page:

@@ -4,8 +4,14 @@
 // and prints every transaction it would send, with values and gas. With --send it prints the same and
 // then sends them, one at a time.
 //
-//   Dry run:  tsx scripts/court-deploy.ts --from 0xYourAddress
-//   Send:     STAKEOUT_COURT_KEY=<keyring entry name> tsx scripts/court-deploy.ts --send
+//   Dry run:  tsx scripts/court-deploy.ts --from 0xYourAddress <the agent's log>
+//   Send:     STAKEOUT_COURT_KEY=<keyring entry name> tsx scripts/court-deploy.ts --send <the agent's log>
+//
+// The agent's log, written into every case page so jurors can tell a real leash request from a look-alike
+// posted somewhere else (all three are needed, and none can be changed after deployment):
+//   --hedera-network mainnet|testnet  the Hedera network the agent's public log is on
+//   --log-topic 0.0.N                 the topic the agent posts its leash requests on
+//   --agent-account 0.0.N             the account the agent posts them from
 //
 // Options (amounts in ETH):
 //   --agent-side 0x..     who receives lost deposits and may withdraw the bond (default: the sender)
@@ -25,10 +31,20 @@ import { describePlan, ethToWei, one, parseArgs, showEth, type PlannedTx } from 
 import { addressUrl, ARBITRUM_SEPOLIA, COURT, DEPLOY_DEFAULTS, TEMPLATE_DATA_MAPPINGS, txUrl } from '../src/court/config.js';
 import { SAMPLE_CASE } from '../src/court/fixture.js';
 import { arbitrumSepoliaProvider, senderFor } from '../src/court/sender.js';
-import { checkComposedTemplate, composeTemplate, loadTemplateText, splitTemplate } from '../src/court/template.js';
+import { checkComposedTemplate, composeTemplate, loadTemplateText, publicLogText, splitTemplate } from '../src/court/template.js';
 
-const args = parseArgs(process.argv.slice(2), ['send'], ['from', 'agent-side', 'bond-per-case', 'deposit', 'delay-hours', 'post-bond', 'policy-uri', 'rpc']);
+const args = parseArgs(process.argv.slice(2), ['send'], [
+  ...['from', 'agent-side', 'bond-per-case', 'deposit', 'delay-hours', 'post-bond', 'policy-uri', 'rpc'],
+  ...['hedera-network', 'log-topic', 'agent-account'],
+]);
 const send = args.flags.has('send');
+
+const hederaNetwork = one(args, 'hedera-network');
+const logTopic = one(args, 'log-topic');
+const agentAccount = one(args, 'agent-account');
+if (hederaNetwork === undefined || logTopic === undefined || agentAccount === undefined)
+  throw new Error("name the agent's public log: --hedera-network mainnet|testnet --log-topic 0.0.N --agent-account 0.0.N");
+const publicLog = publicLogText(hederaNetwork, logTopic, agentAccount);
 const MAX_DELAY_HOURS = 720n;
 
 const provider = await arbitrumSepoliaProvider(one(args, 'rpc'));
@@ -67,7 +83,7 @@ if (firstBond !== 0n && firstBond < bondPerCase)
   console.log('  WARNING: the first bond is less than one case locks, so no case can be filed until more is posted.');
 
 // The template, cut into the parts the contract stores, and checked the way the court's page will read it.
-const parts = splitTemplate(loadTemplateText(), policyUri);
+const parts = splitTemplate(loadTemplateText(), policyUri, publicLog);
 checkComposedTemplate(composeTemplate(parts, SAMPLE_CASE), { chainId: ARBITRUM_SEPOLIA.chainId, arbitrator: ARBITRUM_SEPOLIA.klerosCore });
 
 const artifactUrl = new URL('../contracts/out/LeashDispute.sol/LeashDispute.json', import.meta.url);
@@ -107,7 +123,7 @@ const plan: PlannedTx[] = [
       `constructor(arbitrator ${ARBITRUM_SEPOLIA.klerosCore}, templateRegistry ${ARBITRUM_SEPOLIA.disputeTemplateRegistry}, ` +
       `evidenceModule ${ARBITRUM_SEPOLIA.evidenceModule}, extraData court ${COURT.id} / ${COURT.jurors} jurors / kit ${COURT.disputeKit}, ` +
       `agentSide ${agentSide}, bondPerCase ${showEth(bondPerCase)}, challengerDeposit ${showEth(deposit)}, ` +
-      `bondWithdrawalDelay ${delaySeconds} s, template of ${parts.join('').length} characters with policy ${policyUri})`,
+      `bondWithdrawalDelay ${delaySeconds} s, template of ${parts.join('').length} characters with policy ${policyUri}, naming the agent's log as ${publicLog})`,
     valueWei: 0n,
     gas: deployGas,
   },
@@ -170,6 +186,7 @@ const record = {
   challengerDepositWei: deposit.toString(),
   bondWithdrawalDelaySeconds: delaySeconds.toString(),
   policyUri,
+  publicLog,
   deployedAt: new Date().toISOString(),
 };
 mkdirSync(new URL('../data/court/', import.meta.url), { recursive: true });

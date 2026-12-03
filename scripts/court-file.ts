@@ -91,7 +91,7 @@ const show = (title: string, details: { title: string; question: string; descrip
 
 if (!contractAddress) {
   if (send) throw new Error('to send, name the contract with --contract or STAKEOUT_LEASH_DISPUTE');
-  const parts = splitTemplate(loadTemplateText(), COURT.policyUri);
+  const parts = splitTemplate(loadTemplateText(), COURT.policyUri, '(named when the contract is deployed)');
   show('What the jurors would read (from the template in this repository):', checkComposedTemplate(composeTemplate(parts, fields), courtRef));
   console.log(`\nThe court's fee right now: ${showEth(court.arbitrationCost)}. The deposit is set by the contract.`);
   console.log('No contract was named (--contract or STAKEOUT_LEASH_DISPUTE), so nothing was simulated and nothing was sent.');

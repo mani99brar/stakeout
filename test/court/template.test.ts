@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { keccak256, toUtf8Bytes } from 'ethers';
 import { describe, expect, it } from 'vitest';
 import { ARBITRUM_SEPOLIA, COURT } from '../../src/court/config.js';
-import { FIXTURE_PATH, renderSolidityFixture, SAMPLE_CASE } from '../../src/court/fixture.js';
+import { FIXTURE_PATH, renderSolidityFixture, SAMPLE_CASE, SAMPLE_PUBLIC_LOG } from '../../src/court/fixture.js';
 import {
   checkComposedTemplate,
   composeTemplate,
@@ -10,12 +10,13 @@ import {
   isMultiaddr,
   isPlainText,
   loadTemplateText,
+  publicLogText,
   splitTemplate,
   type CaseFields,
 } from '../../src/court/template.js';
 
 const court = { chainId: ARBITRUM_SEPOLIA.chainId, arbitrator: ARBITRUM_SEPOLIA.klerosCore };
-const parts = splitTemplate(loadTemplateText(), COURT.policyUri);
+const parts = splitTemplate(loadTemplateText(), COURT.policyUri, SAMPLE_PUBLIC_LOG);
 
 describe('the dispute template', () => {
   it('is printable ASCII, so it survives every step between this file and the case page', () => {
@@ -66,27 +67,49 @@ describe('the dispute template', () => {
     expect(() => checkComposedTemplate(composed.slice(0, -1), court)).toThrow(/not valid JSON/);
   });
 
+  it("names the agent's public log, and tells the juror a request is only a message on it from the agent's account", () => {
+    const { description } = checkComposedTemplate(composeTemplate(parts, SAMPLE_CASE), court);
+    expect(description).toContain("**The agent's public log:** topic 0.0.1234 on Hedera mainnet, written by account 0.0.5678\n");
+    expect(description).toContain('A leash request is a message on that topic sent by that account, and nothing else is one.');
+    expect(description).toContain('check that the link leads to a message on that topic from that account');
+    expect(description).toContain('If that log holds no request with this id from that account');
+    // The log is named before the fields the challenger types, so nothing a challenger files can come ahead of it.
+    expect(parts[0]).toContain(SAMPLE_PUBLIC_LOG);
+  });
+
+  it('refuses a public log that is not a Hedera network, topic and account, or that could break the template', () => {
+    expect(publicLogText('testnet', '0.0.77', '0.0.88')).toBe('topic 0.0.77 on Hedera testnet, written by account 0.0.88');
+    expect(() => publicLogText('previewnet', '0.0.77', '0.0.88')).toThrow(/mainnet or testnet/);
+    expect(() => publicLogText('mainnet', '0.0.0', '0.0.88')).toThrow(/log topic/);
+    expect(() => publicLogText('mainnet', '0.0.77', '0x00000000000000000000000000000000000000aa')).toThrow(/agent account/);
+    const text = loadTemplateText();
+    for (const bad of ['', '   ', 'topic "x"', 'topic {{x}}', 'x'.repeat(201)]) {
+      expect(() => splitTemplate(text, COURT.policyUri, bad), JSON.stringify(bad)).toThrow(/public log/);
+    }
+  });
+
   it('refuses a policy link the court page would reject', () => {
     const text = loadTemplateText();
-    expect(() => splitTemplate(text, 'https://example.org/policy.pdf')).toThrow(/IPFS path/);
-    expect(() => splitTemplate(text, '/ipfs/Qm"x')).toThrow();
+    expect(() => splitTemplate(text, 'https://example.org/policy.pdf', SAMPLE_PUBLIC_LOG)).toThrow(/IPFS path/);
+    expect(() => splitTemplate(text, '/ipfs/Qm"x', SAMPLE_PUBLIC_LOG)).toThrow();
     expect(isMultiaddr('/ipfs/QmYoUzD34KVAP5VX1iXyMmGhVKgR1LgxfpemhakqxFScW5')).toBe(true);
     expect(isMultiaddr('/ipfs/QmYoUzD34KVAP5VX1iXyMmGhVKgR1LgxfpemhakqxFScW5/brief.md')).toBe(true);
   });
 
   it('puts the policy link in exactly as given, dollar signs included', () => {
     const uri = "/ipfs/QmYoUzD34KVAP5VX1iXyMmGhVKgR1LgxfpemhakqxFScW5/cost$$1$&$'.pdf";
-    const details = checkComposedTemplate(composeTemplate(splitTemplate(loadTemplateText(), uri), SAMPLE_CASE), court);
+    const details = checkComposedTemplate(composeTemplate(splitTemplate(loadTemplateText(), uri, SAMPLE_PUBLIC_LOG), SAMPLE_CASE), court);
     expect(details.policyURI).toBe(uri);
   });
 
   it('refuses template text with a missing, repeated or misplaced field mark', () => {
     const text = loadTemplateText();
-    expect(() => splitTemplate(text.replace('%PROMISE%', ''), COURT.policyUri)).toThrow(/%PROMISE% exactly once/);
-    expect(() => splitTemplate(text.replace('%REQUEST_ID%', '%REQUEST_ID% %REQUEST_ID%'), COURT.policyUri)).toThrow(/exactly once/);
+    expect(() => splitTemplate(text.replace('%PROMISE%', ''), COURT.policyUri, SAMPLE_PUBLIC_LOG)).toThrow(/%PROMISE% exactly once/);
+    expect(() => splitTemplate(text.replace('%REQUEST_ID%', '%REQUEST_ID% %REQUEST_ID%'), COURT.policyUri, SAMPLE_PUBLIC_LOG)).toThrow(/exactly once/);
     const swapped = text.replace('%REQUEST_ID%', '%X%').replace('%PROMISE%', '%REQUEST_ID%').replace('%X%', '%PROMISE%');
-    expect(() => splitTemplate(swapped, COURT.policyUri)).toThrow();
-    expect(() => splitTemplate(text.replace('%POLICY_URI%', ''), COURT.policyUri)).toThrow(/%POLICY_URI%/);
+    expect(() => splitTemplate(swapped, COURT.policyUri, SAMPLE_PUBLIC_LOG)).toThrow();
+    expect(() => splitTemplate(text.replace('%POLICY_URI%', ''), COURT.policyUri, SAMPLE_PUBLIC_LOG)).toThrow(/%POLICY_URI%/);
+    expect(() => splitTemplate(text.replace('%PUBLIC_LOG%', ''), COURT.policyUri, SAMPLE_PUBLIC_LOG)).toThrow(/%PUBLIC_LOG%/);
   });
 });
 
