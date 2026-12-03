@@ -7,7 +7,8 @@
 // The cycle keeps its place in a small state file, so a restart in the middle of a six-hour run loses nothing.
 // Everything it may touch is handed in: a store, a log, a way to build a Brain from a version, a source of
 // outcomes and a way to ask what state a proposal is in.
-import { readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { Brain, Decision, DecisionInput, Proposal, PublicLog } from '../types.js';
 import { canonical, fromCanonical } from './canon.js';
 import { type Comparison, type OutcomeSource, type Scorer, compareVersions, publishProposal } from './compare.js';
@@ -90,6 +91,7 @@ export class HeirCycle {
       run: this.run?.snapshot() ?? null,
       proposal: this.proposal,
     };
+    mkdirSync(dirname(this.deps.stateFile), { recursive: true });
     writeAtomic(this.deps.stateFile, canonical(saved));
   }
 

@@ -77,9 +77,15 @@ export async function takeOver(opts: TakeoverOptions): Promise<TakeoverResult> {
   if (activeHash !== fromHash) return { switched: false, why: 'the active version is not the one this proposal was tried against' };
 
   // Read both versions back from disk and check the heir once more, exactly as when it was written.
-  const parent = store.get(fromHash);
   if (!store.has(toHash)) return { switched: false, why: 'the proposed version is not in the store' };
-  const candidate = store.get(toHash); // throws if the folder's contents no longer hash to its name
+  let parent: StoredVersion;
+  let candidate: StoredVersion;
+  try {
+    parent = store.get(fromHash);
+    candidate = store.get(toHash); // fails if a folder's contents no longer hash to its name
+  } catch (err) {
+    return { switched: false, why: `a version could not be read back from the store: ${err instanceof Error ? err.message : String(err)}` };
+  }
   if (!sameConfig(candidate.config, handover.to) || !sameConfig(parent.config, handover.from)) {
     return { switched: false, why: 'the stored versions do not match the handover' };
   }

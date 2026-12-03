@@ -194,3 +194,27 @@ describe('replays in the comparison', () => {
     expect(await source({ id: 'replay:unknown', replay: true } as never)).toBeNull();
   });
 });
+
+describe('whose judgement is compared', () => {
+  async function oneCase(live: Decision, candidateAnswer: Partial<Decision> & { word: Word }) {
+    const log = new FakeLog();
+    const clock = clockAt(START);
+    const run = new GhostRun({ runId: 'rules', live: (await import('./fakes.js')).live.config, candidate, candidateBrain: new FakeBrain(candidate, () => candidateAnswer), log, now: clock.now, durationMs: 1000 });
+    await run.observe(inputAt(START), live, 'screen');
+    clock.advance(1000);
+    return compareVersions({ run, outcomes: async () => drain, now: clock.now });
+  }
+
+  it('leaves out a case the live side settled by a plain rule', async () => {
+    const c = await oneCase(liveDecision('LEAVE', { kind: 'price', decidedBy: { by: 'rule', rule: 'range' } }), { word: 'STAY' });
+    expect(c.scored).toEqual([]);
+    expect(c.leftOut[0]?.why).toMatch(/plain rule \(range\)/);
+    expect(c.proposal).toBeNull();
+  });
+
+  it('counts a candidate that fell back to a rule as having given no answer', async () => {
+    const c = await oneCase(liveDecision('STAY'), { word: 'LEAVE', decidedBy: { by: 'rule', rule: 'model-unavailable' } });
+    expect(c.scored).toEqual(['live:1']);
+    expect(c.scoreTo).toBe(-5); // not the 199 a LEAVE would have earned
+  });
+});

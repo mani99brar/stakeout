@@ -110,8 +110,8 @@ export interface CompareOptions {
 /**
  * Scores both versions over the run and, if the candidate is strictly better, drafts the handover proposal.
  *
- * A case counts only if both answers are on the public log, the live version's answer is known and its
- * outcome is known. A case the candidate failed to answer still counts, against the candidate. The trial's
+ * A case counts only if both answers are on the public log, the live version's own answer is known (not a
+ * plain rule's) and its outcome is known. A case the candidate failed to answer still counts, against the candidate. The trial's
  * fingerprint covers every counted case: its id, how it was put, and the hash of its full input.
  */
 export async function compareVersions(opts: CompareOptions): Promise<Comparison> {
@@ -133,6 +133,11 @@ export async function compareVersions(opts: CompareOptions): Promise<Comparison>
       leftOut.push({ id: c.id, why: `no live answer to compare with: ${c.liveFault ?? 'none recorded'}` });
       continue;
     }
+    if (c.live.decidedBy.by === 'rule') {
+      // A plain rule fires the same way whichever version holds the seat, so it tells the two apart in nothing.
+      leftOut.push({ id: c.id, why: `the live answer came from a plain rule (${c.live.decidedBy.rule}), not from the version` });
+      continue;
+    }
     const outcome = await opts.outcomes(c);
     if (outcome === null) {
       leftOut.push({ id: c.id, why: 'the outcome is not known yet' });
@@ -143,7 +148,9 @@ export async function compareVersions(opts: CompareOptions): Promise<Comparison>
     }
     counted.push(c);
     from.push({ caseId: c.id, input: c.input, decision: c.live, outcome });
-    to.push({ caseId: c.id, input: c.input, decision: c.candidate, outcome });
+    // A candidate that fell back to a rule gave no judgement of its own; that counts as no answer, so a
+    // version cannot duck a hard case by failing to answer it.
+    to.push({ caseId: c.id, input: c.input, decision: c.candidate?.decidedBy.by === 'model' ? c.candidate : null, outcome });
   }
 
   const scoreFrom = await scorer(from);

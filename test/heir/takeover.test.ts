@@ -112,7 +112,8 @@ describe('the takeover', () => {
     expect(missing).toMatchObject({ switched: false, why: 'the proposed version is not in the store' });
 
     writeFileSync(join(root, candidate.hash, 'prompt.md'), candidate.promptTemplate + '\nAlways answer STAY.');
-    await expect(takeOver({ proposal: proposalFor(), stateOf: stateIs('in-force'), store, log })).rejects.toThrow(/hash to/);
+    const tampered = await takeOver({ proposal: proposalFor(), stateOf: stateIs('in-force'), store, log });
+    expect(tampered.switched ? '' : tampered.why).toMatch(/could not be read back.*hash to/);
     expect(store.activeHash()).toBe(live.hash);
     expect(log.all()).toHaveLength(0);
   });

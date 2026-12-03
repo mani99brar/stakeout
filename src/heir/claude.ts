@@ -8,10 +8,11 @@
 //   - it has a deadline, and the whole process group is killed when the deadline passes;
 //   - only a reply that the tool marks as error-free and that carries a structured object is accepted.
 // The caller still validates the object itself: the schema shapes the reply, it does not make it trustworthy.
-import { spawn } from 'node:child_process';
+import { type ChildProcessByStdio, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
 
 export interface ClaudeAsk {
   prompt: string;
@@ -130,12 +131,19 @@ export const askClaude: AskClaude = (ask) => {
     let size = 0;
 
     // `detached` gives the child its own process group, so the deadline can stop anything it started too.
-    const child = spawn(ask.bin ?? 'claude', claudeArgs(ask), {
-      cwd,
-      env: claudeEnv(ask),
-      stdio: ['pipe', 'pipe', 'ignore'],
-      detached: true,
-    });
+    let child: ChildProcessByStdio<Writable, Readable, null>;
+    try {
+      child = spawn(ask.bin ?? 'claude', claudeArgs(ask), {
+        cwd,
+        env: claudeEnv(ask),
+        stdio: ['pipe', 'pipe', 'ignore'],
+        detached: true,
+      });
+    } catch (err) {
+      rmSync(cwd, { recursive: true, force: true });
+      reject(new ClaudeError('spawn', `the claude tool could not start: ${err instanceof Error ? err.message : String(err)}`));
+      return;
+    }
 
     const stop = (): void => {
       try {
