@@ -354,7 +354,7 @@ describe('when the model cannot tell', () => {
     expect(d.decidedBy.by).toBe('model');
     // The call says in fixed words why it is PARTIAL, then gives the model's own sentences.
     expect(d.reason).toBe(
-      'I cannot tell, and a better answer is worth paying for: I am asking a market, open for one hour, and at least half comes out while it runs. ' +
+      'I cannot tell, and a better answer is worth paying for: I am asking a market, open for one hour, and exactly half comes out while it runs. ' +
         'What the model saw: The freeze was on one unrelated account; nothing can take the money.',
     );
     expect(d.askPlan).toMatchObject({ worthAsking: true, valueUsd: 40, marketCostUsd: 0.5, rewardUsd: 19.75 });
@@ -401,11 +401,14 @@ describe('when the model cannot tell', () => {
     expect(d.ask).toBeUndefined();
   });
 
-  it('keeps a larger share when the model already wanted more than half out', async () => {
-    const { brain } = brainWith([reply({ structured: answer({ word: 'PARTIAL', fractionBps: 8000, unsure }) })], { settings, version });
-    const d = await brain.review(decisionInput());
-    expect(d.ask).toBeDefined();
-    expect(d.fractionBps).toBe(8000);
+  it('takes out exactly half while its market runs, whatever share the model named', async () => {
+    for (const fractionBps of [1, 2000, 5000, 8000, 9999]) {
+      const { brain } = brainWith([reply({ structured: answer({ word: 'PARTIAL', fractionBps, unsure }) })], { settings, version });
+      const d = await brain.review(decisionInput());
+      expect(d.ask).toBeDefined();
+      expect(d.word).toBe('PARTIAL');
+      expect(d.fractionBps, `the model said ${fractionBps}`).toBe(5000);
+    }
   });
 
   it('prices the time out by the version\'s own re-entry wait', async () => {

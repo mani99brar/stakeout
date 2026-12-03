@@ -65,8 +65,8 @@ export interface BrainOptions {
 // The one tool the child may report: the channel the CLI itself uses to hand back the structured answer.
 const ANSWER_TOOL = 'StructuredOutput';
 const MARKET_OPEN_MS = 60 * 60 * 1000; // a question stays open one hour
-const HALF_BPS = 5000; // while a market runs, half comes out
-const UNSURE_NOTE = 'I cannot tell, and a better answer is worth paying for: I am asking a market, open for one hour, and at least half comes out while it runs.';
+const HALF_BPS = 5000; // while a market runs, exactly half is out
+const UNSURE_NOTE = 'I cannot tell, and a better answer is worth paying for: I am asking a market, open for one hour, and exactly half comes out while it runs.';
 // Variables a network may need to reach the provider. Nothing else of the parent's environment passes.
 const NETWORK_VARS = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'];
 const TOKEN_VAR = 'CLAUDE_CODE_OAUTH_TOKEN';
@@ -330,7 +330,7 @@ export class ClaudeBrain implements Brain {
 
   /**
    * The model cannot tell. Work out what a better answer is worth; if that is more than a market costs,
-   * attach the question and take half out while it runs. Otherwise the model's own cautious word stands.
+   * attach the question and take exactly half out while it runs. Otherwise the model's own cautious word stands.
    */
   private weighQuestion(decision: BrainDecision, unsure: { question: string; settlesBy: string; chance: number }, input: DecisionInput): void {
     const position = latestPosition(input.positions, decision.venueId);
@@ -353,8 +353,9 @@ export class ClaudeBrain implements Brain {
     decision.askPlan = plan;
     if (!plan.worthAsking) return;
     decision.ask = { text: unsure.question, closesAt: new Date(now + MARKET_OPEN_MS).toISOString(), settlesBy: unsure.settlesBy };
+    // The owner's ruling: while a market runs, half is out. Not less, and not more because the model said so.
     decision.word = 'PARTIAL';
-    decision.fractionBps = Math.max(HALF_BPS, decision.fractionBps ?? 0);
+    decision.fractionBps = HALF_BPS;
     // The model's sentences argued for its own word; say in fixed words why the call is now PARTIAL.
     decision.reason = `${UNSURE_NOTE} What the model saw: ${decision.reason}`;
   }
