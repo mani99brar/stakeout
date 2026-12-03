@@ -16,13 +16,16 @@ pragma solidity 0.8.28;
 ///      in proportion to their bets.
 ///
 /// Refunds. Every bet is refunded and the reward returns to the agent when the final answer
-/// is VOID, or when nobody bet on the winning side.
+/// is VOID, or when the market was one-sided: all the bets were on YES, all were on NO, or
+/// there were none. With nobody on the other side there is no losing pot to share, and the
+/// reward is not paid out for a market that never formed.
 ///
 /// Stalled questions. If the agent proposes nothing for `ANSWER_WINDOW` after betting closes,
 /// or the arbitrator rules nothing for `RULING_WINDOW` after a challenge, anyone may call
-/// `expire`, which settles the question as VOID. This gives no role a new power (the agent
-/// can already propose VOID and the arbitrator can already rule VOID); it only stops money
-/// from being locked for good by silence.
+/// `expire`. The question then ends as EXPIRED with no answer at all: every bet is refunded
+/// and the reward returns to the agent. Silence never produces an answer; an answer becomes
+/// final only through an unchallenged challenge period, the arbitrator's ruling or the
+/// owner's bypass. Expiry only stops money from being locked for good.
 ///
 /// What no role can do. Nobody can withdraw a pot, change a role, upgrade the code, shorten
 /// the betting window or change a final answer. Money leaves only through `claim`, and only
@@ -54,7 +57,8 @@ contract UnsureMarket {
         OPEN, // betting until closesAt, then waiting for the agent's proposal
         PROPOSED, // an answer is proposed and its challenge period is running or has run out
         CHALLENGED, // the proposal was challenged; waiting for the arbitrator
-        FINAL // the answer is settled; claims are open
+        FINAL, // the answer is settled; claims are open
+        EXPIRED // stalled and ended with no answer; every bet is refunded and claims are open
     }
 
     struct Question {
@@ -63,8 +67,8 @@ contract UnsureMarket {
         uint64 challengeEndsAt; // set when the agent proposes
         uint64 challengedAt; // set when someone challenges
         Phase phase;
-        Answer answer; // the proposed answer, then the final one
-        bool refunded; // FINAL only: every bet is refunded and the reward returns to the agent
+        Answer answer; // the proposed answer, then the final one; NONE once EXPIRED
+        bool refunded; // FINAL or EXPIRED: every bet is refunded and the reward returns to the agent
         uint256 maxBet; // the most one bet may be
         uint256 reward; // paid in by the agent at opening
         uint256 yesPot;
@@ -257,32 +261,38 @@ contract UnsureMarket {
         _settle(questionId, q, q.answer);
     }
 
-    /// @notice Anyone may settle a stalled question as VOID: no proposal for ANSWER_WINDOW after betting
-    /// closed, or no ruling for RULING_WINDOW after a challenge.
+    /// @notice Anyone may end a stalled question with no answer and open refunds: no proposal for
+    /// ANSWER_WINDOW after betting closed, or no ruling for RULING_WINDOW after a challenge.
+    /// @dev No answer is made final here, so `Finalized` is not emitted: a challenged proposal that
+    /// was never ruled on is dropped, not upheld and not overturned.
     function expire(bytes32 questionId) external nonReentrant {
         Question storage q = questions[questionId];
-        bool noProposal = q.phase == Phase.OPEN && block.timestamp >= q.closesAt + ANSWER_WINDOW;
-        bool noRuling = q.phase == Phase.CHALLENGED && block.timestamp >= q.challengedAt + RULING_WINDOW;
+        Phase stalledIn = q.phase;
+        bool noProposal = stalledIn == Phase.OPEN && block.timestamp >= q.closesAt + ANSWER_WINDOW;
+        bool noRuling = stalledIn == Phase.CHALLENGED && block.timestamp >= q.challengedAt + RULING_WINDOW;
         if (!noProposal && !noRuling) revert NotStalled();
 
-        emit Expired(questionId, q.phase);
-        _settle(questionId, q, Answer.VOID);
+        q.phase = Phase.EXPIRED;
+        q.answer = Answer.NONE;
+        q.refunded = true;
+        emit Expired(questionId, stalledIn);
     }
 
     function _settle(bytes32 questionId, Question storage q, Answer answer) private {
         q.phase = Phase.FINAL;
         q.answer = answer;
-        q.refunded = answer == Answer.VOID || (answer == Answer.YES ? q.yesPot : q.noPot) == 0;
+        // A one-sided market is refunded whichever answer wins: the reward is not paid out.
+        q.refunded = answer == Answer.VOID || q.yesPot == 0 || q.noPot == 0;
         emit Finalized(questionId, answer, q.refunded);
     }
 
     // ---------- claims (pull payments only) ----------
 
-    /// @notice Pays the caller what a settled question owes them: a winner's bet and share, a refund,
-    /// or (to the agent, on a refunded question) the reward.
+    /// @notice Pays the caller what a settled or expired question owes them: a winner's bet and share,
+    /// a refund, or (to the agent, on a refunded question) the reward.
     function claim(bytes32 questionId) external nonReentrant {
         Question storage q = questions[questionId];
-        if (q.phase != Phase.FINAL) revert WrongPhase(q.phase);
+        if (q.phase != Phase.FINAL && q.phase != Phase.EXPIRED) revert WrongPhase(q.phase);
         if (claimed[questionId][msg.sender]) revert AlreadyClaimed();
         uint256 amount = _owed(questionId, q, msg.sender);
         if (amount == 0) revert NothingToClaim();
@@ -325,10 +335,11 @@ contract UnsureMarket {
         return total == 0 ? 0 : (q.yesPot * 10_000) / total;
     }
 
-    /// @notice What `claim` would pay `account` right now. Zero before the question is final or after a claim.
+    /// @notice What `claim` would pay `account` right now. Zero before the question is final or expired,
+    /// and after a claim.
     function claimable(bytes32 questionId, address account) external view returns (uint256) {
         Question storage q = questions[questionId];
-        if (q.phase != Phase.FINAL || claimed[questionId][account]) return 0;
+        if ((q.phase != Phase.FINAL && q.phase != Phase.EXPIRED) || claimed[questionId][account]) return 0;
         return _owed(questionId, q, account);
     }
 }

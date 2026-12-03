@@ -2,6 +2,7 @@
 pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {UnsureMarket} from "../../src/market/UnsureMarket.sol";
 
 /// A bettor contract that tries to get back into the market while it is being paid.
@@ -492,12 +493,13 @@ contract UnsureMarketTest is Test {
     function test_the_arbitrator_may_uphold_the_proposal_or_void_the_question() public {
         _open(Q);
         _bet(Q, alice, true, 30 * HBAR);
+        _bet(Q, bob, false, 5 * HBAR);
         _propose(Q, UnsureMarket.Answer.YES);
         vm.prank(bob);
         market.challenge(Q);
         vm.prank(arbitrator);
         market.rule(Q, UnsureMarket.Answer.YES);
-        assertEq(_claim(Q, alice), 40 * HBAR);
+        assertEq(_claim(Q, alice), 45 * HBAR);
 
         closesAt = uint64(block.timestamp) + BETTING;
         _open(Q2);
@@ -678,14 +680,46 @@ contract UnsureMarketTest is Test {
         market.claim(Q);
     }
 
-    function test_one_sided_market_winners_share_the_reward() public {
+    function test_one_sided_yes_market_refunds_bets_and_returns_the_reward_when_yes_wins() public {
         _open(Q);
         _bet(Q, alice, true, 30 * HBAR);
         _bet(Q, bob, true, 10 * HBAR);
+        _propose(Q, UnsureMarket.Answer.YES);
+        vm.warp(block.timestamp + PERIOD);
+        vm.expectEmit(address(market));
+        emit Finalized(Q, UnsureMarket.Answer.YES, true);
+        market.finalize(Q);
+
+        // Nobody took the other side, so there is no market: bets go back and the reward returns.
+        assertEq(market.claimable(Q, alice), 30 * HBAR);
+        assertEq(_claim(Q, alice), 30 * HBAR);
+        assertEq(_claim(Q, bob), 10 * HBAR);
+        assertEq(_claim(Q, agent), REWARD);
+        assertEq(address(market).balance, 0);
+    }
+
+    function test_one_sided_no_market_refunds_bets_and_returns_the_reward_when_no_wins() public {
+        _open(Q);
+        _bet(Q, alice, false, 30 * HBAR);
+        _bet(Q, bob, false, 10 * HBAR);
+        _propose(Q, UnsureMarket.Answer.NO);
+        vm.warp(block.timestamp + PERIOD);
+        vm.expectEmit(address(market));
+        emit Finalized(Q, UnsureMarket.Answer.NO, true);
+        market.finalize(Q);
+
+        assertEq(_claim(Q, alice), 30 * HBAR);
+        assertEq(_claim(Q, bob), 10 * HBAR);
+        assertEq(_claim(Q, agent), REWARD);
+        assertEq(address(market).balance, 0);
+    }
+
+    function test_one_sided_no_market_refunds_when_yes_wins() public {
+        _open(Q);
+        _bet(Q, alice, false, 30 * HBAR);
         _settleUnchallenged(Q, UnsureMarket.Answer.YES);
-        assertEq(_claim(Q, alice), 30 * HBAR + (REWARD * 30) / 40);
-        assertEq(_claim(Q, bob), 10 * HBAR + (REWARD * 10) / 40);
-        assertEq(market.claimable(Q, agent), 0);
+        assertEq(_claim(Q, alice), 30 * HBAR);
+        assertEq(_claim(Q, agent), REWARD);
         assertEq(address(market).balance, 0);
     }
 
@@ -726,7 +760,7 @@ contract UnsureMarketTest is Test {
 
     // ---------- stalled questions ----------
 
-    function test_expire_voids_a_question_the_agent_never_answered() public {
+    function test_expire_ends_a_question_the_agent_never_answered_with_no_answer() public {
         _open(Q);
         _bet(Q, alice, true, 30 * HBAR);
         _bet(Q, carol, false, 20 * HBAR);
@@ -737,16 +771,31 @@ contract UnsureMarketTest is Test {
         market.expire(Q);
 
         vm.warp(stalledAt);
-        vm.expectEmit(address(market));
-        emit Expired(Q, UnsureMarket.Phase.OPEN);
-        vm.expectEmit(address(market));
-        emit Finalized(Q, UnsureMarket.Answer.VOID, true);
+        vm.recordLogs();
         vm.prank(stranger);
         market.expire(Q);
+        _assertOnlyExpiredWasEmitted(UnsureMarket.Phase.OPEN);
 
+        // Silence made no answer final: the question is expired, not settled.
+        assertEq(uint8(_phase(Q)), uint8(UnsureMarket.Phase.EXPIRED));
+        assertEq(uint8(_answer(Q)), uint8(UnsureMarket.Answer.NONE));
+        assertEq(market.claimable(Q, alice), 30 * HBAR);
         assertEq(_claim(Q, alice), 30 * HBAR);
         assertEq(_claim(Q, carol), 20 * HBAR);
         assertEq(_claim(Q, agent), REWARD);
+        assertEq(address(market).balance, 0);
+        vm.expectRevert(UnsureMarket.AlreadyClaimed.selector);
+        vm.prank(alice);
+        market.claim(Q);
+    }
+
+    /// The only event of an expiry is `Expired`: no `Finalized`, because no answer became final.
+    function _assertOnlyExpiredWasEmitted(UnsureMarket.Phase stalledIn) internal view {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(logs.length, 1, "one event");
+        assertEq(logs[0].topics[0], keccak256("Expired(bytes32,uint8)"));
+        assertEq(logs[0].topics[1], Q);
+        assertEq(abi.decode(logs[0].data, (uint8)), uint8(stalledIn));
     }
 
     function test_the_agent_may_still_answer_late_if_nobody_expired_the_question() public {
@@ -758,9 +807,10 @@ contract UnsureMarketTest is Test {
         market.expire(Q);
     }
 
-    function test_expire_voids_a_challenge_the_arbitrator_never_ruled_on() public {
+    function test_expire_drops_a_challenged_proposal_the_arbitrator_never_ruled_on() public {
         _open(Q);
         _bet(Q, alice, true, 30 * HBAR);
+        _bet(Q, bob, false, 20 * HBAR);
         _propose(Q, UnsureMarket.Answer.YES);
         market.challenge(Q);
         uint256 stalledAt = block.timestamp + market.RULING_WINDOW();
@@ -770,15 +820,46 @@ contract UnsureMarketTest is Test {
         market.expire(Q);
 
         vm.warp(stalledAt);
-        vm.expectEmit(address(market));
-        emit Expired(Q, UnsureMarket.Phase.CHALLENGED);
+        vm.recordLogs();
         market.expire(Q);
-        assertEq(_claim(Q, alice), 30 * HBAR);
-        assertEq(_claim(Q, agent), REWARD);
+        _assertOnlyExpiredWasEmitted(UnsureMarket.Phase.CHALLENGED);
 
-        vm.expectRevert(_wrongPhase(UnsureMarket.Phase.FINAL));
+        // The disputed YES is neither upheld nor overturned: it is gone, and bets go back.
+        assertEq(uint8(_phase(Q)), uint8(UnsureMarket.Phase.EXPIRED));
+        assertEq(uint8(_answer(Q)), uint8(UnsureMarket.Answer.NONE));
+        assertEq(_claim(Q, alice), 30 * HBAR);
+        assertEq(_claim(Q, bob), 20 * HBAR);
+        assertEq(_claim(Q, agent), REWARD);
+        assertEq(address(market).balance, 0);
+
+        vm.expectRevert(_wrongPhase(UnsureMarket.Phase.EXPIRED));
         vm.prank(arbitrator);
         market.rule(Q, UnsureMarket.Answer.YES);
+    }
+
+    function test_an_expired_question_cannot_be_reopened_answered_or_expired_again() public {
+        _open(Q);
+        vm.warp(uint256(closesAt) + market.ANSWER_WINDOW());
+        market.expire(Q);
+
+        vm.expectRevert(UnsureMarket.NotStalled.selector);
+        market.expire(Q);
+        vm.expectRevert(_wrongPhase(UnsureMarket.Phase.EXPIRED));
+        vm.prank(agent);
+        market.proposeAnswer(Q, UnsureMarket.Answer.YES);
+        vm.expectRevert(_wrongPhase(UnsureMarket.Phase.EXPIRED));
+        market.finalize(Q);
+        vm.expectRevert(_wrongPhase(UnsureMarket.Phase.EXPIRED));
+        vm.prank(owner);
+        market.bypass(Q);
+        vm.expectRevert(_wrongPhase(UnsureMarket.Phase.EXPIRED));
+        market.challenge(Q);
+        vm.expectRevert(_wrongPhase(UnsureMarket.Phase.EXPIRED));
+        vm.prank(alice);
+        market.bet{value: HBAR}(Q, true);
+        vm.expectRevert(UnsureMarket.QuestionExists.selector);
+        vm.prank(agent);
+        market.open{value: REWARD}(Q, uint64(block.timestamp) + 1, PERIOD, MAX_BET);
     }
 
     function test_expire_refused_for_unknown_proposed_and_final_questions() public {
@@ -847,13 +928,14 @@ contract UnsureMarketTest is Test {
         vm.prank(address(refuser));
         market.bet{value: 10 * HBAR}(Q, true);
         _bet(Q, alice, true, 10 * HBAR);
+        _bet(Q, bob, false, 10 * HBAR);
         _settleUnchallenged(Q, UnsureMarket.Answer.YES);
 
         vm.expectRevert(UnsureMarket.PaymentFailed.selector);
         refuser.claim(market, Q);
         assertFalse(market.claimed(Q, address(refuser)));
-        assertEq(_claim(Q, alice), 15 * HBAR);
-        assertEq(address(market).balance, 15 * HBAR, "the refuser's share waits for it");
+        assertEq(_claim(Q, alice), 20 * HBAR);
+        assertEq(address(market).balance, 20 * HBAR, "the refuser's share waits for it");
     }
 
     // ---------- reentrancy ----------
@@ -944,6 +1026,23 @@ contract UnsureMarketTest is Test {
 
     // ---------- fuzz: payouts never exceed the pot ----------
 
+    /// What the fuzz test's bettors staked, kept apart from the contract's own books.
+    struct Tally {
+        uint256[] yes;
+        uint256[] no;
+        uint256 yesTotal;
+        uint256 noTotal;
+        uint256 reward;
+        UnsureMarket.Answer answer;
+    }
+
+    /// What bettor `i` is owed, worked out from the stakes alone.
+    function _expectedOwed(Tally memory t, uint256 i) internal pure returns (uint256) {
+        if (t.answer == UnsureMarket.Answer.VOID || t.yesTotal == 0 || t.noTotal == 0) return t.yes[i] + t.no[i];
+        if (t.answer == UnsureMarket.Answer.YES) return t.yes[i] + ((t.noTotal + t.reward) * t.yes[i]) / t.yesTotal;
+        return t.no[i] + ((t.yesTotal + t.reward) * t.no[i]) / t.noTotal;
+    }
+
     /// Up to 12 bettors bet random amounts on random sides, a random answer is settled, and everyone claims.
     function testFuzz_total_payouts_never_exceed_the_pot(
         uint256 seed,
@@ -959,6 +1058,7 @@ contract UnsureMarketTest is Test {
         market.open{value: reward}(Q, closesAt, PERIOD, maxBet);
 
         address[] memory bettors = new address[](n);
+        Tally memory t = Tally(new uint256[](n), new uint256[](n), 0, 0, reward, answer);
         uint256 paidIn = reward;
         uint256 winningAccounts;
         for (uint256 i = 0; i < n; i++) {
@@ -973,6 +1073,9 @@ contract UnsureMarketTest is Test {
             if (yesAmount > 0) _bet(Q, bettors[i], true, yesAmount);
             if (noAmount > 0) _bet(Q, bettors[i], false, noAmount);
             paidIn += yesAmount + noAmount;
+            (t.yes[i], t.no[i]) = (yesAmount, noAmount);
+            t.yesTotal += yesAmount;
+            t.noTotal += noAmount;
             if (answer == UnsureMarket.Answer.YES && yesAmount > 0) winningAccounts++;
             if (answer == UnsureMarket.Answer.NO && noAmount > 0) winningAccounts++;
         }
@@ -980,10 +1083,13 @@ contract UnsureMarketTest is Test {
 
         _settleUnchallenged(Q, answer);
         (,,,,,, bool refunded,,,,,) = market.questions(Q);
+        // The refund rule and each entitlement are worked out here, apart from the contract.
+        assertEq(refunded, answer == UnsureMarket.Answer.VOID || t.yesTotal == 0 || t.noTotal == 0, "refund rule");
 
         uint256 paidOut;
         for (uint256 i = 0; i < n; i++) {
             uint256 owed = market.claimable(Q, bettors[i]);
+            assertEq(owed, _expectedOwed(t, i), "entitlement");
             if (owed == 0) continue;
             uint256 before = bettors[i].balance;
             vm.prank(bettors[i]);
