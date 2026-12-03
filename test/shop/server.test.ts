@@ -9,7 +9,7 @@ import type { Confirmation, Sale } from '../../src/shop/book.js';
 import { HBAR_ASSET, priceFor } from '../../src/shop/pricing.js';
 import { createShop, type ShopDeps } from '../../src/shop/server.js';
 import { XrayError, type XrayReport } from '../../src/shop/xray.js';
-import type { RiskProfile } from '../../src/types.js';
+import type { RiskProfile, VenueState } from '../../src/types.js';
 import { FEE_PAYER, SELLER, TESTNET, bookRecorder, listen, makeLedger, newWallet, profile, stubProfiles, type Ledger, type Wallet } from './helpers.js';
 import { createClientHederaSigner, type ClientHederaSigner } from './sdk.js';
 
@@ -25,6 +25,7 @@ interface Rig {
   logs: string[];
   idle: () => Promise<void>;
   pay: typeof fetch;
+  close: () => Promise<void>;
 }
 
 const open: (() => Promise<void>)[] = [];
@@ -61,7 +62,8 @@ async function rig(over: Partial<ShopDeps> & { profiles_?: RiskProfile[]; funds?
   const server = await listen(shop.app);
   open.push(server.close);
   const pay = makeBuyer({ network: 'testnet', accountId: buyer.accountId, privateKey: buyer.key, seller: SELLER, asset: HBAR_ASSET, maxAmount: PRICE.amount });
-  return { url: server.url, ledger, buyer, entries: books.entries, logs, idle: shop.idle, pay };
+  // Closing twice is harmless: the second call finds the server already closed.
+  return { url: server.url, ledger, buyer, entries: books.entries, logs, idle: shop.idle, pay, close: server.close };
 }
 
 /** Does the 402 exchange by hand so a test can keep the payment header and send it again. */
@@ -331,6 +333,55 @@ describe('paid routes', () => {
     const garbled = await fetch(`${r.url}/check`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not json' });
     expect(garbled.status).toBe(400);
     expect(r.ledger.calls.settle).toBe(0);
+  });
+
+  it('takes no money for a check when the venue size reader has no answer for that venue', async () => {
+    const answers: Record<string, () => Promise<VenueState | undefined>> = {
+      nothing: async () => undefined,
+      'another venue': async () => ({ venueId: 'hedera:other:Y', at: 'now', priceUsd: {}, tvlUsd: 1_000_000 }),
+      'an error': async () => {
+        throw new Error('reader down');
+      },
+    };
+    for (const [what, venueState] of Object.entries(answers)) {
+      const r = await rig({ venueState });
+      const res = await r.pay(`${r.url}/check`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ venueId: VENUE, amountUsd: 500 }) });
+      expect(res.status, what).toBe(503);
+      expect(await res.text(), what).not.toContain('"answer"');
+      expect(r.ledger.calls.settle, what).toBe(0);
+      await r.close();
+    }
+  });
+
+  it('does not sell the check on mainnet without the owner\'s limits and a venue size reader', async () => {
+    const body = JSON.stringify({ venueId: VENUE, amountUsd: 500 });
+    const state = async (venueId: string): Promise<VenueState> => ({ venueId, at: 'now', priceUsd: {}, tvlUsd: 1_000_000 });
+    // A facilitator that settles on mainnet in name only: this test must never reach it.
+    let asked = 0;
+    const facilitator: ShopDeps['facilitator'] = {
+      verify: async () => {
+        asked++;
+        throw new Error('not expected');
+      },
+      settle: async () => {
+        asked++;
+        throw new Error('not expected');
+      },
+      getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'hedera:mainnet', extra: { feePayer: FEE_PAYER } }], extensions: [], signers: {} }),
+    };
+    for (const deps of [{}, { venueState: state }, { checkRules: async () => ({ securityFloor: 80, maxShareOfVenuePct: 20 }) }]) {
+      const r = await rig({ network: 'mainnet', facilitator, ...deps });
+      const res = await fetch(`${r.url}/check`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ error: 'check_unavailable' });
+      expect(res.headers.get('payment-required')).toBeNull();
+      await r.close();
+    }
+    // With both wired in, the same request is quoted a price as usual.
+    const wired = await rig({ network: 'mainnet', facilitator, venueState: state, checkRules: async () => ({ securityFloor: 80, maxShareOfVenuePct: 20 }) });
+    const quoted = await fetch(`${wired.url}/check`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    expect(quoted.status).toBe(402);
+    expect(asked).toBe(0);
   });
 
   it('takes no money for a check it cannot build from the profile', async () => {

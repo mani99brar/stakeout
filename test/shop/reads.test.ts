@@ -102,6 +102,14 @@ describe('pre-deposit check', () => {
     expect(out.reasons[0]).toContain('the limit is 20%');
   });
 
+  it('says no when the venue\'s state shows nothing in it', () => {
+    const out = ask({}, 5, 0);
+    expect(out.answer).toBe('no');
+    expect(out.checks.find((c) => c.rule === 'size')).toMatchObject({ pass: false });
+    expect(out.reasons[0]).toContain('no value in it');
+    expect(ask({}, 5, Number.NaN).answer).toBe('no');
+  });
+
   it('says so when it had no venue size to compare against', () => {
     const out = ask();
     expect(out.answer).toBe('yes');

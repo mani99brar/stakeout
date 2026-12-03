@@ -282,13 +282,26 @@ export function createShop(deps: ShopDeps): Shop {
         res.status(404).json({ error: 'unknown_venue', venueId });
         return;
       }
+      // For real money the check is sold only with the owner's limits and a venue size reader wired
+      // in: the built-in limits are placeholders, and a yes without a size check is not a full answer.
+      if (network === 'mainnet' && (!deps.checkRules || !deps.venueState)) {
+        res.status(503).json({ error: 'check_unavailable', why: 'the pre-deposit check is not set up on this shop; nothing was charged' });
+        return;
+      }
       // Everything the answer needs is gathered before payment, so a paid check cannot fail on a lookup.
       const rules = deps.checkRules ? await deps.checkRules() : DEFAULT_CHECK_RULES;
       let state: VenueState | undefined;
-      try {
-        state = await deps.venueState?.(venueId);
-      } catch {
-        state = undefined; // the check says so itself when it has no size to compare against
+      if (deps.venueState) {
+        try {
+          state = await deps.venueState(venueId);
+        } catch {
+          state = undefined;
+        }
+        // A size reader that is wired in but has no answer for this venue stops the sale before payment.
+        if (!state || state.venueId !== venueId) {
+          res.status(503).json({ error: 'check_unavailable', why: "the venue's size could not be read just now; nothing was charged" });
+          return;
+        }
       }
       const check = { profile, amountUsd, rules, ...(state ? { state } : {}) };
       // The answer is built once here, before any money is asked for. If the profile cannot be

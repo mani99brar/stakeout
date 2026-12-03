@@ -137,6 +137,13 @@ export function preDepositCheck(input: CheckInput): PreDepositCheck {
       pass: sharePct <= rules.maxShareOfVenuePct,
       detail: `$${amountUsd} would be ${sharePct.toFixed(2)}% of the $${Math.round(state.tvlUsd)} in the venue; the limit is ${rules.maxShareOfVenuePct}%.`,
     });
+  } else if (state) {
+    // A venue whose state shows nothing in it cannot take a deposit within any share limit.
+    checks.push({
+      rule: 'size',
+      pass: false,
+      detail: `The venue's latest state shows no value in it, so $${amountUsd} cannot be within ${rules.maxShareOfVenuePct}% of the venue.`,
+    });
   } else {
     cautions.push('The venue\'s size was not available, so the deposit was not checked against it.');
   }
