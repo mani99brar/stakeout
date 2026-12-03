@@ -10,6 +10,8 @@ Each line is marked **(ruling)** where it states a decision the owner made in th
 
 - Every venue, whether a pool or a token, gets four scores from 0 to 100: security, price, chance of profit
   and off-chain sentiment. They combine by weight into one letter, A to D. **(ruling)**
+- A finding that can take or lock the money now (a frozen or paused token, a dollar token that lost its
+  dollar, a drained protocol, a nearly empty pool) makes the grade D whatever the weights say. **(draft)**
 - Sentiment is a weighted input like the others. Its weight starts low and is one of the settings an heir may
   tune as evidence builds up. **(ruling)**
 - The leash sets a security floor. A venue whose security score is under that floor holds no money, however
@@ -35,8 +37,10 @@ noise. **(draft)**
   more than 2% off its dollar; **(draft)**
 - the venue's security score falls under the leash's floor; **(ruling)**
 - a market it opened ended on the cautious side of the rule it stated beforehand; **(ruling)**
-- a plain rule fires: price leaves the range, the loss stop, or the log is slow. These are labelled as rules,
-  never as the model's judgement. **(ruling)**
+- a plain rule fires: price leaves the range, or the loss stop. These are labelled as rules, never as the
+  model's judgement. **(ruling)**
+- A slow log never causes an exit. It only means an exit that is already due does not wait for the log: the
+  agent exits and reports the late call itself. **(draft)**
 
 **RE-ENTER.** Only when all of these hold: the cause is resolved on the record, the grade is back above the
 floor, the wait set in its thresholds has passed since the alarm, the leash allows it, and it is not in

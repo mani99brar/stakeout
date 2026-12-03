@@ -52,6 +52,42 @@ question a juror can settle from public records, such as: did the agent's money 
 It does not stop a drain that completes in one transaction, a freeze that lands first, a network lockout or a
 fall in HBAR's price. Hedera rarely announces admin changes ahead of time, so most live calls will be STAY.
 
+## How the parts fit
+
+These rules hold wherever two parts meet. Each part is tested against them.
+
+1. **One promise format.** The promise in a leash request is one line of plain ASCII, at most 1024
+   characters, with none of `" \ { }`: a coded head, then the same promise in plain words, for example
+   `promise/v1 kind=no-loss-stop within-hours=24 | For 24 hours after this request comes into force, my loss
+   stop will not fire.` One module (`src/rules/promise.ts`) writes, reads and checks it. The check reads only
+   public records (calls, receipts, books, dated incidents) up to a stated time. A promise it cannot read is
+   pending and goes to the arbitrator; it is never counted as kept.
+2. **One version of the judgement.** A version is a prompt template, a set of thresholds and a model name,
+   kept under `brains/<hash>/`; `brains/ACTIVE` names the live one. The live model call, the grading and a
+   ghost run are all built from a version by the same code, so an heir is trialled on exactly what would run.
+   Every call names its version.
+3. **HBAR.** `HBAR` means the native coin in actions, holdings and receipts. A pool pairs the wrapped token.
+   Code that matches a holding to a pool treats the two as one asset. The loss stop sells the HBAR side.
+4. **Words and actions.** STAY allows collecting fees. PARTIAL allows an exit of exactly the called share.
+   LEAVE allows a full exit and, for the loss stop only, sales of the moving token for USDC. RE-ENTER allows
+   an entry (a first entry too) and the swaps inside that venue's own pool needed to hold its two tokens in
+   the entry's ratio. Nothing else moves money.
+5. **A slow log.** Every call is published with a deadline. When an exit's call misses it, the exit goes
+   ahead and the agent reports the late call. When any other call misses it, nothing moves and the round is
+   tried again. A slow log alone never causes an exit, and a late call alone never shortens the leash.
+6. **One sender per key.** Every transaction from the agent's key goes through one queue, one at a time,
+   each waiting for its receipt.
+7. **Team wallets.** One list, read by one function, tells the shop and the books which payers are the team.
+   A payment from one of them is never revenue.
+8. **Drills.** On testnet a rehearsal may load labelled drill findings so that the agent has something to
+   react to. Every message from such a round says it is a drill. Mainnet refuses them. Waiting periods are
+   ended early only by the owner's public bypass.
+9. **Findings that block.** A frozen or paused token, a dollar token that lost its dollar, a drained protocol
+   or a nearly empty pool makes the grade D whatever the weights say.
+10. **The market.** While a market runs, exactly half is taken out. If only the winning side was bet on, those
+    bettors get their bets back and share the reward. If nobody bet on the winning side, every bet is refunded
+    and the reward returns to the agent. A question that expires unanswered refunds everyone.
+
 ## Layout
 
 | Path | What lives there |
@@ -62,6 +98,10 @@ fall in HBAR's price. Hedera rarely announces admin changes ahead of time, so mo
 | `src/watch/`, `src/profile/` | Watchers and risk profiles |
 | `src/score/`, `src/rules/` | Ghost, hold line, rule-only twin, plain rules |
 | `src/log/` | Public log topics, books, identity |
-| `src/shop/` | The x402 check and the free X-ray |
+| `src/shop/` | The paid risk reads (x402) and the free X-ray |
+| `src/market/` | The client for the market the agent opens when it is unsure |
+| `src/heir/`, `brains/` | Versions of the judgement, ghost runs and handovers |
+| `src/court/` | The dispute template, the juror brief and court helpers |
+| `src/chains/base/` | A lending placement on Base, built and switched off |
 | `src/brain/`, `src/leash/`, `src/allocator/` | Model calls, leash checks, where money goes |
-| `contracts/` | The Kleros arbitrable contract (Foundry) |
+| `contracts/` | The market contract and the Kleros arbitrable contract (Foundry) |

@@ -70,7 +70,7 @@ export const NETWORKS: Record<Network, NetworkConfig> = {
       swapRouter: '0.0.1414040',
       quoterV2: '0.0.1390002',
       factory: '0.0.1197038',
-      // whbarHelper: not yet found for testnet; the pool lane looks it up.
+      whbarHelper: '0.0.5286055',
     },
   },
 };
