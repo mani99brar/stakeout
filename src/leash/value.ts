@@ -31,8 +31,15 @@ export function usdOf(
   }
   const whbar = NETWORKS[network].tokens.whbar;
   const alias = amount.token === NATIVE ? whbar : amount.token === whbar ? NATIVE : undefined;
-  const decimalsOf: Record<string, number> = { ...extraDecimals, ...(venue.decimals ?? {}), ...knownDecimals(network) };
-  const decimals = decimalsOf[amount.token];
+  // The network's own tokens are fixed here. For any other token the caller's table and the venue state must
+  // not disagree: a wrong number of decimals moves the dollar value by powers of ten.
+  const fromCaller = extraDecimals[amount.token];
+  const fromVenue = venue.decimals?.[amount.token];
+  const fixed = knownDecimals(network)[amount.token];
+  if (fixed === undefined && fromCaller !== undefined && fromVenue !== undefined && fromCaller !== fromVenue) {
+    return { ok: false, why: 'the decimals of ' + amount.token + ' are reported two ways' };
+  }
+  const decimals = fixed ?? fromVenue ?? fromCaller;
   if (decimals === undefined || !Number.isInteger(decimals) || decimals < 0 || decimals > 36) {
     return { ok: false, why: 'the decimals of ' + amount.token + ' are not known' };
   }
@@ -45,13 +52,27 @@ export function usdOf(
   return { ok: true, usd };
 }
 
-/** The newest record for each key. */
+/**
+ * True when time `a` is later than time `b`. Timestamps arrive with different fraction lengths ("...00Z",
+ * "...00.500Z", nanoseconds), so the order of the text is not the order of the times. Compare by the clock,
+ * then by the fraction of the second, and by text only when a time cannot be read.
+ */
+export function isLater(a: string, b: string): boolean {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (!Number.isFinite(ta) || !Number.isFinite(tb)) return a > b;
+  if (ta !== tb) return ta > tb;
+  return fraction(a) > fraction(b);
+}
+const fraction = (at: string): string => (/\.(\d+)/.exec(at)?.[1] ?? '').padEnd(9, '0').slice(0, 9);
+
+/** The newest record for each key. Of two records with the same time, the first one given is kept. */
 export function latestBy<T extends { at: string }>(items: T[], key: (item: T) => string): Map<string, T> {
   const out = new Map<string, T>();
   for (const item of items) {
     const k = key(item);
     const seen = out.get(k);
-    if (!seen || item.at > seen.at) out.set(k, item);
+    if (!seen || isLater(item.at, seen.at)) out.set(k, item);
   }
   return out;
 }

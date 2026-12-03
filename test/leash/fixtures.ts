@@ -29,9 +29,9 @@ export function leash(over: Partial<Leash> = {}): Leash {
   };
 }
 
-export function profile(id: string, grade: Grade, exposure: PriceExposure, over: { security?: number; profit?: number; at?: string; network?: 'testnet' | 'mainnet' } = {}): RiskProfile {
+export function profile(id: string, grade: Grade, exposure: PriceExposure, over: { security?: number; profit?: number; at?: string; network?: 'testnet' | 'mainnet'; tokens?: string[] } = {}): RiskProfile {
   return {
-    venue: { id, chain: 'hedera', network: over.network ?? 'testnet', kind: 'saucerswap-v2-pool', name: id, tokens: [USDC, WHBAR], exposure },
+    venue: { id, chain: 'hedera', network: over.network ?? 'testnet', kind: 'saucerswap-v2-pool', name: id, tokens: over.tokens ?? [USDC, WHBAR], exposure },
     at: over.at ?? AT,
     grade,
     scores: { security: over.security ?? 80, price: 70, profit: over.profit ?? 60, sentiment: 50 },

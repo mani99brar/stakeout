@@ -38,6 +38,13 @@ describe('leaving is always allowed', () => {
   it('allows an exit even when the records it is given cannot be read', () => {
     expect(checkAction(exit, {} as GuardContext)).toEqual({ ok: true });
   });
+  it('gives each caller its own verdict: changing one does not block the next exit', () => {
+    const first = checkAction(exit, context());
+    first.ok = false;
+    first.why = 'changed by the caller';
+    expect(checkAction(exit, context())).toEqual({ ok: true });
+    expect(checkAction(collect, hostile())).toEqual({ ok: true });
+  });
   it('allows the loss stop to sell HBAR for the dollar token in exit-only mode', () => {
     expect(checkAction(swapToCash(POOL, 500), hostile())).toEqual({ ok: true });
   });
@@ -134,6 +141,28 @@ describe('a swap into a venue is checked like an enter', () => {
     const ctx = context({ leash: leash({ maxMovingUsd: 80 }) });
     expect(checkAction(swapInto(POOL, 80.01), ctx).why).toMatch(/moving placements/);
   });
+  it('is refused when it would end in a token the venue does not hold', () => {
+    // A dollar-only venue, and a leash that lets nothing sit in moving placements. Buying wrapped HBAR under
+    // that venue's name would be checked as steady money and held as moving money.
+    const USDT = '0.0.7777';
+    const ctx = context({
+      leash: leash({ maxMovingUsd: 0 }),
+      profiles: [profile(POOL, 'B', 'moving'), profile(STABLE, 'A', 'steady', { tokens: [USDC, USDT] })],
+    });
+    const v = checkAction(swapInto(STABLE, 100), ctx);
+    expect(v.ok).toBe(false);
+    expect(v.why).toMatch(/not a token of/);
+    const dollarToDollar: Action = { kind: 'swap', venueId: STABLE, give: { token: USDC, amount: usdc(100) }, min: { token: USDT, amount: 1n } };
+    expect(checkAction(dollarToDollar, ctx)).toEqual({ ok: true });
+  });
+  it('may end in native HBAR where the venue holds wrapped HBAR', () => {
+    const action: Action = { kind: 'swap', venueId: POOL, give: { token: USDC, amount: usdc(100) }, min: { token: 'HBAR', amount: 1n } };
+    expect(checkAction(action, context())).toEqual({ ok: true });
+  });
+  it('is not taken for a sale when it gives the dollar token and asks for the dollar token', () => {
+    const action: Action = { kind: 'swap', venueId: POOL, give: { token: USDC, amount: usdc(100) }, min: { token: USDC, amount: 1n } };
+    expect(checkAction(action, hostile()).ok).toBe(false);
+  });
 });
 
 describe('what cannot be checked is refused', () => {
@@ -153,7 +182,25 @@ describe('what cannot be checked is refused', () => {
     expect(checkAction(action, ctx).why).toMatch(/decimals/);
     expect(makeGuard({ decimals: { [sauce]: 6 } })(action, ctx)).toEqual({ ok: true }); // 1000 tokens at $0.05 = $50
   });
+  it('refuses a token whose decimals are reported two ways', () => {
+    const sauce = '0.0.1183558';
+    const state = { ...venueState(POOL, { priceUsd: { [sauce]: 0.05 } }), decimals: { [sauce]: 18 } };
+    const action: Action = { kind: 'enter', venueId: POOL, give: [{ token: sauce, amount: 1_000_000_000_000n }], min: [] };
+    // At 6 decimals this is $50,000; at 18 it would be a fraction of a cent and pass every cap.
+    const v = makeGuard({ decimals: { [sauce]: 6 } })(action, context({ venues: [state] }));
+    expect(v.ok).toBe(false);
+    expect(v.why).toMatch(/two ways/);
+  });
+  it('refuses a cap or a security score that is infinite', () => {
+    const caps = leash({ maxTotalUsd: Infinity, maxMovingUsd: Infinity, maxUsdByGrade: { A: Infinity, B: Infinity, C: Infinity, D: 0 } });
+    expect(checkAction(enter(POOL, 10), context({ leash: caps })).why).toMatch(/cap in the leash/);
+    expect(checkAction(enter(POOL, 10), context({ leash: leash({ maxTotalUsd: Infinity }) })).ok).toBe(false);
+    expect(checkAction(enter(POOL, 10), context({ profiles: [profile(POOL, 'B', 'moving', { security: Infinity })] })).ok).toBe(false);
+    expect(checkAction(enter(POOL, 10), context({ leash: leash({ securityFloor: -Infinity }) })).ok).toBe(false);
+  });
   it('refuses an amount of zero or less', () => {
+    const zero: Action = { kind: 'enter', venueId: POOL, give: [{ token: USDC, amount: 0n }], min: [] };
+    expect(checkAction(zero, context()).why).toMatch(/not above zero/);
     const action: Action = { kind: 'enter', venueId: POOL, give: [{ token: USDC, amount: -5n }], min: [] };
     expect(checkAction(action, context()).why).toMatch(/not above zero/);
   });
@@ -182,6 +229,19 @@ describe('how money already placed is counted', () => {
   it('uses the newest profile of a venue', () => {
     const profiles = [profile(POOL, 'A', 'moving', { at: '2026-12-04T09:00:00.000Z' }), profile(POOL, 'D', 'moving', { at: '2026-12-04T11:00:00.000Z' })];
     expect(checkAction(enter(POOL, 10), context({ profiles })).why).toMatch(/graded D/);
+  });
+  it('tells the newest profile by time, not by how the time is written', () => {
+    // "10:00:00Z" sorts after "10:00:00.500Z" as text, but it is the earlier moment.
+    const profiles = [profile(POOL, 'A', 'moving', { at: '2026-12-04T10:00:00Z' }), profile(POOL, 'D', 'moving', { at: '2026-12-04T10:00:00.500Z' })];
+    expect(checkAction(enter(POOL, 10), context({ profiles })).why).toMatch(/graded D/);
+    expect(checkAction(enter(POOL, 10), context({ profiles: [...profiles].reverse() })).why).toMatch(/graded D/);
+  });
+  it('tells the newest position by time too, down to the nanosecond', () => {
+    const positions = [
+      position(POOL, 0, { at: '2026-12-04T10:00:00.1Z' }),
+      position(POOL, 190, { at: '2026-12-04T10:00:00.100500Z' }),
+    ];
+    expect(checkAction(enter(POOL, 20), context({ positions })).why).toMatch(/grade B venue may hold/);
   });
   it('counts a held venue with no profile as moving', () => {
     const ctx = context({ positions: [position('hedera:unknown', 200)] });

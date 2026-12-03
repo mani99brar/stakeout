@@ -4,14 +4,16 @@
 // Putting money in (an enter, or any other swap) must pass every line of the owner's signed leash.
 // Each comparison is written so that a missing or broken number refuses.
 import type { Action, ActionGuard, GuardContext, Verdict } from '../types.js';
-import { cashToken, latestPositions, latestProfiles, usdOf, type VenueStateWithDecimals } from './value.js';
+import { NETWORKS } from '../config.js';
+import { cashToken, isLater, latestPositions, latestProfiles, NATIVE, usdOf, type VenueStateWithDecimals } from './value.js';
 
 export interface GuardOptions {
   /** Decimals of tokens the network config does not name, by token id. */
   decimals?: Record<string, number>;
 }
 
-const yes: Verdict = { ok: true };
+// A new object each time: a caller that changes the verdict it was given changes no one else's.
+const yes = (): Verdict => ({ ok: true });
 const refuse = (why: string): Verdict => ({ ok: false, why });
 const usd = (n: number): string => '$' + n.toFixed(2);
 
@@ -22,7 +24,7 @@ export function makeGuard(opts: GuardOptions = {}): ActionGuard {
     } catch {
       // Leaving must never be blocked by a broken record; anything else that cannot be checked is refused.
       const kind = (action as { kind?: unknown } | null | undefined)?.kind;
-      return kind === 'exit' || kind === 'collect' ? yes : refuse('the leash check could not read its inputs');
+      return kind === 'exit' || kind === 'collect' ? yes() : refuse('the leash check could not read its inputs');
     }
   };
 }
@@ -31,12 +33,13 @@ export function makeGuard(opts: GuardOptions = {}): ActionGuard {
 export const checkAction: ActionGuard = makeGuard();
 
 function check(action: Action, ctx: GuardContext, opts: GuardOptions): Verdict {
-  if (action.kind === 'exit' || action.kind === 'collect') return yes;
+  if (action.kind === 'exit' || action.kind === 'collect') return yes();
   if (action.kind !== 'enter' && action.kind !== 'swap') return refuse('the action is not one the leash knows');
 
   const { leash } = ctx;
-  // A swap that ends in the dollar token takes money toward the agent's own cash: it is leaving.
-  if (action.kind === 'swap' && action.min.token === cashToken(leash.network)) return yes;
+  // A swap that sells another token for the dollar token takes money toward the agent's own cash: it is leaving.
+  const cash = cashToken(leash.network);
+  if (action.kind === 'swap' && action.min.token === cash && action.give.token !== cash) return yes();
 
   const venueId = action.venueId;
   if (!leash.allowedVenues.includes(venueId)) return refuse('the leash does not list ' + venueId);
@@ -48,12 +51,23 @@ function check(action: Action, ctx: GuardContext, opts: GuardOptions): Verdict {
   if (profile.venue.network !== leash.network) {
     return refuse(venueId + ' is on ' + profile.venue.network + ', the leash is for ' + leash.network);
   }
+  if (!Number.isFinite(profile.scores.security) || !Number.isFinite(leash.securityFloor)) {
+    return refuse('the security score of ' + venueId + " or the leash's floor is not a number");
+  }
   if (!(profile.scores.security >= leash.securityFloor)) {
     return refuse(
       'the security score of ' + venueId + ' (' + profile.scores.security + ") is under the leash's floor (" + leash.securityFloor + ')',
     );
   }
   if (profile.grade === 'D') return refuse(venueId + ' is graded D: no money goes there');
+  if (action.kind === 'swap') {
+    // What a swap buys must be a token this venue's profile lists. The caps below are judged by that profile,
+    // so a swap into any other token would be checked as one exposure and bought as another.
+    const out = action.min.token;
+    const whbar = NETWORKS[leash.network].tokens.whbar;
+    const isOut = (t: string): boolean => t === out || (t === whbar && out === NATIVE) || (t === NATIVE && out === whbar);
+    if (!profile.venue.tokens.some(isOut)) return refuse(out + ' is not a token of ' + venueId + ': a swap there may not end in it');
+  }
 
   // What this action would add, in dollars, at the venue's own prices.
   const state = latestState(ctx, venueId);
@@ -80,6 +94,10 @@ function check(action: Action, ctx: GuardContext, opts: GuardOptions): Verdict {
   }
 
   const cap = leash.maxUsdByGrade[profile.grade];
+  // Each cap must be a real dollar amount: a cap of Infinity would pass every comparison below.
+  if (![cap, leash.maxTotalUsd, leash.maxMovingUsd].every((limit) => Number.isFinite(limit) && limit >= 0)) {
+    return refuse('a cap in the leash is not a dollar amount');
+  }
   if (!(here + addUsd <= cap)) {
     return refuse(venueId + ' would hold ' + usd(here + addUsd) + ', over the ' + usd(cap) + ' a grade ' + profile.grade + ' venue may hold');
   }
@@ -89,11 +107,11 @@ function check(action: Action, ctx: GuardContext, opts: GuardOptions): Verdict {
   if (profile.venue.exposure !== 'steady' && !(moving + addUsd <= leash.maxMovingUsd)) {
     return refuse('moving placements would hold ' + usd(moving + addUsd) + ", over the leash's " + usd(leash.maxMovingUsd));
   }
-  return yes;
+  return yes();
 }
 
 function latestState(ctx: GuardContext, venueId: string): VenueStateWithDecimals | undefined {
   let best: VenueStateWithDecimals | undefined;
-  for (const v of ctx.venues) if (v.venueId === venueId && (!best || v.at > best.at)) best = v;
+  for (const v of ctx.venues) if (v.venueId === venueId && (!best || isLater(v.at, best.at))) best = v;
   return best;
 }
