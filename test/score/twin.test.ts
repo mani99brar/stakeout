@@ -39,7 +39,7 @@ describe('the twin and the loss stop, worked by hand', () => {
 
   it('records the stop as one rule decision at the moment it fired', () => {
     expect(line.events).toHaveLength(1);
-    expect(line.events[0]).toMatchObject({ at: hour(2), decision: { venueId: HOLD, word: 'LEAVE', kind: 'price', decidedBy: { by: 'rule', rule: 'loss-stop' } } });
+    expect(line.events[0]).toMatchObject({ at: hour(2), rule: 'loss-stop', decision: { venueId: HOLD, word: 'LEAVE', kind: 'price', decidedBy: { by: 'rule', rule: 'loss-stop' } } });
   });
 
   it('does not fire a hair above the floor', () => {
@@ -93,7 +93,7 @@ describe('the twin and the range rule', () => {
     expect(twin.points[2]!.valueUsd).toBeCloseTo(607.071193, 4);
     expect(twin.points).toEqual(ghost.points);
     expect(twin.events).toHaveLength(1);
-    expect(twin.events[0]).toMatchObject({ at: P2.at, decision: { word: 'LEAVE', kind: 'price', decidedBy: { by: 'rule', rule: 'range' } } });
+    expect(twin.events[0]).toMatchObject({ at: P2.at, rule: 'range', decision: { word: 'LEAVE', kind: 'price', decidedBy: { by: 'rule', rule: 'range' } } });
     expect(twin.end.placements).toEqual([]);
     const idle = Object.fromEntries(twin.end.idle.map((t) => [t.token, t.amount]));
     expect(idle[USDC]).toBe(100_300_000n); // 100 idle + 0.30 of fees
@@ -118,13 +118,30 @@ describe('the twin and the range rule', () => {
     //   book: 100 + 0.30 + 505.757650 = 606.057650 USDC
     const twin = twinLine(book, series, tokens, opts());
     expect(twin.stopFired).toBe(true);
-    expect(twin.events.map((e) => e.decision.decidedBy)).toEqual([{ by: 'rule', rule: 'loss-stop' }]);
+    expect(twin.events.map((e) => e.decision?.decidedBy)).toEqual([{ by: 'rule', rule: 'loss-stop' }]);
     expect(twin.points[2]!.valueUsd).toBeCloseTo(606.05765, 4);
     expect(twin.end.placements).toEqual([]);
     expect(twin.end.idle).toHaveLength(1);
     expect(twin.end.idle[0]!.token).toBe(USDC);
     expect(Number(twin.end.idle[0]!.amount - 606_057_650n)).toBeLessThanOrEqual(1);
     expect(Number(twin.end.idle[0]!.amount - 606_057_650n)).toBeGreaterThanOrEqual(-1);
+  });
+
+  it('still stops after a range pull: the tokens it is holding are sold when the book reaches the floor', () => {
+    // A 15% stop puts the floor at 664.454979 * 0.85 = 564.786732. At 12:00 the book is 607.07: no stop,
+    // the range rule pulls. At 13:00 HBAR is $0.035 and the twin holds 100.30 USDC and 12,065.9807821 WHBAR:
+    //   100.30 + 12,065.9807821 * 0.035 = 522.609327, under the floor: the stop fires
+    //   sale: 422.309327 less 20 basis points = 421.464709 USDC; book: 100.30 + 421.464709 = 521.764709
+    const fall = point('2026-12-04T13:00:00Z', 0.035, poolPoint(77760, 350_000n, 700_000_000n));
+    const twin = twinLine(book, [...series, fall], tokens, opts({ lossStopPct: 15 }));
+    expect(twin.events.map((e) => [e.at, e.rule])).toEqual([
+      [P2.at, 'range'],
+      [fall.at, 'loss-stop'],
+    ]);
+    expect(twin.events[1]!.decision).toBeNull(); // no open placement was left to leave
+    expect(twin.stopFired).toBe(true);
+    expect(twin.points[3]!.valueUsd).toBeCloseTo(521.764709, 4);
+    expect(twin.end.idle.map((t) => t.token)).toEqual([USDC]);
   });
 
   it('does nothing while every placement is in range and the book is above the stop', () => {

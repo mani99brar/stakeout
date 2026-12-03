@@ -98,7 +98,7 @@ export interface StopInput {
 
 export interface StopOutcome {
   floorUsd: number;
-  decisions: Decision[]; // one LEAVE per open position
+  decisions: Decision[]; // one LEAVE per venue with an open position or a planned sale
   // The sale, sized from what the positions hold now. Plan again with planStopSale once the exits have
   // paid out and the real amounts are known.
   sale: SwapAction[];
@@ -137,17 +137,20 @@ export function lossStopRule(input: StopInput): StopOutcome | null {
     `Plain rule (loss stop): the book is worth $${input.bookUsd.toFixed(2)}, at or under the stop of $${floorUsd.toFixed(2)} ` +
     `(its start of $${input.startUsd.toFixed(2)} less ${pct}%). Leaving, selling the moving side for USDC in slices, ` +
     'and staying out until the owner re-arms. This is a price rule, not a security alarm.';
-  const decisions: Decision[] = input.positions
-    .filter((p) => p.open)
-    .map((p) => ({
-      venueId: p.venueId,
-      word: 'LEAVE' as const,
-      reason,
-      kind: 'price' as const,
-      evidence: input.evidence ?? [],
-      decidedBy: byRule('loss-stop'),
-    }));
-  return { floorUsd, decisions, ...planSales(input) };
+  const leave = (venueId: string): Decision => ({
+    venueId,
+    word: 'LEAVE',
+    reason,
+    kind: 'price',
+    evidence: input.evidence ?? [],
+    decidedBy: byRule('loss-stop'),
+  });
+  const sales = planSales(input);
+  // Every money move needs a call for its venue. A sale of idle tokens through a pool the agent has no
+  // position in gets its own LEAVE for that pool, so no swap is ever left without words before it.
+  const venues = new Set(input.positions.filter((p) => p.open).map((p) => p.venueId));
+  for (const swap of sales.sale) venues.add(swap.venueId);
+  return { floorUsd, decisions: [...venues].map(leave), ...sales };
 }
 
 // ---------- log slow ----------

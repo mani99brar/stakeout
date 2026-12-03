@@ -165,6 +165,19 @@ describe('loss stop: what it orders', () => {
     expect(out.sale[0]!.give.amount).toBe(200_000_000_004n);
   });
 
+  it('gives a sale of idle tokens its own LEAVE when the agent has no position in the pool it sells through', () => {
+    const out = lossStopRule(stopInput({ positions: [], idle: [{ token: WHBAR, amount: 100_000_000_000n }] }))!;
+    expect(out.sale).toHaveLength(4);
+    expect(out.decisions).toHaveLength(1);
+    expect(out.decisions[0]).toMatchObject({ venueId: POOL, word: 'LEAVE', kind: 'price', decidedBy: { by: 'rule', rule: 'loss-stop' } });
+    expect(new Set(out.sale.map((s) => s.venueId))).toEqual(new Set(out.decisions.map((d) => d.venueId)));
+  });
+
+  it('fires with nothing to do when the book holds only dollars', () => {
+    const out = lossStopRule(stopInput({ positions: [], idle: [{ token: USDC, amount: 5n }] }))!;
+    expect(out).toMatchObject({ decisions: [], sale: [], unsold: [] });
+  });
+
   it('lists a moving token as unsold when no pool pairs it with USDC', () => {
     const out = lossStopRule(stopInput({ pools: [] }))!;
     expect(out.sale).toEqual([]);

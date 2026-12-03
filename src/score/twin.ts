@@ -38,7 +38,10 @@ export interface TwinOptions {
 
 export interface TwinEvent {
   at: string;
-  decision: Decision;
+  rule: 'range' | 'loss-stop';
+  // The rule's own decision for a venue. Null for a stop that found no open placement and only sold
+  // tokens the twin was already holding.
+  decision: Decision | null;
 }
 
 export interface TwinLine extends Line {
@@ -137,7 +140,8 @@ export function twinLine(start: Book, series: SeriesPoint[], tokens: TokenTable,
       });
       if (stop) {
         stopFired = true;
-        for (const decision of stop.decisions) events.push({ at: point.at, decision });
+        for (const decision of stop.decisions) events.push({ at: point.at, rule: 'loss-stop', decision });
+        if (stop.decisions.length === 0) events.push({ at: point.at, rule: 'loss-stop', decision: null });
         costUsd += moveCostUsd * book.placements.length;
         // Pull everything, then sell every token that is not a dollar.
         const all = sumByToken([...book.placements.flatMap((p) => placementTokens(p, point)), ...book.idle]);
@@ -157,7 +161,7 @@ export function twinLine(start: Book, series: SeriesPoint[], tokens: TokenTable,
             stay.push(p);
             return;
           }
-          events.push({ at: point.at, decision });
+          events.push({ at: point.at, rule: 'range', decision });
           pulled.push(...placementTokens(p, point));
           costUsd += moveCostUsd;
         });
