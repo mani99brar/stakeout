@@ -4,6 +4,7 @@
 import { id as keccakText } from 'ethers';
 import { NETWORKS } from '../config.js';
 import type { PositionState, VenueRef } from '../types.js';
+import { EIP1967_IMPLEMENTATION_SLOT } from '../watch/contracts.js';
 import { parseVenueId } from '../watch/discover.js';
 import { decodeMirrorKey, type KeyShape } from '../watch/hedera-key.js';
 import { toBig } from '../watch/http.js';
@@ -13,6 +14,8 @@ import { isDollarToken, knownToken, SAUCERSWAP_V2 } from '../watch/registry.js';
 import type { DayBar, Saucer, SaucerTokenInfo } from '../watch/saucerswap.js';
 import { hacksFor, networkHacks, protocolsForToken, type DefiLlama, type LlamaHack, type LlamaProtocol } from '../watch/sources/defillama.js';
 import { isOpen, readStatus, type StatusIncident } from '../watch/status.js';
+import type { TalkTarget } from '../watch/talk.js';
+import { targetFor, type WatchTarget } from '../watch/watcher.js';
 import { KEY_ROLES, type ContractFacts, type HolderFacts, type KeyRole, type PoolFacts, type TalkFacts, type TokenFacts, type VenueFacts } from './facts.js';
 
 export interface Readers {
@@ -27,8 +30,6 @@ export interface Readers {
 
 const selector = (signature: string): string => keccakText(signature).slice(0, 10);
 
-/** keccak256("eip1967.proxy.implementation") - 1 */
-export const EIP1967_IMPLEMENTATION_SLOT = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc';
 
 const PAUSE_SELECTORS = ['pause()', 'unpause()'].map(selector);
 const UPGRADE_SELECTORS = ['upgradeTo(address)', 'upgradeToAndCall(address,bytes)'].map(selector);
@@ -351,5 +352,21 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
     talk,
     hasStake: (r.positions ?? []).some((p) => p.venueId === venue.id && p.open),
     gaps: c.gaps,
+  };
+}
+
+/** What the on-chain watchers should follow for a venue, worked out from its facts. */
+export function watchTargetFor(f: VenueFacts): WatchTarget {
+  const holders = f.tokens.flatMap((t) => KEY_ROLES.map((role) => t.keys[role].contract?.id)).filter((id): id is string => !!id && /^0\.0\.\d+$/.test(id));
+  return targetFor(f.venue, [...holders, ...(f.pool?.factory ? [f.pool.factory.id] : [])]);
+}
+
+/** What the talk watcher should look for, worked out from a venue's facts. */
+export function talkTargetFor(f: VenueFacts): TalkTarget {
+  const protocols = [...f.protocols, ...f.tokens.flatMap((t) => t.protocols)];
+  return {
+    venueId: f.venue.id,
+    words: [...new Set([...(f.pool ? SAUCERSWAP_V2.talk : []), ...f.tokens.flatMap((t) => t.talkWords)])],
+    protocolIds: [...new Set(protocols.map((p) => String(p.id)))],
   };
 }

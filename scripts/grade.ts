@@ -6,10 +6,17 @@
 //   STAKEOUT_NETWORK=mainnet npx tsx scripts/grade.ts --top 5             (the 5 largest V2 pools)
 //   npx tsx scripts/grade.ts --external aave-v3                           (a protocol on another chain)
 //   add --json for machine-readable output, --list to print the venue ids found
+//   add --signals 15 to also run the watchers over the last 15 minutes for the venues named,
+//   or --signals-from <ISO time> --signals-to <ISO time> to replay a past window
 import { netFromEnv } from '../src/config.js';
 import { discoverVenues, findVenue } from '../src/watch/discover.js';
 import { profileExternal } from '../src/profile/external.js';
-import { makeReaders, profile } from '../src/profile/profile.js';
+import { collectFacts, talkTargetFor, watchTargetFor } from '../src/profile/collect.js';
+import { makeReaders } from '../src/profile/profile.js';
+import { scoreVenue } from '../src/profile/score.js';
+import { DEFAULT_THRESHOLDS } from '../src/profile/thresholds.js';
+import { allWatchers, runWatchers } from '../src/watch/index.js';
+import { DefiLlamaHacks } from '../src/watch/sources/defillama.js';
 import type { GradedProfile } from '../src/profile/score.js';
 import type { RiskProfile, VenueRef } from '../src/types.js';
 
@@ -55,7 +62,8 @@ if (external) {
     for (const t of found.tokens) console.log(`${t.venue.id}\t${t.venue.name}`);
   } else {
     const top = valueOf('--top');
-    const wanted = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--top');
+    const takesValue = new Set(['--top', '--external', '--signals', '--signals-from', '--signals-to']);
+    const wanted = args.filter((a, i) => !a.startsWith('--') && !takesValue.has(args[i - 1] ?? ''));
     let venues: VenueRef[];
     if (top !== undefined) {
       const n = Number(top);
@@ -71,7 +79,36 @@ if (external) {
       throw new Error('usage: grade.ts [venue id | 0.0.N ...] | --top N | --external <defillama slug> | --list   [--json]');
     }
     if (!asJson) console.log(`Reading ${network} (read-only). ${found.pools.length} V2 pools and ${found.tokens.length} pool tokens listed.`);
-    for (const v of venues) print(await profile(v, readers));
+    const facts = [];
+    for (const v of venues) {
+      const f = await collectFacts(v, readers);
+      facts.push(f);
+      print(scoreVenue(f, DEFAULT_THRESHOLDS));
+    }
+    const minutes = valueOf('--signals');
+    const from = valueOf('--signals-from');
+    if (minutes !== undefined || from !== undefined) {
+      const until = valueOf('--signals-to') ?? new Date().toISOString();
+      const since = from ?? new Date(Date.parse(until) - Number(minutes) * 60_000).toISOString();
+      if (!Number.isFinite(Date.parse(since)) || !Number.isFinite(Date.parse(until)) || Date.parse(since) >= Date.parse(until)) throw new Error('the signal window needs a start before its end');
+      const watchers = allWatchers({
+        http: readers.mirror.http,
+        network,
+        targets: facts.map(watchTargetFor),
+        sources: [new DefiLlamaHacks(readers.llama), ...readers.feeds],
+        talk: facts.map(talkTargetFor),
+      });
+      const run = await runWatchers(watchers, { since, until });
+      if (asJson) console.log(JSON.stringify(run, jsonSafe, 2));
+      else {
+        console.log(`\n${'='.repeat(100)}\nSignals from ${since} to ${until} (${watchers.map((x) => x.name).join(', ')}): ${run.signals.length}`);
+        for (const sig of run.signals) {
+          console.log(`\n   [${sig.severity}] ${sig.at} ${sig.watcher}${sig.venueId ? ` ${sig.venueId}` : ''}\n       ${sig.summary}\n       id ${sig.id}`);
+          for (const e of sig.evidence) console.log(`       - ${e.what}: ${e.url}`);
+        }
+        for (const x of run.failed) console.log(`\n   [could not read] ${x.watcher}: ${x.error}`);
+      }
+    }
   }
 }
 if (!asJson) {

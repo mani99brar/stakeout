@@ -32,6 +32,7 @@ export interface GradedProfile extends RiskProfile {
 
 interface Finding {
   factor: RiskFactor;
+  short?: string; // a one-line form for the summary, when the finding itself is long
   security?: number;
   sentiment?: number;
 }
@@ -106,6 +107,7 @@ function tokenKeys(t: TokenFacts): Finding {
   let points = 0;
   const held: string[] = [];
   const missing: string[] = [];
+  let strongest: { role: KeyRole; who: string; points: number } | undefined;
   const evidence: Evidence[] = [
     { what: `${t.symbol} (${t.id}) on the explorer`, url: t.url },
     { what: `Mirror-node record of ${t.symbol}'s keys`, url: t.apiUrl },
@@ -114,12 +116,14 @@ function tokenKeys(t: TokenFacts): Finding {
     const h = t.keys[role];
     const { risk, who } = holderRisk(h);
     if (risk === 0) {
-      missing.push(role === 'feeSchedule' ? 'fee-schedule' : role);
+      missing.push(role === 'feeSchedule' ? 'fee-schedule' : role === 'kyc' ? 'KYC' : role);
       continue;
     }
     // A supply key on a token already at its maximum supply cannot mint.
     const noHeadroom = role === 'supply' && t.supplyType === 'FINITE' && t.totalSupply >= t.maxSupply;
-    points += POWER_WEIGHT[role] * risk * (noHeadroom ? 0.25 : 1);
+    const rolePoints = POWER_WEIGHT[role] * risk * (noHeadroom ? 0.25 : 1);
+    points += rolePoints;
+    if (!strongest || rolePoints > strongest.points) strongest = { role, who, points: rolePoints };
     held.push(`${POWER_WORDS[role]}: ${who}`);
     if (h.contract) evidence.push(...contractEvidence(h.contract));
   }
@@ -129,7 +133,8 @@ function tokenKeys(t: TokenFacts): Finding {
     held.length === 0
       ? `${t.symbol} (${t.id}) has no keys at all: nobody can freeze, wipe, pause, mint or change it.`
       : `${t.symbol} (${t.id}) keys: ${held.join('; ')}. ${missing.length ? `It has no ${missing.join(', ')} key, and a key missing at creation can never be added.` : ''}`.trim();
-  return { factor: { key: 'token-admin-keys', finding, concern, evidence: dedupe(evidence) }, security: points };
+  const short = strongest ? `${t.symbol}'s ${strongest.role === 'feeSchedule' ? 'fee-schedule' : strongest.role} key is held by ${strongest.who}.` : undefined;
+  return { factor: { key: 'token-admin-keys', finding, concern, evidence: dedupe(evidence) }, security: points, ...(short ? { short } : {}) };
 }
 
 function contractControl(f: VenueFacts): Finding {
@@ -217,10 +222,13 @@ function pauseState(f: VenueFacts): Finding {
   };
 }
 
-/** A protocol counts as drained when a hack is on record within a year and almost nothing is locked there now. */
+/**
+ * A protocol counts as drained when a hack is recorded against that same protocol within a year
+ * and almost nothing is locked there now. Sibling protocols under one parent are not blamed.
+ */
 export function drained(p: LlamaProtocol, hacks: LlamaHack[], nowMs: number): LlamaHack | undefined {
   return hacks.find((h) => {
-    const mine = (h.defillamaId != null && String(h.defillamaId) === String(p.id)) || (h.parentProtocolId != null && h.parentProtocolId === p.parentProtocol);
+    const mine = h.defillamaId != null && String(h.defillamaId) === String(p.id);
     const recent = nowMs - h.date * 1000 <= 365 * DAY_MS;
     return mine && recent && (h.amount ?? 0) > 0 && (p.tvl ?? 0) < 0.1 * (h.amount ?? 0);
   });
@@ -296,6 +304,7 @@ function network(f: VenueFacts, nowMs: number): Finding {
     lines.push(`Open on the status page: "${i.name}" (${i.status.replace(/_/g, ' ')}, impact ${i.impact}).`);
     evidence.push({ what: `Status page entry "${i.name}"`, url: incidentUrl(i), at: i.updated_at });
   }
+  if (live.length === 0 && !f.talk.sourcesDown.includes('hedera-status')) lines.push('The status page shows no open incident for this network.');
   if (planned.length) {
     lines.push(`${planned.length} planned maintenance notice${planned.length === 1 ? ' is' : 's are'} posted and not yet started (for example "${planned[0]!.name}").`);
     evidence.push({ what: `Status page entry "${planned[0]!.name}"`, url: incidentUrl(planned[0]!), at: planned[0]!.updated_at });
@@ -307,7 +316,7 @@ function network(f: VenueFacts, nowMs: number): Finding {
     evidence.push({ what: 'DefiLlama hacks list', url: HACKS_PAGE });
   }
   if (f.talk.sourcesDown.includes('hedera-status')) lines.push('The status page could not be read this time.');
-  if (live.length === 0 && !f.talk.sourcesDown.includes('hedera-status')) lines.push('The status page shows no open incident for this network.');
+
   lines.push('A network-wide stop locks every venue at once and cannot be exited during it.');
   security = Math.min(security, 40);
   return { factor: { key: 'network', finding: lines.join(' '), concern: concernFromPoints(security, [5, 15, 100]), evidence: dedupe(evidence) }, security, sentiment: Math.min(sentiment, 30) };
@@ -361,7 +370,9 @@ function depth(f: VenueFacts): { findings: Finding[]; tvlUsd?: number; change?: 
   } else if (tvl < 10_000) {
     security = 100;
     concern = 'blocking';
-    line = `${what} about ${usd(tvl)}: there is next to nothing left to trade against, so an exit of any size would not clear at a fair price.`;
+    line = f.pool
+      ? `${what} about ${usd(tvl)}: it is all but empty. A pool this small has been abandoned or drained, and nothing of size can trade in it at a fair price.`
+      : `${what} about ${usd(tvl)}: there is next to nothing to sell into, so an exit of any size would not clear at a fair price.`;
   } else if (tvl < 50_000) {
     security = 20;
     concern = 'high';
@@ -379,7 +390,7 @@ function depth(f: VenueFacts): { findings: Finding[]; tvlUsd?: number; change?: 
     concern = 'none';
     line = `${what} about ${usd(tvl)}.`;
   }
-  if (f.pool) line += ' Leaving a position is one transaction that takes out only the agent\'s own share; it needs no buyer.';
+  if (f.pool && concern !== 'blocking') line += ' Leaving a position is one transaction that takes out only the agent\'s own share; it needs no buyer.';
   if (change !== undefined && change <= -50 && concern !== 'blocking') {
     security = 100;
     concern = 'blocking';
@@ -561,6 +572,7 @@ function priceScore(f: VenueFacts, worstDollarDevPct: number, tvlShares: Map<str
 // ---------- profit (an estimate) ----------
 
 const REF_POSITION_USD = 1_000;
+const STEADY_BAND_PCT = 0.1; // dollar-to-dollar pools are provided in a band about this narrow
 
 /**
  * Yearly fee income, in percent, of a reference position: $1,000 spread evenly across a band
@@ -588,7 +600,7 @@ export function feeAprPct(p: PoolFacts, tokens: TokenFacts[], bandPct: number): 
 
 function profitScore(f: VenueFacts): { score: number; finding: Finding; aprPct?: number } {
   if (f.pool) {
-    const band = f.venue.exposure === 'steady' ? 0.5 : LIMITS.rangePct;
+    const band = f.venue.exposure === 'steady' ? STEADY_BAND_PCT : LIMITS.rangePct;
     const apr = feeAprPct(f.pool, f.tokens, band);
     const days = f.pool.daily.slice(-7);
     const vol7 = days.reduce((a, b) => a + b.volumeUsd, 0);
@@ -750,13 +762,14 @@ export function scoreVenue(f: VenueFacts, thresholds: Thresholds): GradedProfile
   const grade: Grade = forcedD ? 'D' : gradeFor(weighted, thresholds);
   const unsure = !forcedD && nearCutOff(weighted, thresholds);
 
-  const factors = findings.map((x) => x.factor).sort((a, b) => ORDER.indexOf(a.concern) - ORDER.indexOf(b.concern));
-  const worst = factors.filter((x) => x.concern === 'blocking' || x.concern === 'high').slice(0, 2);
+  const ranked = [...findings].sort((a, b) => ORDER.indexOf(a.factor.concern) - ORDER.indexOf(b.factor.concern));
+  const factors = ranked.map((x) => x.factor);
+  const worst = ranked.filter((x) => x.factor.concern === 'high').slice(0, 1);
   const summary = [
     forcedD
       ? `Grade D: do not put money in ${f.venue.name}. ${firstSentence(blocking[0]!.factor.finding)}`
       : `Grade ${grade} for ${f.venue.name}: ${weighted} of 100 (security ${security}, price ${price.score}, profit ${profit.score}, sentiment ${sentiment}).`,
-    !forcedD && worst.length ? `Main concern: ${firstSentence(worst[0]!.finding)}` : !forcedD ? 'No finding is rated high or blocking.' : `Weighted it scores ${weighted} of 100, but a blocking finding overrides the weighting.`,
+    !forcedD && worst.length ? `Main concern: ${worst[0]!.short ?? firstSentence(worst[0]!.factor.finding)}` : !forcedD ? 'No finding is rated high or blocking.' : `Weighted it scores ${weighted} of 100, but a blocking finding overrides the weighting.`,
     unsure ? `The score is within ${thresholds.unsureBand} points of a cut-off, so the letter could go either way.` : '',
   ]
     .filter(Boolean)
