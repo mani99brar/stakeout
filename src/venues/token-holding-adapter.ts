@@ -63,9 +63,13 @@ export class TokenHoldingAdapter implements VenueAdapter {
     return new TokenHoldingAdapter(await SaucerV2Pool.open(opts.chain, opts.poolId), opts);
   }
 
-  /** The token's dollar price, and the dollar depth of the pool it would be sold into. */
+  /**
+   * The token's dollar price, and the dollar depth of the pool it would be sold into. The pool's tick and
+   * liquidity are left out: a holding has no range, and those fields mark a liquidity venue.
+   */
   async readVenue(): Promise<VenueState> {
-    return this.pool.state(this.ref.id);
+    const { venueId, at, priceUsd, tvlUsd } = await this.pool.state(this.ref.id);
+    return { venueId, at, priceUsd, tvlUsd };
   }
 
   /** The owner's wallet balance of the token, valued at the pool price. */

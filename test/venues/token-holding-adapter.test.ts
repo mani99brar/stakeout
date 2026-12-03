@@ -29,6 +29,7 @@ describe('a token held in the wallet', () => {
     expect(state.priceUsd[HBAR]).toBeCloseTo(hbarUsd, 4);
     expect(state.priceUsd[other]).toBeCloseTo(hbarUsd / (1.0001 ** -7262 * 100), 5);
     expect(state.tvlUsd).toBeGreaterThan(0);
+    expect('pool' in state).toBe(false); // a holding has no range; only liquidity venues carry pool fields
   });
 
   it('buys with HBAR, shows the balance as the position, and sells it all back', async () => {

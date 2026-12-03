@@ -47,6 +47,7 @@ const floors = { agent: floorOf('STAKEOUT_AGENT_FLOOR_HBAR'), tester: floorOf('S
 const fmt = (amount: bigint, decimals: number): string => {
   const negative = amount < 0n;
   const digits = (negative ? -amount : amount).toString().padStart(decimals + 1, '0');
+  if (decimals === 0) return `${negative ? '-' : ''}${digits}`;
   return `${negative ? '-' : ''}${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`;
 };
 const decimalsOf = new Map<string, number>([[HBAR, 8]]);
