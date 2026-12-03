@@ -142,17 +142,17 @@ describe('transaction sender', () => {
     const { chain, requests } = testnetChain([fees(169), fees(250), { status: 404, body: '{}' }]);
     const sender = new HederaSender(signerWith('testnet', clientOn('testnet')), chain);
     const call = (): Promise<unknown> => sender.contractCall({ contractId: '0.0.1414040', data: '0x', gas: 100_000 });
-    vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date'] });
+    vi.useFakeTimers({ toFake: ['performance'] });
     try {
       // The fake client throws at the send itself, after the price was read.
       await expect(call()).rejects.toMatchObject({ name: 'TxFailed' });
-      vi.setSystemTime(1_800_000_000_000 + 9 * 60_000);
+      vi.advanceTimersByTime(9 * 60_000);
       await expect(call()).rejects.toMatchObject({ name: 'TxFailed' });
       expect(requests).toHaveLength(1);
-      vi.setSystemTime(1_800_000_000_000 + 11 * 60_000);
+      vi.advanceTimersByTime(2 * 60_000);
       await expect(call()).rejects.toMatchObject({ name: 'TxFailed' });
       expect(requests).toHaveLength(2);
-      vi.setSystemTime(1_800_000_000_000 + 22 * 60_000);
+      vi.advanceTimersByTime(11 * 60_000);
       await expect(call()).rejects.toMatchObject({ name: 'TxFailed' }); // the 404 is not fatal: the last price stands
       expect(requests).toHaveLength(3);
     } finally {

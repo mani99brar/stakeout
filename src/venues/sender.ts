@@ -114,12 +114,13 @@ export class HederaSender implements TxSender {
 
   private async gasPrice(): Promise<bigint> {
     const last = this.gasPriceRead;
-    if (last !== null && Date.now() - last.at < GAS_PRICE_MAX_AGE_MS) return last.tinybar;
+    // Age is measured on the monotonic clock, so a change to the wall clock cannot keep an old price alive.
+    if (last !== null && performance.now() - last.at < GAS_PRICE_MAX_AGE_MS) return last.tinybar;
     try {
       const body = await this.chain.get<{ fees?: { gas?: number; transaction_type?: string }[] }>('/api/v1/network/fees');
       const row = (body.fees ?? []).find((fee) => fee.transaction_type === 'ContractCall');
       if (!row || typeof row.gas !== 'number' || row.gas <= 0) throw new Error('mirror node gave no gas price for contract calls');
-      this.gasPriceRead = { tinybar: BigInt(Math.ceil(row.gas)), at: Date.now() };
+      this.gasPriceRead = { tinybar: BigInt(Math.ceil(row.gas)), at: performance.now() };
     } catch (err) {
       // An old price is better than not sending at all; the fee offered still carries its own headroom.
       if (last === null) throw err;
