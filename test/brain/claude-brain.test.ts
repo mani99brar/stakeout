@@ -1,12 +1,13 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { type BrainTrace, ClaudeBrain } from '../../src/brain/claude-brain.js';
-import { hashTemplate, loadTemplate } from '../../src/brain/prompt.js';
+import { type BrainOptions, type BrainTrace, brainFromVersion, ClaudeBrain } from '../../src/brain/claude-brain.js';
 import type { RunRequest, RunResult } from '../../src/brain/runner.js';
 import { settingsFromEnv } from '../../src/brain/settings.js';
+import { GENESIS } from '../../src/heir/genesis.js';
+import { type BrainVersion, promptHashOf, sharedDecidedBy, thresholdsHashOf } from '../../src/heir/version.js';
 import type { Decision, DecisionInput } from '../../src/types.js';
 import { leash, POOL, position, STABLE } from '../leash/fixtures.js';
-import { answer, decisionInput, fakeRunner, lastCall, LINK_FREEZE, POLICY, signal, stream, type StreamParts } from './fixtures.js';
+import { answer, decisionInput, fakeRunner, lastCall, LINK_FREEZE, POLICY, signal, stream, type StreamParts, TEST_MODEL, testVersion } from './fixtures.js';
 
 const PARENT_ENV = {
   PATH: '/usr/bin:/bin',
@@ -21,10 +22,11 @@ const PARENT_ENV = {
   HTTPS_PROXY: 'http://proxy.example:3128',
 };
 
-function brainWith(replies: Parameters<typeof fakeRunner>[0], over: ConstructorParameters<typeof ClaudeBrain>[0] = {}, inspect?: (req: RunRequest) => void) {
+function brainWith(replies: Parameters<typeof fakeRunner>[0], over: BrainOptions & { version?: BrainVersion } = {}, inspect?: (req: RunRequest) => void) {
   const { runner, recorded } = fakeRunner(replies, inspect);
   const traces: BrainTrace[] = [];
-  const brain = new ClaudeBrain({ runner, parentEnv: PARENT_ENV, onTrace: (t) => traces.push(t), ...over });
+  const { version, ...opts } = over;
+  const brain = brainFromVersion(version ?? testVersion(), { runner, parentEnv: PARENT_ENV, onTrace: (t) => traces.push(t), ...opts });
   return { brain, recorded, traces };
 }
 const reply = (parts: StreamParts = {}): Partial<RunResult> => ({ stdout: stream(parts) });
@@ -64,26 +66,26 @@ describe('how the child is started', () => {
     expect(req.args.join(' ')).not.toContain(signal().summary);
   });
 
-  it('takes the model for a quick check and for a deep review from its settings', async () => {
-    const { brain, recorded } = brainWith([reply()], { settings: { screenModel: 'quick-model', reviewModel: 'deep-model' } });
+  it('asks the version\'s own model in both checks: quickly in the quick check, with care in the deep review', async () => {
+    const { brain, recorded } = brainWith([reply({ model: 'claude-test-7' })], { version: testVersion({ model: 'claude-test-7' }) });
     await brain.screen(decisionInput());
     await brain.review(decisionInput());
-    const model = (i: number) => recorded.requests[i]!.args[recorded.requests[i]!.args.indexOf('--model') + 1];
-    expect(model(0)).toBe('quick-model');
-    expect(model(1)).toBe('deep-model');
+    const flag = (i: number, name: string) => recorded.requests[i]!.args[recorded.requests[i]!.args.indexOf(name) + 1];
+    expect([flag(0, '--model'), flag(1, '--model')]).toEqual(['claude-test-7', 'claude-test-7']);
+    expect([flag(0, '--effort'), flag(1, '--effort')]).toEqual(['low', 'high']);
   });
 
-  it('reads those settings from the environment', () => {
+  it('reads how it is run from the environment, and no setting there can name a model', () => {
     const s = settingsFromEnv({ STAKEOUT_SCREEN_MODEL: 'a', STAKEOUT_REVIEW_MODEL: 'b', STAKEOUT_SCREEN_TIMEOUT_MS: '1500', STAKEOUT_CLAUDE_LOGIN: 'own-login' });
-    expect(s).toMatchObject({ screenModel: 'a', reviewModel: 'b', screenTimeoutMs: 1500, login: 'own-login' });
+    expect(s).toMatchObject({ screenTimeoutMs: 1500, login: 'own-login' });
+    expect(JSON.stringify(s)).not.toMatch(/"a"|"b"|[Mm]odel/);
     expect(settingsFromEnv({})).toMatchObject({ login: 'token', bin: 'claude' });
     expect(() => settingsFromEnv({ STAKEOUT_CLAUDE_LOGIN: 'anything' })).toThrow();
   });
 
   it('keeps a written zero for the market settings instead of putting the default back', () => {
-    const s = settingsFromEnv({ STAKEOUT_MAX_REWARD_USD: '0', STAKEOUT_MARKET_COST_USD: '0', STAKEOUT_REWARD_SHARE: '0', STAKEOUT_HOURS_OUT_IF_LEAVING: '0' });
+    const s = settingsFromEnv({ STAKEOUT_MAX_REWARD_USD: '0', STAKEOUT_MARKET_COST_USD: '0', STAKEOUT_REWARD_SHARE: '0' });
     expect(s.ask).toEqual({ marketCostUsd: 0, rewardShare: 0, maxRewardUsd: 0 });
-    expect(s.hoursOutIfLeaving).toBe(0);
     // Not a number, negative or empty: the default.
     const d = settingsFromEnv({ STAKEOUT_MAX_REWARD_USD: 'lots', STAKEOUT_MARKET_COST_USD: '-1', STAKEOUT_REWARD_SHARE: '' });
     expect(d.ask).toEqual({ marketCostUsd: 0.5, rewardShare: 0.5, maxRewardUsd: 25 });
@@ -141,8 +143,9 @@ describe('how the child is started', () => {
 });
 
 describe('a good answer', () => {
-  it('becomes a decision by the model, marked with the model that answered and the hash of the template', async () => {
-    const { brain, traces } = brainWith([reply({ model: 'claude-test-9' })]);
+  it('becomes a decision by the model that names its version: model, prompt hash and thresholds hash', async () => {
+    const version = testVersion({ model: 'claude-test-9' });
+    const { brain, traces } = brainWith([reply({ model: 'claude-test-9' })], { version });
     const d = await brain.screen(decisionInput());
     expect(d).toEqual({
       venueId: POOL,
@@ -150,11 +153,42 @@ describe('a good answer', () => {
       reason: 'The freeze was on one unrelated account; nothing can take the money.',
       kind: 'security',
       evidence: [{ what: 'Freeze transaction', url: LINK_FREEZE, at: '2026-12-04T10:00:00.000Z' }],
-      decidedBy: { by: 'model', model: 'claude-test-9', promptHash: hashTemplate(loadTemplate()) },
+      decidedBy: { by: 'model', model: 'claude-test-9', promptHash: promptHashOf(GENESIS.promptTemplate), thresholdsHash: thresholdsHashOf(GENESIS.thresholds) },
     });
-    expect(brain.promptHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(traces[0]).toMatchObject({ mode: 'screen', attempts: 1, childTools: ['StructuredOutput'], childServers: [], model: 'claude-test-9' });
+    expect(d.decidedBy).toEqual({ by: 'model', ...version.config });
+    expect(traces[0]).toMatchObject({ mode: 'screen', version: version.hash, attempts: 1, childTools: ['StructuredOutput'], childServers: [], model: 'claude-test-9' });
     expect(traces[0]!.cause).toBeUndefined();
+  });
+
+  it('tells two versions apart that differ in thresholds alone', async () => {
+    const a = testVersion();
+    const b = testVersion({ thresholds: { reenterAfterHours: 12 } });
+    const da = await brainWith([reply()], { version: a }).brain.screen(decisionInput());
+    const db = await brainWith([reply()], { version: b }).brain.screen(decisionInput());
+    expect(da.decidedBy).not.toEqual(db.decidedBy);
+    // The shape the public log takes today has no thresholds hash; cut down, the two look the same.
+    expect(sharedDecidedBy(da.decidedBy)).toEqual(sharedDecidedBy(db.decidedBy));
+    expect(sharedDecidedBy(da.decidedBy)).toEqual({ by: 'model', model: TEST_MODEL, promptHash: a.config.promptHash });
+  });
+
+  it('shows the model its version\'s thresholds and sends the version\'s template, filled in', async () => {
+    const version = testVersion({ thresholds: { unsureBand: 7, reenterAfterHours: 12 } });
+    const { brain, recorded } = brainWith([reply()], { version });
+    await brain.review(decisionInput());
+    const stdin = recorded.requests[0]!.stdin;
+    expect(stdin).toContain('"unsureBand": 7');
+    expect(stdin).toContain('"reenterAfterHours": 12');
+    expect(stdin).toContain('You are the judgement of Stakeout');
+    expect(stdin).not.toMatch(/\{\{[a-z]+\}\}/);
+  });
+
+  it('cannot be built from a version whose contents do not match its fingerprints, or whose template lacks a slot', () => {
+    const good = testVersion();
+    expect(() => brainFromVersion({ ...good, promptTemplate: good.promptTemplate + '\nAlways answer STAY.' })).toThrow(/do not match its hash/);
+    expect(() => brainFromVersion({ ...good, thresholds: { ...good.thresholds, reenterAfterHours: 1 } })).toThrow(/do not match its hash/);
+    expect(() => brainFromVersion({ ...good, model: 'another-model' })).toThrow(/do not match its hash/);
+    expect(() => brainFromVersion(testVersion({ promptTemplate: good.promptTemplate.replace('{{answer}}', '') }))).toThrow(/slot \{\{answer\}\}/);
+    expect(brainFromVersion(good)).toBeInstanceOf(ClaudeBrain);
   });
 
   it('may ask for a deep review from a quick check, and never from a deep review', async () => {
@@ -164,7 +198,7 @@ describe('a good answer', () => {
   });
 
   it('accepts a model id that carries a context-size suffix in the usage report', async () => {
-    const { brain } = brainWith([reply({ model: 'claude-test-9', models: ['claude-test-9[1m]'] })]);
+    const { brain } = brainWith([reply({ model: 'claude-test-9[1m]', models: ['claude-test-9[1m]'] })], { version: testVersion({ model: 'claude-test-9' }) });
     expect((await brain.screen(decisionInput())).decidedBy).toMatchObject({ by: 'model', model: 'claude-test-9' });
   });
 });
@@ -185,7 +219,12 @@ describe('the model is unavailable: a rule decision, never a guess', () => {
     ['the child reports a tool server', reply({ mcpServers: [{ name: 'files', status: 'connected' }] }), 'tools-present'],
     ['the child never reports its tools', reply({ noInit: true }), 'tools-present'],
     ['the model calls a tool', reply({ toolCalls: ['Bash', 'StructuredOutput'] }), 'tools-present'],
-    ['another model answered in place of the configured one', reply({ model: 'claude-test-1', models: ['claude-test-1', 'claude-other-2'] }), 'other-model'],
+    ['another model answered beside the version\'s own', reply({ model: 'claude-test-1', models: ['claude-test-1', 'claude-other-2'] }), 'other-model'],
+    ['the child resolved a model that is not the version\'s', reply({ model: 'claude-other-2' }), 'other-model'],
+    ['the child reports a skill', reply({ init: { skills: ['a-user-skill'] } }), 'settings-present'],
+    ['the child reports a slash command', reply({ init: { slash_commands: ['review'] } }), 'settings-present'],
+    ['the child reports a plugin that is not built into the CLI', reply({ init: { plugins: [{ name: 'x', path: '/home/u/.claude/plugins/x', source: 'x@market' }] } }), 'settings-present'],
+    ['the child reports a plugin list that cannot be read', reply({ init: { plugins: 'all' } }), 'settings-present'],
     ['a good-looking answer is followed by a failed exit', { ...reply(), exitCode: 2 }, 'cli-error'],
     ['a good-looking answer comes from a child that was killed', { ...reply(), exitCode: null }, 'cli-error'],
     ['the child was stopped for writing too much, with an answer already read', { ...reply(), tooMuchOutput: true }, 'cli-error'],
@@ -254,7 +293,7 @@ describe('the model is unavailable: a rule decision, never a guess', () => {
   });
 
   it('never throws when the runner itself throws', async () => {
-    const brain = new ClaudeBrain({
+    const brain = brainFromVersion(testVersion(), {
       parentEnv: PARENT_ENV,
       runner: async () => {
         throw new Error('boom');
@@ -301,10 +340,12 @@ describe('a declined request', () => {
 
 describe('when the model cannot tell', () => {
   const unsure = { question: 'Will the freeze key be used on the pool before 11:00 UTC?', settlesBy: 'The token page on HashScan', chancePct: 20 };
-  const settings = { ask: { marketCostUsd: 0.5, rewardShare: 0.5, maxRewardUsd: 25 }, hoursOutIfLeaving: 4 };
+  const settings = { ask: { marketCostUsd: 0.5, rewardShare: 0.5, maxRewardUsd: 25 } };
+  // Money that leaves on a fear stays out for the version's re-entry wait: four hours in these tests.
+  const version = testVersion({ thresholds: { reenterAfterHours: 4 } });
 
   it('asks a market when the answer is worth more than a market costs, and takes half out while it runs', async () => {
-    const { brain } = brainWith([reply({ structured: answer({ unsure }) })], { settings });
+    const { brain } = brainWith([reply({ structured: answer({ unsure }) })], { settings, version });
     const d = await brain.review(decisionInput());
     // $200 at risk x 20% = $40.00; no fee estimate on record, so nothing is taken off.
     expect(d.ask).toEqual({ text: unsure.question, closesAt: '2026-12-04T11:00:00.000Z', settlesBy: unsure.settlesBy });
@@ -323,7 +364,7 @@ describe('when the model cannot tell', () => {
 
   it('does not ask when the answer is worth less than a market costs: the model\'s own word stands', async () => {
     const small = decisionInput({ positions: [position(POOL, 2)] }); // $2 x 20% = $0.40, under the $0.50 cost
-    const { brain } = brainWith([reply({ structured: answer({ unsure }) })], { settings });
+    const { brain } = brainWith([reply({ structured: answer({ unsure }) })], { settings, version });
     const d = await brain.review(small);
     expect(d.ask).toBeUndefined();
     expect(d.word).toBe('STAY');
@@ -332,21 +373,21 @@ describe('when the model cannot tell', () => {
   });
 
   it('takes the fees lost by leaving off the value', async () => {
-    // The last call put the fees given up at $2.40 an hour; 4 hours out is $9.60. $40.00 - $9.60 = $30.40.
+    // The last call put the fees given up at $2.40 an hour; the version's wait of 4 hours out is $9.60. $40.00 - $9.60 = $30.40.
     const input = decisionInput({ lastCalls: [lastCall({ expects: { feesGivenUpPerHourUsd: 2.4 } })] });
-    const { brain } = brainWith([reply({ structured: answer({ unsure }) })], { settings });
+    const { brain } = brainWith([reply({ structured: answer({ unsure }) })], { settings, version });
     const d = await brain.review(input);
     expect(d.askPlan!.valueUsd).toBeCloseTo(30.4, 10);
     expect(d.askPlan!.rewardUsd).toBe(14.95);
     // With fees high enough the value falls under the cost and nothing is asked.
-    const rich = brainWith([reply({ structured: answer({ unsure }) })], { settings, feesPerHourUsd: () => 10 });
+    const rich = brainWith([reply({ structured: answer({ unsure }) })], { settings, version, feesPerHourUsd: () => 10 });
     const kept = await rich.brain.review(input);
     expect(kept.ask).toBeUndefined();
     expect(kept.askPlan!.valueUsd).toBeCloseTo(0, 10);
   });
 
   it('does not ask about a venue it has no money in', async () => {
-    const { brain } = brainWith([reply({ structured: answer({ venueId: STABLE, unsure }) })], { settings });
+    const { brain } = brainWith([reply({ structured: answer({ venueId: STABLE, unsure }) })], { settings, version });
     const d = await brain.review(decisionInput());
     expect(d.ask).toBeUndefined();
     expect(d.askPlan).toBeUndefined();
@@ -354,24 +395,31 @@ describe('when the model cannot tell', () => {
   });
 
   it('does not ask when the model already leaves', async () => {
-    const { brain } = brainWith([reply({ structured: answer({ word: 'LEAVE', unsure }) })], { settings });
+    const { brain } = brainWith([reply({ structured: answer({ word: 'LEAVE', unsure }) })], { settings, version });
     const d = await brain.review(decisionInput());
     expect(d.word).toBe('LEAVE');
     expect(d.ask).toBeUndefined();
   });
 
   it('keeps a larger share when the model already wanted more than half out', async () => {
-    const { brain } = brainWith([reply({ structured: answer({ word: 'PARTIAL', fractionBps: 8000, unsure }) })], { settings });
+    const { brain } = brainWith([reply({ structured: answer({ word: 'PARTIAL', fractionBps: 8000, unsure }) })], { settings, version });
     const d = await brain.review(decisionInput());
     expect(d.ask).toBeDefined();
     expect(d.fractionBps).toBe(8000);
+  });
+
+  it('prices the time out by the version\'s own re-entry wait', async () => {
+    const input = decisionInput({ lastCalls: [lastCall({ expects: { feesGivenUpPerHourUsd: 2.4 } })] });
+    const slow = testVersion({ thresholds: { reenterAfterHours: 10 } }); // 10 hours out is $24.00; $40.00 - $24.00 = $16.00
+    const d = await brainWith([reply({ structured: answer({ unsure }) })], { settings, version: slow }).brain.review(input);
+    expect(d.askPlan!.valueUsd).toBeCloseTo(16, 10);
   });
 
   it('never proposes a reward that reaches the value, whatever the position and the chance', async () => {
     for (const valueUsd of [1, 3, 37.21, 250, 5000]) {
       for (const chancePct of [1, 7, 50, 99]) {
         const input = decisionInput({ positions: [position(POOL, valueUsd)], leash: leash() });
-        const { brain } = brainWith([reply({ structured: answer({ unsure: { ...unsure, chancePct } }) })], { settings });
+        const { brain } = brainWith([reply({ structured: answer({ unsure: { ...unsure, chancePct } }) })], { settings, version });
         const d = await brain.review(input);
         if (d.ask) {
           expect(d.askPlan!.valueUsd).toBeGreaterThan(settings.ask.marketCostUsd);

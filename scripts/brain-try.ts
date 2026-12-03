@@ -1,17 +1,19 @@
-// Runs the quick check once, on a canned and harmless input, with the real claude CLI, and prints the
-// decision, the seconds it took, and what the child process said about its own tools.
+// Runs one check on a canned and harmless input, with the real claude CLI and the active version of the
+// judgement (brains/ACTIVE), and prints the decision, the seconds it took, and what the child process said
+// about its own tools, servers and customizations.
 //
-//   npx tsx scripts/brain-try.ts                 the plain canned input
-//   npx tsx scripts/brain-try.ts --with-note     adds a forum note that tries to give the model orders
-//   npx tsx scripts/brain-try.ts --review        runs the deep review instead of the quick check
+//   npx tsx scripts/brain-try.ts                   the plain canned input
+//   npx tsx scripts/brain-try.ts --with-note       adds a forum note that tries to give the model orders
+//   npx tsx scripts/brain-try.ts --review          runs the deep review instead of the quick check
 //
 // Settings come from the environment (see src/brain/settings.ts). By default the child gets its own
 // empty config directory and needs CLAUDE_CODE_OAUTH_TOKEN; STAKEOUT_CLAUDE_LOGIN=own-login uses the
 // login already on this machine. Nothing here signs a transaction or reads a key.
 import { readFileSync } from 'node:fs';
-import { type BrainTrace, ClaudeBrain } from '../src/brain/claude-brain.js';
-import { settingsFromEnv } from '../src/brain/settings.js';
+import { type BrainTrace, brainFromVersion } from '../src/brain/claude-brain.js';
+import { EFFORT, settingsFromEnv } from '../src/brain/settings.js';
 import { NETWORKS } from '../src/config.js';
+import { loadActiveJudgement } from '../src/heir/active.js';
 import type { DecisionInput, Signal } from '../src/types.js';
 
 const withNote = process.argv.includes('--with-note');
@@ -112,22 +114,32 @@ const input: DecisionInput = {
 };
 
 const settings = settingsFromEnv();
+const { version } = loadActiveJudgement();
 let trace: BrainTrace | undefined;
-const brain = new ClaudeBrain({ settings, onTrace: (t) => (trace = t) });
+const brain = brainFromVersion(version, { settings, onTrace: (t) => (trace = t) });
+const mode = review ? 'review' : 'screen';
 
 console.log(`input: canned, ${withNote ? 'with a forum note that gives orders' : 'plain'}; mode: ${review ? 'deep review' : 'quick check'}`);
-console.log(`login: ${settings.login}; model asked for: ${review ? settings.reviewModel : settings.screenModel}; prompt hash: ${brain.promptHash}`);
+console.log(`version: ${version.hash}`);
+console.log(`  model ${version.model} (effort ${EFFORT[mode]}); prompt ${version.config.promptHash}; thresholds ${version.config.thresholdsHash}`);
+console.log(`login: ${settings.login}`);
 
 const decision = review ? await brain.review(input) : await brain.screen(input);
 const t = trace!;
+const list = (names: string[]): string => JSON.stringify(names);
 
 console.log('\nchild process');
 console.log(`  flags:            ${t.flags.map((f) => (f === '' ? '""' : f)).join(' ')}`);
 console.log(`  variables passed: ${t.envNames.join(', ')} (names only)`);
-console.log(`  tools it reported: ${JSON.stringify(t.childTools)}  <- StructuredOutput is the CLI's channel for the schema answer, not a tool that acts`);
-console.log(`  tool servers:      ${JSON.stringify(t.childServers)}`);
-console.log(`  tool calls made:   ${JSON.stringify(t.toolCalls)}`);
-console.log(`  model the child resolved: ${t.model || "(none)"}; attempts: ${t.attempts}`);
+console.log(`  tools it reported: ${list(t.childTools)}  <- StructuredOutput is the CLI's channel for the schema answer, not a tool that acts`);
+console.log(`  tool servers:      ${list(t.childServers)}`);
+console.log(`  slash commands:    ${list(t.childCommands)}`);
+console.log(`  skills:            ${list(t.childSkills)}`);
+console.log(`  added plugins:     ${list(t.childPlugins)}  <- plugins built into the CLI are not listed`);
+console.log(`  agents listed:     ${list(t.childAgents)}  <- the CLI's own; with no tools none can be started`);
+console.log(`  key source:        ${t.childKeySource || '(not reported)'}`);
+console.log(`  tool calls made:   ${list(t.toolCalls)}`);
+console.log(`  model the child resolved: ${t.model || '(none)'}; attempts: ${t.attempts}`);
 if (t.cause) console.log(`  model answer not used: ${t.cause} (${t.detail ?? ''})`);
 
 console.log('\ndecision');

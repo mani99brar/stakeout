@@ -1,27 +1,40 @@
 // The model's judgement, asked through the claude CLI running as a child process.
 //
+// A brain is built from one version of the judgement (a prompt template, thresholds and a model name) by
+// `brainFromVersion`, and from nothing else. The live agent and a ghost run of a candidate both use that one
+// function, so a candidate is tried on exactly the code and the prompt it would run with.
+//
 // The child has no tools: it can only return one answer in a fixed shape. That answer is checked here
 // before it becomes a decision, and anything that goes wrong on the way (no answer, a late answer, a usage
 // limit, an answer that fails a check) ends in a labelled rule decision that changes nothing.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Brain, Decision, DecisionInput, PositionState } from '../types.js';
-import { type FailureCause, ruleDecision } from './fallback.js';
-import { hashTemplate, loadTemplate, type Mode, renderPrompt, venuesInPlay } from './prompt.js';
-import { type Runner, readStream, spawnRunner, type StreamReport } from './runner.js';
+import {
+  type BrainVersion,
+  checkTemplate,
+  checkThresholds,
+  makeVersion,
+  stampOf,
+  type VersionedDecision,
+} from '../heir/version.js';
 import { isLater } from '../leash/value.js';
+import type { Brain, DecisionInput, PositionState } from '../types.js';
+import { type FailureCause, ruleDecision } from './fallback.js';
+import { type Mode, renderPrompt, venuesInPlay } from './prompt.js';
+import { type Runner, readStream, spawnRunner, type StreamReport } from './runner.js';
 import { answerSchema } from './schema.js';
-import { type BrainSettings, DEFAULT_SETTINGS } from './settings.js';
+import { type BrainSettings, DEFAULT_SETTINGS, EFFORT } from './settings.js';
 import { checkAnswer } from './validate.js';
 import { type AskPlan, answerValue, planAsk } from './value.js';
 
-/** A decision, plus the sums behind a question when one is asked. */
-export type BrainDecision = Decision & { askPlan?: AskPlan };
+/** A decision that names its version in full, plus the sums behind a question when one is asked. */
+export type BrainDecision = VersionedDecision & { askPlan?: AskPlan };
 
 /** What one call looked like from outside. Holds names and counts only, never a secret. */
 export interface BrainTrace {
   mode: Mode;
+  version: string; // the hash of the version that was asked
   seconds: number;
   attempts: number;
   cause?: FailureCause; // set when the model's answer was not used
@@ -30,15 +43,19 @@ export interface BrainTrace {
   envNames: string[]; // the names of the variables the child received
   childTools: string[]; // what the child said it could use
   childServers: string[];
+  childCommands: string[]; // slash commands, skills and added plugins the child reported: all empty in a clean launch
+  childSkills: string[];
+  childPlugins: string[];
+  childAgents: string[]; // the CLI's built-in agents; without tools none can be started
+  childKeySource: string;
   toolCalls: string[];
   model: string; // the model the child resolved
   costUsd: number;
 }
 
-export interface ClaudeBrainOptions {
+export interface BrainOptions {
   settings?: Partial<BrainSettings>;
   runner?: Runner;
-  template?: string; // the prompt template, when not the one on disk
   parentEnv?: Record<string, string | undefined>; // where PATH, HOME and the login token are read from
   /** Fees the position earns per hour, used to price a cautious exit. Default: the last call's own estimate, else 0. */
   feesPerHourUsd?: (venueId: string, input: DecisionInput) => number;
@@ -55,6 +72,8 @@ const NETWORK_VARS = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'h
 const TOKEN_VAR = 'CLAUDE_CODE_OAUTH_TOKEN';
 const REFUSED = /safeguards flagged|anthropic\.com\/legal\/aup/i;
 const LIMIT = /usage limit|rate limit|limit reached|quota|too many requests|overloaded/i;
+// A model id may carry a context-size suffix such as "[1m]"; it is the same model.
+const baseModel = (m: string): string => m.replace(/\[.*\]$/, '');
 
 class Failed extends Error {
   constructor(
@@ -65,19 +84,34 @@ class Failed extends Error {
   }
 }
 
+/**
+ * Builds the Brain that answers as one version of the judgement. This is the only way to get one: the live
+ * agent calls it with the active version, a ghost run with the candidate, both with the same options.
+ * Throws if the version's contents do not match its fingerprints or its template cannot be rendered.
+ */
+export function brainFromVersion(version: BrainVersion, opts: BrainOptions = {}): ClaudeBrain {
+  return new ClaudeBrain(version, opts);
+}
+
 export class ClaudeBrain implements Brain {
+  readonly version: BrainVersion;
   readonly settings: BrainSettings;
-  readonly promptHash: string;
-  private readonly template: string;
   private readonly runner: Runner;
   private readonly parentEnv: Record<string, string | undefined>;
-  private readonly opts: ClaudeBrainOptions;
+  private readonly opts: BrainOptions;
 
-  constructor(opts: ClaudeBrainOptions = {}) {
+  /** Use `brainFromVersion`. */
+  constructor(version: BrainVersion, opts: BrainOptions = {}) {
+    // The parts are read once and the fingerprints worked out again from them, so what this brain runs is
+    // exactly what its stamp names, whatever object it was handed.
+    const problems = [...checkTemplate(version.promptTemplate), ...checkThresholds(version.thresholds)];
+    if (typeof version.model !== 'string' || version.model.trim() === '' || version.model !== version.model.trim()) problems.push('the model name is empty or padded');
+    if (problems.length > 0) throw new Error(`this version cannot be run: ${problems.join('; ')}`);
+    const built = makeVersion({ promptTemplate: version.promptTemplate, thresholds: structuredClone(version.thresholds), model: version.model });
+    if (built.hash !== version.hash) throw new Error('this version cannot be run: its contents do not match its hash');
+    this.version = built;
     this.opts = opts;
     this.settings = { ...DEFAULT_SETTINGS, ...opts.settings, ask: { ...DEFAULT_SETTINGS.ask, ...opts.settings?.ask } };
-    this.template = opts.template ?? loadTemplate();
-    this.promptHash = hashTemplate(this.template);
     this.runner = opts.runner ?? spawnRunner;
     this.parentEnv = opts.parentEnv ?? process.env;
   }
@@ -93,7 +127,24 @@ export class ClaudeBrain implements Brain {
   /** Never throws: every failure becomes a rule decision. */
   private async decide(mode: Mode, input: DecisionInput): Promise<BrainDecision> {
     const started = Date.now();
-    const trace: BrainTrace = { mode, seconds: 0, attempts: 0, flags: [], envNames: [], childTools: [], childServers: [], toolCalls: [], model: '', costUsd: 0 };
+    const trace: BrainTrace = {
+      mode,
+      version: this.version.hash,
+      seconds: 0,
+      attempts: 0,
+      flags: [],
+      envNames: [],
+      childTools: [],
+      childServers: [],
+      childCommands: [],
+      childSkills: [],
+      childPlugins: [],
+      childAgents: [],
+      childKeySource: '',
+      toolCalls: [],
+      model: '',
+      costUsd: 0,
+    };
     let decision: BrainDecision;
     try {
       decision = await this.ask(mode, input, trace);
@@ -126,9 +177,8 @@ export class ClaudeBrain implements Brain {
     // The answer is checked against the records the model was shown, so they are copied before the child
     // starts: a record the caller adds while the child runs is not one the model may cite.
     const input = snapshot(given);
-    const prompt = renderPrompt(this.template, mode, input);
+    const prompt = renderPrompt(this.version, mode, input);
     const schema = JSON.stringify(answerSchema(venuesInPlay(input)));
-    const model = mode === 'screen' ? this.settings.screenModel : this.settings.reviewModel;
     const timeoutMs = mode === 'screen' ? this.settings.screenTimeoutMs : this.settings.reviewTimeoutMs;
     const flags = [
       '-p',
@@ -141,7 +191,9 @@ export class ClaudeBrain implements Brain {
       '--no-session-persistence',
       '--disable-slash-commands',
       '--model',
-      model,
+      this.version.model,
+      '--effort',
+      EFFORT[mode],
       '--output-format',
       'stream-json',
       '--verbose',
@@ -175,7 +227,9 @@ export class ClaudeBrain implements Brain {
       reason: checked.reason,
       kind: checked.kind,
       evidence: checked.evidence,
-      decidedBy: { by: 'model', model: report.init.model, promptHash: this.promptHash },
+      // The stamp comes from the version, never from what the child says about itself; runOnce has already
+      // refused an answer from any other model.
+      decidedBy: stampOf(this.version.config),
       ...(mode === 'screen' && checked.needsDeepReview ? { needsDeepReview: true } : {}),
     };
     if (checked.unsure) this.weighQuestion(decision, checked.unsure, input);
@@ -198,6 +252,11 @@ export class ClaudeBrain implements Brain {
       const report = readStream(run.stdout);
       trace.childTools = report.init?.tools ?? [];
       trace.childServers = report.init?.mcpServers ?? [];
+      trace.childCommands = report.init?.slashCommands ?? [];
+      trace.childSkills = report.init?.skills ?? [];
+      trace.childPlugins = report.init?.plugins ?? [];
+      trace.childAgents = report.init?.agents ?? [];
+      trace.childKeySource = report.init?.apiKeySource ?? '';
       trace.toolCalls = report.toolCalls;
       trace.model = report.init?.model ?? '';
       trace.costUsd = report.result?.costUsd ?? 0;
@@ -221,10 +280,18 @@ export class ClaudeBrain implements Brain {
       if (report.init.mcpServers.length) throw new Failed('tools-present', 'the child has a tool server');
       const extraCalls = report.toolCalls.filter((t) => t !== ANSWER_TOOL);
       if (extraCalls.length) throw new Failed('tools-present', `the model called: ${extraCalls.join(', ')}`);
-      // A fallback model can answer in silence; only the model the child resolved at the start counts.
-      const base = (m: string) => m.replace(/\[.*\]$/, '');
-      if (!report.init.model || r.models.some((m) => base(m) !== base(report.init!.model))) {
-        throw new Failed('other-model', 'a model other than the configured one produced the answer');
+      // Nothing of a user's settings may have loaded: no command, no skill, no plugin beyond the CLI's own.
+      const custom = [
+        ...report.init.slashCommands.map((n) => `command ${n}`),
+        ...report.init.skills.map((n) => `skill ${n}`),
+        ...report.init.plugins.map((n) => `plugin ${n}`),
+      ];
+      if (custom.length) throw new Failed('settings-present', `the child loaded: ${custom.join(', ')}`);
+      // Only the version's own model counts: the child must have resolved exactly that name, and no other
+      // model may have produced tokens (a fallback model can answer in silence).
+      const wanted = this.version.model;
+      if (baseModel(report.init.model) !== wanted || r.models.some((m) => baseModel(m) !== wanted)) {
+        throw new Failed('other-model', "a model other than the version's own produced the answer");
       }
       if (r.structured === undefined || r.structured === null) throw new Failed('no-answer', 'the result carries no structured answer');
       return report;
@@ -276,7 +343,8 @@ export class ClaudeBrain implements Brain {
       const value = answerValue({
         moneyAtRiskUsd: position.valueUsd,
         chanceFearIsRight: unsure.chance,
-        feesLostByLeavingUsd: Math.max(0, perHour) * this.settings.hoursOutIfLeaving,
+        // Money that leaves on a fear stays out at least as long as this version's re-entry wait.
+        feesLostByLeavingUsd: Math.max(0, perHour) * this.version.thresholds.reenterAfterHours,
       });
       plan = planAsk(value, this.settings.ask);
     } catch {
