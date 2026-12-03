@@ -10,6 +10,7 @@
 export * from './canon.js';
 export * from './claude.js';
 export * from './compare.js';
+export * from './cycle.js';
 export * from './genesis.js';
 export * from './ghost.js';
 export * from './render.js';
