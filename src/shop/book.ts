@@ -1,11 +1,15 @@
 // Turns a settled payment into a line for the books.
 //
-// One paid call is one line. A payment from a wallet on the team list is a test, never revenue.
-// A payment is revenue only when the public record shows it reaching the account from a payer
-// that can be named; a facilitator's word alone is not enough.
+// One paid call is one line. A payment from a team wallet is a test, never revenue. A payment is
+// revenue only when the public record shows it reaching the account from a payer that can be
+// named and that is known not to be the team; a facilitator's word alone is not enough.
+//
+// Who is the team is not decided here. The shop asks the same team-wallet reader the books ask
+// (src/log/team-wallets.ts), and hands this file each payer's answer.
 import { NETWORKS, type Network } from '../config.js';
-import type { BookEntry } from '../types.js';
-import { isEntityId, type ShopPrice } from './pricing.js';
+import type { LedgerEntry } from '../log/book-lines.js';
+import type { PayerKind } from '../log/team-wallets.js';
+import type { ShopPrice } from './pricing.js';
 
 /** A payment the facilitator reported as settled, before the books have seen it. */
 export interface Sale {
@@ -26,7 +30,8 @@ export interface Confirmation {
   payers: string[]; // accounts debited in the sale's asset, the fee payer left out for HBAR
 }
 
-export type BookSink = (entry: BookEntry) => void | Promise<void>;
+/** Where a sale's line goes: the books' `add`. What it resolves with is not used. */
+export type BookSink = (entry: LedgerEntry) => unknown;
 
 /** "0.0.7@1700000000.000000001" -> "0.0.7-1700000000-000000001", the form mirror nodes and explorers use in a path. */
 export function dashedTxId(txId: string): string {
@@ -52,13 +57,19 @@ const round6 = (n: number): number => Math.round(n * 1e6) / 1e6;
 
 export interface BookContext {
   network: Network;
-  teamWallets: readonly string[];
+  /** Whose account this is, as the team-wallet reader answered. An account it was not asked about is 'unidentified'. */
+  payerKind: (accountId: string) => PayerKind;
   hbarUsd?: number; // dollars per HBAR, when the sale was in HBAR
   confirmation?: Confirmation; // absent when the mirror node did not show the payment in time
 }
 
+/** The accounts whose kind bookEntryFor() will ask for: everyone the record shows paying, and the payer the facilitator named. */
+export function payersOf(sale: Sale, confirmation: Confirmation | undefined): string[] {
+  return [...new Set([...(confirmation?.payers ?? []), ...(sale.payer ? [sale.payer] : [])])];
+}
+
 /** Builds the book line for one sale. Pure: every input is passed in. */
-export function bookEntryFor(sale: Sale, ctx: BookContext): BookEntry {
+export function bookEntryFor(sale: Sale, ctx: BookContext): LedgerEntry {
   const notes: string[] = [`x402 sale of ${sale.route} (${sale.path})`];
   const conf = ctx.confirmation;
 
@@ -85,22 +96,28 @@ export function bookEntryFor(sale: Sale, ctx: BookContext): BookEntry {
   if (usd === undefined) notes.push('no HBAR price was available, so the dollar value is shown as 0');
 
   // Any team wallet among the accounts the record shows paying makes the sale a test.
-  const teamDebited = conf?.payers.find((id) => ctx.teamWallets.includes(id));
-  if (teamDebited !== undefined && (payer === undefined || !ctx.teamWallets.includes(payer))) payer = teamDebited;
-  const isTeam = payer !== undefined && ctx.teamWallets.includes(payer);
-  let line: Pick<BookEntry, 'side' | 'source'>;
+  const teamDebited = conf?.payers.find((id) => ctx.payerKind(id) === 'team');
+  if (teamDebited !== undefined && (payer === undefined || ctx.payerKind(payer) !== 'team')) payer = teamDebited;
+  const isTeam = payer !== undefined && ctx.payerKind(payer) === 'team';
+  // And any paying account that could not be told from the team keeps the sale out of revenue.
+  const unplaced = [...(conf?.payers ?? []), ...(payer ? [payer] : [])].find((id) => ctx.payerKind(id) === 'unidentified');
+
+  let line: Pick<LedgerEntry, 'side' | 'source'>;
   if (isTeam) {
     line = { side: 'not-revenue', source: 'team-test' };
     notes.push('the payer is a team wallet');
   } else if (!conf) {
-    line = { side: 'not-revenue', source: 'team-test' };
+    line = { side: 'not-revenue', source: 'unconfirmed-sale' };
     notes.push('no public record confirmed this payment, so it is not counted as revenue');
   } else if (conf.credited <= 0n) {
-    line = { side: 'not-revenue', source: 'team-test' };
+    line = { side: 'not-revenue', source: 'unconfirmed-sale' };
     notes.push('the public record shows nothing reaching the account, so this is not counted as revenue');
   } else if (payer === undefined) {
-    line = { side: 'not-revenue', source: 'team-test' };
+    line = { side: 'not-revenue', source: 'unidentified-payer' };
     notes.push('the payer could not be identified, so this is not counted as revenue');
+  } else if (unplaced !== undefined) {
+    line = { side: 'not-revenue', source: 'unidentified-payer' };
+    notes.push(`${unplaced} could not be told from a team wallet, so this is not counted as revenue`);
   } else {
     line = { side: 'revenue', source: 'check-sale' };
   }
@@ -115,25 +132,10 @@ export function bookEntryFor(sale: Sale, ctx: BookContext): BookEntry {
     url: txUrl(ctx.network, sale.txId, conf?.consensusTimestamp),
     ...(payer ? { counterparty: payer } : {}),
     note: notes.join('; '),
-  } as BookEntry;
-}
-
-/**
- * Reads the team wallet list from its setting: account ids separated by commas, or the word
- * "none" for no list. A blank value is refused, because an empty list by accident would book
- * the team's own test payments as revenue.
- */
-export function parseTeamWallets(raw: string | undefined): string[] {
-  if (raw === undefined) throw new Error('set STAKEOUT_TEAM_WALLETS to the team account ids (comma separated), or to "none"');
-  if (raw.trim() === 'none') return [];
-  const ids = raw.split(',').map((s) => s.trim());
-  if (ids.some((id) => !isEntityId(id))) {
-    throw new Error('STAKEOUT_TEAM_WALLETS must be account ids such as 0.0.1234 separated by commas, or the word "none" for no list');
-  }
-  return ids;
+  } as LedgerEntry;
 }
 
 /** JSON for one book line. Amounts are bigint, which JSON has no type for, so they are written as strings. */
-export function bookEntryToJson(entry: BookEntry): string {
+export function bookEntryToJson(entry: LedgerEntry): string {
   return JSON.stringify(entry, (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value));
 }
