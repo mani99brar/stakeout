@@ -10,6 +10,7 @@
 import { tickInRange } from '../score/clmath.js';
 import type { Call, DecidedBy, Decision, Evidence, Leash, LogMessage, PositionState, TokenAmount, VenueState, Word } from '../types.js';
 import { planStopSale, sumByToken, type PoolQuote, type SwapAction } from './sale.js';
+import { hasPublicRecord } from './snapback.js';
 
 export type RuleName = Extract<DecidedBy, { by: 'rule' }>['rule'];
 export type IncidentMessage = Extract<LogMessage, { type: 'incident' }>;
@@ -196,7 +197,7 @@ export function logSlowRule(missed: MissedPublish, position?: PositionState, inc
   }
   if (!Number.isFinite(missed.deadlineMs) || missed.deadlineMs < 0) throw new Error(`bad deadline: ${missed.deadlineMs}`);
   const moves = position?.open === true;
-  const keepsLabel = isExit(missed.word) && (missed.kind !== 'security' || missed.evidence.length > 0);
+  const keepsLabel = isExit(missed.word) && (missed.kind !== 'security' || hasPublicRecord(missed.evidence));
   const name = `${missed.word} call${missed.seq === undefined ? '' : ` #${missed.seq}`} for ${missed.venueId}`;
   const decision: Decision | null = moves
     ? {
@@ -216,8 +217,9 @@ export function logSlowRule(missed: MissedPublish, position?: PositionState, inc
     what:
       `${LATE_CALL}: the ${name} did not reach the public log within ${missed.deadlineMs} ms. ` +
       (moves
-        ? 'The agent left the venue before a call was public, under its log-slow rule, and reports that here itself.'
-        : 'The agent had no money in the venue, so nothing moved.'),
+        ? 'Its log-slow rule ordered an exit from the venue before a call was public, and the agent reports that here itself. ' +
+          "The exit's own receipt is the record of what moved."
+        : "The agent's last read showed no open position in the venue, so the rule ordered no move."),
     at: missed.at,
     evidence: incidentEvidence,
   };

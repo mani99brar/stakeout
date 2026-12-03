@@ -225,9 +225,20 @@ describe('log-slow rule', () => {
     expect(incident.what).toContain('before a call was public');
   });
 
+  it('reports the missed deadline without claiming an exit that has no receipt yet', () => {
+    expect(logSlowRule(missed, position()).incident.what).not.toMatch(/\bleft\b/);
+    expect(logSlowRule(missed, position()).incident.what).toContain('receipt');
+    expect(logSlowRule(missed).incident.what).not.toContain('had no money');
+  });
+
   it('keeps a security exit labelled security only with its public records', () => {
     expect(logSlowRule(missed, position()).decision).toMatchObject({ kind: 'security', evidence: [RECORD] });
     expect(logSlowRule({ ...missed, evidence: [] }, position()).decision).toMatchObject({ kind: 'allocation', evidence: [] });
+    // Evidence with no link anyone can open is not a public record.
+    for (const url of ['', 'x']) {
+      const unlinked = logSlowRule({ ...missed, evidence: [{ what: 'alarm', url }] }, position()).decision;
+      expect(unlinked).toMatchObject({ kind: 'allocation', evidence: [] });
+    }
   });
 
   it('keeps a price exit labelled price', () => {
@@ -244,7 +255,7 @@ describe('log-slow rule', () => {
       const { decision, incident } = logSlowRule({ ...missed, word: 'RE-ENTER', kind: 'allocation' }, pos);
       expect(decision).toBeNull();
       expect(incident.what.startsWith(LATE_CALL)).toBe(true);
-      expect(incident.what).toContain('nothing moved');
+      expect(incident.what).toContain('ordered no move');
     }
   });
 
