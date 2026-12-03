@@ -76,11 +76,22 @@ describe('loss stop: where it fires', () => {
     expect(lossStopFires(100, 93.000001, 7)).toBe(false);
   });
 
-  it('reads the stop to a hundredth of a percent', () => {
+  it('reads the stop as the owner wrote it, not rounded to a hundredth of a percent', () => {
     // 2.5% under $200 is $195
     expect(lossStopFires(200, 195, 2.5)).toBe(true);
     expect(lossStopFires(200, 195.01, 2.5)).toBe(false);
   });
+    // 6.004% under $1,000 is $939.96: a book of $940 is still above it.
+    expect(lossStopFloorUsd(1000, 6.004)).toBe(939.96);
+    expect(lossStopFires(1000, 940, 6.004)).toBe(false);
+    expect(lossStopFires(1000, 939.96, 6.004)).toBe(true);
+    // 6.006% under $1,000 is $939.94: a book of $939.94 or less is at or under it.
+    expect(lossStopFloorUsd(1000, 6.006)).toBe(939.94);
+    expect(lossStopFires(1000, 939.95, 6.006)).toBe(false);
+    expect(lossStopFires(1000, 939.94, 6.006)).toBe(true);
+    expect(lossStopFires(1000, 939.93, 6.006)).toBe(true);
+    // A large book keeps its floor exact.
+    expect(lossStopFloorUsd(5_000_000_000, 6.004)).toBe(4_699_800_000);
 
   it('never fires when the owner switched the stop off', () => {
     expect(lossStopFires(500, 0, null)).toBe(false);

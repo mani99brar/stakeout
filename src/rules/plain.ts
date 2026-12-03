@@ -51,7 +51,9 @@ export function rangeRule({ position, venue, evidence = [] }: RangeInput): Decis
 // ---------- loss stop ----------
 
 const MICRO_USD = 1_000_000;
-const PCT_STEPS = 100; // the stop is read to a hundredth of a percent
+// The stop is read to a millionth of a percent, far finer than anyone signs, so the percentage on the
+// leash is the percentage applied: 6.004 is not quietly treated as 6.
+const PCT_STEPS = 1_000_000;
 
 function microUsd(name: string, usd: number): bigint {
   if (!Number.isFinite(usd)) throw new Error(`${name} is not a number: ${usd}`);
@@ -65,8 +67,9 @@ function stopSteps(pct: number): bigint {
 
 /** The dollar value at which the stop fires: the start less `pct` percent. */
 export function lossStopFloorUsd(startUsd: number, pct: number): number {
-  const floorMicroTimes = microUsd('startUsd', startUsd) * (BigInt(100 * PCT_STEPS) - stopSteps(pct));
-  return Number(floorMicroTimes) / (100 * PCT_STEPS) / MICRO_USD;
+  // Divided as integers first: the product is too large for a float to hold exactly.
+  const floorMicro = (microUsd('startUsd', startUsd) * (BigInt(100 * PCT_STEPS) - stopSteps(pct))) / BigInt(100 * PCT_STEPS);
+  return Number(floorMicro) / MICRO_USD;
 }
 
 /**
