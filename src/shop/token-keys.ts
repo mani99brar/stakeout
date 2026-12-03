@@ -17,7 +17,10 @@ const NOBODY: KeyHolder = { held: false, by: 'nobody' };
 
 /** Describes one key field of a mirror-node token (freeze_key, wipe_key, supply_key ...). */
 export function describeKey(key: unknown): KeyHolder {
-  if (key === null || key === undefined) return NOBODY;
+  // The mirror node writes a key that was never set as an explicit null. A field that is not
+  // there at all means the record is incomplete, which is not the same as nobody holding the key.
+  if (key === null) return NOBODY;
+  if (key === undefined) return { held: true, kind: 'unknown', by: 'a key the record did not show', raw: '' };
   const type = asString(field(key, '_type'));
   const hex = asString(field(key, 'key'));
   if (!type || !hex || !/^([0-9a-fA-F]{2})*$/.test(hex)) return { held: true, kind: 'unknown', by: 'a key that could not be read', raw: JSON.stringify(key) };
@@ -33,7 +36,7 @@ export function describeKey(key: unknown): KeyHolder {
 
 // ---------- a minimal protobuf reader for the Hedera `Key` message ----------
 // Key:          1 contractID, 2 ed25519, 5 thresholdKey, 6 keyList, 7 ECDSA_secp256k1, 8 delegatable_contract_id
-// ContractID:   1 shard, 2 realm, 3 num
+// ContractID:   1 shard, 2 realm, then either 3 num or 4 evm_address (20 bytes)
 // ThresholdKey: 1 threshold, 2 keys (a KeyList)
 // KeyList:      1 keys (repeated Key)
 
@@ -75,6 +78,9 @@ function readFields(buf: Buffer): Field[] {
 
 function contractId(buf: Buffer): string {
   const fields = readFields(buf);
+  // A contract can be named by its EVM address instead of its number.
+  const evmAddress = fields.find((f) => f.number === 4)?.bytes;
+  if (evmAddress) return '0x' + evmAddress.toString('hex');
   const part = (n: number): bigint => fields.find((f) => f.number === n)?.varint ?? 0n;
   return `${part(1)}.${part(2)}.${part(3)}`;
 }

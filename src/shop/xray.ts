@@ -143,6 +143,8 @@ export function makeXray(opts: XrayOptions): (accountId: string) => Promise<Xray
     const reply = await getJson(`${cfg.mirror}/api/v1/tokens/${id}`);
     if (reply.status !== 200) throw new XrayError(`the mirror node did not return token ${id}`, 502);
     const t = reply.json;
+    // A reply that is not this token's record says nothing about who holds its keys.
+    if (field(t, 'token_id') !== id) throw new XrayError(`the mirror node did not return token ${id}`, 502);
     const token: XrayToken = {
       id,
       name: asString(field(t, 'name')) ?? '',

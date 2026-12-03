@@ -12,9 +12,18 @@ const WHBAR_SUPPLY_KEY = { _type: 'ProtobufEncoded', key: '0a0418d9f658' };
 const SAUCE_ADMIN_KEY = { _type: 'ED25519', key: '0636cfc5037af7d2a7d4f17228a36bb6946ff011b12c1bd970963c6b4266b1ef' };
 
 describe('token keys', () => {
-  it('reads a missing key as nobody', () => {
+  it('reads a key the record gives as null as nobody', () => {
     expect(describeKey(null)).toEqual({ held: false, by: 'nobody' });
-    expect(describeKey(undefined)).toEqual({ held: false, by: 'nobody' });
+  });
+
+  it('does not read a key the record leaves out as nobody', () => {
+    expect(describeKey(undefined)).toMatchObject({ held: true, kind: 'unknown' });
+  });
+
+  it('reads a contract key given by EVM address', () => {
+    // Key { contractID: ContractID { evm_address: 20 bytes } }
+    const address = 'ab'.repeat(20);
+    expect(describeKey({ _type: 'ProtobufEncoded', key: '0a16' + '2214' + address })).toEqual({ held: true, kind: 'contract', by: `contract 0x${address}`, contract: `0x${address}` });
   });
 
   it('reads a single key', () => {
@@ -92,9 +101,9 @@ function world(over: Record<string, JsonReply> = {}) {
         { contractId: '0.0.776', lpToken: { id: '0.0.777' }, tokenA: { id: '0.0.1' }, tokenB: { id: '0.0.2' } },
       ],
     },
-    [`${MIRROR}/api/v1/tokens/0.0.731861`]: { status: 200, json: token('SAUCE', { admin_key: SAUCE_ADMIN_KEY, supply_key: { _type: 'ProtobufEncoded', key: '0a0418fbe241' } }) },
-    [`${MIRROR}/api/v1/tokens/0.0.1456986`]: { status: 200, json: token('WHBAR', { supply_key: WHBAR_SUPPLY_KEY }) },
-    [`${MIRROR}/api/v1/tokens/0.0.1062664`]: { status: 200, json: token('WHBAR [old]', { freeze_key: USDC_FREEZE_KEY, pause_status: 'PAUSED' }) },
+    [`${MIRROR}/api/v1/tokens/0.0.731861`]: { status: 200, json: token('SAUCE', { token_id: '0.0.731861', admin_key: SAUCE_ADMIN_KEY, supply_key: { _type: 'ProtobufEncoded', key: '0a0418fbe241' } }) },
+    [`${MIRROR}/api/v1/tokens/0.0.1456986`]: { status: 200, json: token('WHBAR', { token_id: '0.0.1456986', supply_key: WHBAR_SUPPLY_KEY }) },
+    [`${MIRROR}/api/v1/tokens/0.0.1062664`]: { status: 200, json: token('WHBAR [old]', { token_id: '0.0.1062664', freeze_key: USDC_FREEZE_KEY, pause_status: 'PAUSED' }) },
     ...over,
   };
   const getJson = async (url: string): Promise<JsonReply> => {
@@ -164,6 +173,15 @@ describe('X-ray', () => {
     await expect(xray('0.0.999')).rejects.toMatchObject({ status: 404 });
     const broken = world({ [`${SAUCER}/pools`]: { status: 503, json: undefined } });
     await expect(makeXray({ network: 'mainnet', getJson: broken.getJson, now })('0.0.8013259')).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('reports a source failure, not "nobody", when a token record comes back incomplete', async () => {
+    const w = world({ [`${MIRROR}/api/v1/tokens/0.0.1456986`]: { status: 200, json: { name: 'WHBAR' } } });
+    const xray = makeXray({ network: 'mainnet', getJson: w.getJson, now });
+    await expect(xray('0.0.8013259')).rejects.toMatchObject({ status: 502 });
+    // The incomplete reply is not remembered: the next call asks again.
+    await expect(xray('0.0.8013259')).rejects.toMatchObject({ status: 502 });
+    expect(w.asked.filter((u) => u === `${MIRROR}/api/v1/tokens/0.0.1456986`)).toHaveLength(2);
   });
 
   it('follows only the mirror node\'s own paging links', async () => {
