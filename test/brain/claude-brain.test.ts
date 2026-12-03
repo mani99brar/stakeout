@@ -273,6 +273,11 @@ describe('when the model cannot tell', () => {
     expect(d.word).toBe('PARTIAL');
     expect(d.fractionBps).toBe(5000);
     expect(d.decidedBy.by).toBe('model');
+    // The call says in fixed words why it is PARTIAL, then gives the model's own sentences.
+    expect(d.reason).toBe(
+      'I cannot tell, and a better answer is worth paying for: a market is open for one hour and at least half comes out while it runs. ' +
+        'What the model saw: The freeze was on one unrelated account; nothing can take the money.',
+    );
     expect(d.askPlan).toMatchObject({ worthAsking: true, valueUsd: 40, marketCostUsd: 0.5, rewardUsd: 19.75 });
     expect(d.askPlan!.rewardUsd).toBeLessThan(d.askPlan!.valueUsd);
     expect(d.askPlan!.valueNote).toMatch(/\$200\.00 at risk x 20% chance the fear is right = \$40\.00/);
@@ -284,6 +289,7 @@ describe('when the model cannot tell', () => {
     const d = await brain.review(small);
     expect(d.ask).toBeUndefined();
     expect(d.word).toBe('STAY');
+    expect(d.reason).toBe('The freeze was on one unrelated account; nothing can take the money.');
     expect(d.askPlan).toMatchObject({ worthAsking: false, rewardUsd: 0 });
   });
 

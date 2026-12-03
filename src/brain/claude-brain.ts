@@ -48,6 +48,7 @@ export interface ClaudeBrainOptions {
 const ANSWER_TOOL = 'StructuredOutput';
 const MARKET_OPEN_MS = 60 * 60 * 1000; // a question stays open one hour
 const HALF_BPS = 5000; // while a market runs, half comes out
+const UNSURE_NOTE = 'I cannot tell, and a better answer is worth paying for: a market is open for one hour and at least half comes out while it runs.';
 // Variables a network may need to reach the provider. Nothing else of the parent's environment passes.
 const NETWORK_VARS = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'];
 const TOKEN_VAR = 'CLAUDE_CODE_OAUTH_TOKEN';
@@ -278,6 +279,8 @@ export class ClaudeBrain implements Brain {
     decision.ask = { text: unsure.question, closesAt: new Date(now + MARKET_OPEN_MS).toISOString(), settlesBy: unsure.settlesBy };
     decision.word = 'PARTIAL';
     decision.fractionBps = Math.max(HALF_BPS, decision.fractionBps ?? 0);
+    // The model's sentences argued for its own word; say in fixed words why the call is now PARTIAL.
+    decision.reason = `${UNSURE_NOTE} What the model saw: ${decision.reason}`;
   }
 }
 
