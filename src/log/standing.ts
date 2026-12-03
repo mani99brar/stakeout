@@ -2,9 +2,10 @@
 // stands. Each answer is one read of the public topic followed by the pure reducer in
 // governance.ts, so anyone can check it. Nothing here signs or needs a key.
 //
-//   import { readProposalStanding, readGovernance } from '../log/standing.js';
+//   import { readGovernance, readPostedProposal, readProposalStanding } from '../log/standing.js';
+import type { Proposal, ProposalState } from '../types.js';
+import { proposalDigest, proposalStanding, reduceGovernance, type GovernanceState, type ProposalStanding } from './governance.js';
 import type { HcsLog } from './hcs-log.js';
-import { reduceGovernance, proposalStanding, type GovernanceState, type ProposalStanding } from './governance.js';
 
 /** The three accounts that hold a role, as 0.0.N ids. */
 export interface Roles {
@@ -43,4 +44,28 @@ export async function readProposalStanding(
   proposalId: string,
 ): Promise<ProposalStanding | undefined> {
   return proposalStanding(await readGovernance(log, roles, challengePeriodMs), proposalId);
+}
+
+/**
+ * For a part that posted a proposal and now waits on it (an heir, a leash request, a market
+ * answer): the state of that very proposal. It differs from a lookup by id in two ways that
+ * matter to the caller:
+ * - A proposal that is not readable yet is `waiting`, with `seen: false`. It is never reported as
+ *   rejected just because the mirror node has not caught up.
+ * - If the log holds a different proposal under the same id (the id was used before, so the
+ *   caller's own message was ignored), the answer is `rejected`: the caller's proposal can never
+ *   come into force, whatever happens to the other one.
+ */
+export async function readPostedProposal(
+  log: GovernanceSource,
+  roles: Roles,
+  challengePeriodMs: number,
+  proposal: Proposal,
+): Promise<{ state: ProposalState; seen: boolean; standing?: ProposalStanding; why?: string }> {
+  const standing = await readProposalStanding(log, roles, challengePeriodMs, proposal.id);
+  if (!standing) return { state: 'waiting', seen: false, why: 'no valid proposal with this id is readable on the log yet' };
+  if (standing.digest !== proposalDigest(proposal)) {
+    return { state: 'rejected', seen: true, standing, why: 'the log holds a different proposal under this id' };
+  }
+  return { state: standing.state, seen: true, standing, ...(standing.why ? { why: standing.why } : {}) };
 }

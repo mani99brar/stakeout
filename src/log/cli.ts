@@ -12,7 +12,7 @@ import type { Roles } from './standing.js';
 import { loadTopics, readTopicRecord } from './topics.js';
 
 // The reads live in standing.ts, which needs no key; the scripts reach them through this file as before.
-export { readGovernance, readProposalStanding, type Roles } from './standing.js';
+export { readGovernance, readPostedProposal, readProposalStanding, type Roles } from './standing.js';
 
 export type Role = 'agent' | 'owner' | 'arbitrator';
 

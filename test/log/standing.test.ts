@@ -10,7 +10,7 @@ import { makeVersion } from '../../src/heir/version.js';
 import { ghostRunBypass, leashAt, proposalDigest, proposalStanding } from '../../src/log/governance.js';
 import { HcsLog, type TopicIds } from '../../src/log/hcs-log.js';
 import { Mirror } from '../../src/log/mirror.js';
-import { readGovernance, readProposalStanding, type Roles } from '../../src/log/standing.js';
+import { readGovernance, readPostedProposal, readProposalStanding, type Roles } from '../../src/log/standing.js';
 import { consensusToIso, isoToNanos, nanosToIso } from '../../src/log/time.js';
 import { afterCostlyFalseAlarm, afterLossStop } from '../../src/rules/snapback.js';
 import { FakeHedera } from './fake-hedera.js';
@@ -108,6 +108,30 @@ describe('where a proposal stands', () => {
     const shuffled = { body, promise, challengeEndsAt, at, kind, id } as Proposal;
     expect(proposalDigest(shuffled)).toBe(proposalDigest(proposal));
     expect(proposalDigest({ ...proposal, promise: `${promise} ` })).not.toBe(proposalDigest(proposal));
+  });
+
+  it('tells the part that posted a proposal where that very proposal stands', async () => {
+    const w = world();
+    const mine = heirProposal('heir:ghost-7', 0, 'model-b');
+    // Before it is readable: waiting, and marked as not seen. Never rejected.
+    expect(await readPostedProposal(w.reader, ROLES, PERIOD, mine)).toMatchObject({ state: 'waiting', seen: false });
+    const ref = await w.as(AGENT).publish({ v: 1, type: 'proposal', proposal: mine });
+    w.hedera.hiddenRows = 1; // on the network, not yet on the mirror node
+    expect(await readPostedProposal(w.reader, ROLES, PERIOD, mine)).toMatchObject({ state: 'waiting', seen: false });
+    w.hedera.hiddenRows = 0;
+    const waiting = await readPostedProposal(w.reader, ROLES, PERIOD, mine);
+    expect(waiting).toMatchObject({ state: 'waiting', seen: true, standing: { waitFrom: ref.consensusAt, digest: proposalDigest(mine) } });
+
+    // The same id with another body is somebody else's proposal as far as the caller is concerned.
+    const other = heirProposal('heir:ghost-7', 0, 'model-c');
+    expect(await readPostedProposal(w.reader, ROLES, PERIOD, other)).toMatchObject({ state: 'rejected', seen: true, why: 'the log holds a different proposal under this id' });
+
+    w.hedera.advance(PERIOD);
+    expect((await readPostedProposal(w.reader, ROLES, PERIOD, mine)).state).toBe('in-force');
+    expect((await readPostedProposal(w.reader, ROLES, PERIOD, other)).state).toBe('rejected');
+    // A read that fails is thrown, so the caller cannot mistake it for an answer.
+    w.hedera.failNext = [500, 500, 500, 500];
+    await expect(readPostedProposal(w.reader, ROLES, PERIOD, mine)).rejects.toThrow(/500/);
   });
 });
 
