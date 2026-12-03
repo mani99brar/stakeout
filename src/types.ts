@@ -241,6 +241,11 @@ export type LogMessage =
   | { v: 1; type: 'question'; question: Question } // the agent is unsure and opens a market
   | { v: 1; type: 'answer'; questionId: string; answer: 'yes' | 'no' | 'void'; evidence: Evidence[]; at: string }
   | { v: 1; type: 'handover'; handover: Handover } // a new version takes the seat
+  | { v: 1; type: 'proposal'; proposal: Proposal }
+  | { v: 1; type: 'challenge'; proposalId: string; reason: string; evidence: Evidence[]; at: string } // from any account
+  | { v: 1; type: 'ruling'; proposalId: string; upheld: boolean; note: string; at: string } // from the arbitrator
+  // The owner ends a waiting period early. Always public, always labelled, never silent.
+  | { v: 1; type: 'bypass'; target: 'challenge-period' | 'ghost-run'; proposalId: string; note: string; at: string }
   | { v: 1; type: 'profile'; venueId: string; grade: Grade; hash: string; at: string }
   | { v: 1; type: 'books'; hash: string; totals: BooksSnapshot['totals']; capital: BooksSnapshot['capital']; at: string }
   | { v: 1; type: 'incident'; what: string; at: string; evidence: Evidence[] } // the agent reporting on itself
@@ -251,6 +256,30 @@ export interface PublicLog {
   publish(msg: LogMessage, opts?: { deadlineMs?: number }): Promise<LogRef>;
   read(topic: 'calls' | 'books' | 'approvals', sinceSequence?: number): Promise<{ msg: LogMessage; ref: LogRef; payer: string }[]>;
 }
+
+// ---------- propose, wait, arbitrate (one pattern, used three times) ----------
+
+/**
+ * Leash increases, market answers and heir takeovers all work the same way: the agent proposes in public,
+ * a challenge period runs, and an arbitrator settles any dispute. Cuts to the leash skip this and are instant.
+ */
+export interface Proposal {
+  id: string;
+  kind: 'leash' | 'market-answer' | 'heir';
+  at: string;
+  challengeEndsAt: string;
+  promise?: string; // leash requests: a promise anyone can check against public records
+  body:
+    | { kind: 'leash'; leash: Leash; why: string; costUsdPerDay?: number } // costUsdPerDay: paid data it asks for
+    | { kind: 'market-answer'; questionId: string; answer: 'yes' | 'no' | 'void'; evidence: Evidence[] }
+    | { kind: 'heir'; handover: Handover };
+}
+
+export type ProposalState =
+  | 'waiting' // inside its challenge period
+  | 'challenged' // disputed, waiting for the arbitrator
+  | 'in-force' // passed unchallenged, upheld by the arbitrator, or let through early by the owner
+  | 'rejected';
 
 // ---------- asking a market when unsure ----------
 
