@@ -9,6 +9,7 @@
 //  - One transaction per key at a time: the next is sent only after the node's view of the nonce
 //    has moved past the last one.
 import { Contract, type Provider, type TransactionReceipt, type TransactionRequest, type Wallet } from 'ethers';
+import { netFromEnv, NETWORKS } from '../config.js';
 import { answerFromCode, MARKET_ABI, phaseFromCode } from './abi.js';
 import type { MarketPort, OnChainQuestion } from './client.js';
 
@@ -55,25 +56,56 @@ export async function relayGasPrice(provider: Provider): Promise<bigint> {
 }
 
 /**
+ * Refuses a chain that is not the network selected with STAKEOUT_NETWORK (testnet unless mainnet is
+ * named). A wallet connected to mainnet can therefore sign only when mainnet was chosen on purpose.
+ */
+export function requireSelectedNetwork(chainId: bigint): void {
+  const selected = NETWORKS[netFromEnv()];
+  if (chainId !== BigInt(selected.chainId)) {
+    throw new Error(
+      `refusing to sign: the wallet is connected to chain ${chainId}, but the selected network is ${selected.network} (chain ${selected.chainId})`,
+    );
+  }
+}
+
+/**
  * Signs and sends one transaction, waits for its receipt, then waits until the node has caught up
- * with it. Throws if the transaction reverted.
+ * with it. Throws if the transaction reverted. Signs only for the selected network, and writes that
+ * network's chain id into the transaction, so the signature is good on no other chain.
+ *
+ * Once a transaction has been sent, every error names its hash: look it up before sending again.
  */
 export async function sendAndWait(
   wallet: Wallet,
   request: TransactionRequest & { gasLimit: bigint },
 ): Promise<TransactionReceipt> {
   const provider = providerOf(wallet);
+  const { chainId } = await provider.getNetwork();
+  requireSelectedNetwork(chainId);
   const gasPrice = await relayGasPrice(provider);
   const nonce = await retryRead(() => provider.getTransactionCount(wallet.address, 'latest'));
-  const tx = await wallet.sendTransaction({ ...request, type: 0, gasPrice, nonce });
-  const receipt = await tx.wait(1, 180_000);
+  const tx = await wallet.sendTransaction({ ...request, type: 0, gasPrice, nonce, chainId });
+  let receipt: TransactionReceipt | null;
+  try {
+    receipt = await tx.wait(1, 180_000);
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    throw new Error(`transaction ${tx.hash} was sent, and waiting for it failed: ${why}`, { cause: err });
+  }
   if (!receipt) throw new Error(`no receipt for transaction ${tx.hash}`);
   if (receipt.status !== 1) throw new Error(`transaction ${tx.hash} reverted`);
   // The node reads nonces from the mirror, which trails consensus. Wait for it before the next send.
+  // The receipt is already in hand, so nothing here may turn a confirmed transaction into an error:
+  // a caller told "failed" would send it again. If the node is still behind when the time runs out,
+  // the next send carries a used nonce and the relay refuses it, which is the safe way to fail.
   const deadline = Date.now() + 60_000;
-  while ((await retryRead(() => provider.getTransactionCount(wallet.address, 'latest'))) <= nonce) {
-    if (Date.now() > deadline) throw new Error(`the node still shows nonce ${nonce} for ${wallet.address} after ${tx.hash}`);
-    await sleep(1500);
+  try {
+    while ((await retryRead(() => provider.getTransactionCount(wallet.address, 'latest'))) <= nonce) {
+      if (Date.now() > deadline) break;
+      await sleep(1500);
+    }
+  } catch {
+    // The transaction is confirmed; a failed nonce read changes nothing about that.
   }
   return receipt;
 }
@@ -121,6 +153,11 @@ export function ethersMarketPort(wallet: Wallet, address: string): MarketPort {
   const reader = marketReader(provider, address);
   const read = <T>(fn: string, ...args: unknown[]): Promise<T> =>
     retryRead(() => reader.getFunction(fn).staticCall(...args) as Promise<T>);
+  const chainHead = async (): Promise<{ block: bigint; time: bigint }> => {
+    const block = await retryRead(() => provider.getBlock('latest'));
+    if (!block) throw new Error('the relay returned no latest block');
+    return { block: BigInt(block.number), time: BigInt(block.timestamp) };
+  };
 
   return {
     address,
@@ -134,13 +171,15 @@ export function ethersMarketPort(wallet: Wallet, address: string): MarketPort {
       };
     },
 
+    chainHead,
+
     async chainTime() {
-      const block = await retryRead(() => provider.getBlock('latest'));
-      if (!block) throw new Error('the relay returned no latest block');
-      return BigInt(block.timestamp);
+      return (await chainHead()).time;
     },
 
-    async question(questionId): Promise<OnChainQuestion> {
+    async question(questionId, atBlock): Promise<OnChainQuestion> {
+      // With a block given, the relay answers from the state at the end of that block.
+      const at = atBlock === undefined ? [] : [{ blockTag: atBlock }];
       const q = await read<{
         closesAt: bigint;
         challengePeriod: bigint;
@@ -154,7 +193,7 @@ export function ethersMarketPort(wallet: Wallet, address: string): MarketPort {
         yesPot: bigint;
         noPot: bigint;
         paidOut: bigint;
-      }>('questions', questionId);
+      }>('questions', questionId, ...at);
       return {
         closesAt: q.closesAt,
         challengePeriod: q.challengePeriod,

@@ -26,8 +26,8 @@ export interface OnChainQuestion {
   challengeEndsAt: bigint; // 0 until an answer is proposed
   challengedAt: bigint; // 0 unless challenged
   phase: MarketPhase;
-  answer: MarketAnswer | null; // the proposed answer, then the final one
-  refunded: boolean; // final only: every bet is refunded and the reward returns to the agent
+  answer: MarketAnswer | null; // the proposed answer, then the final one; null again once expired
+  refunded: boolean; // final or expired: every bet is refunded and the reward returns to the agent
   maxBet: bigint;
   reward: bigint;
   yesPot: bigint;
@@ -45,7 +45,10 @@ export interface MarketPort {
   roles(): Promise<{ agent: string; arbitrator: string; owner: string }>;
   /** The latest consensus time the node reports, in unix seconds. */
   chainTime(): Promise<bigint>;
-  question(questionId: string): Promise<OnChainQuestion>;
+  /** The node's latest block: its number and its consensus time in unix seconds. */
+  chainHead(): Promise<{ block: bigint; time: bigint }>;
+  /** The question as it stood at the end of block `atBlock`, or in the node's latest state when none is given. */
+  question(questionId: string, atBlock?: bigint): Promise<OnChainQuestion>;
   claimable(questionId: string, account: string): Promise<bigint>;
   /** `valueWei` is the reward on the wire (weibars); `maxBet` is tinybars. */
   open(args: {
@@ -105,13 +108,23 @@ export function questionKey(question: Question): string {
   );
 }
 
-function ruleThreshold(question: Question): number {
+/**
+ * The stated threshold, as a percentage and in ten-thousandths of a percent. A threshold with more
+ * than four decimal places is refused, so the comparison never works on a rounded figure: the rule
+ * applied is exactly the rule that was published.
+ */
+function ruleThreshold(question: Question): { pct: number; scaled: bigint } {
   const pct = question.rule.leaveIfYesPctAtLeast;
   if (question.rule.yesMeans !== 'danger') throw new Error('the rule must read YES as danger');
   if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
     throw new Error(`leaveIfYesPctAtLeast must be above 0 and at most 100, got ${pct}`);
   }
-  return pct;
+  const scaled = Math.round(pct * 10_000);
+  // Dividing back is exact for any figure with four decimals or fewer, and for no other.
+  if (scaled < 1 || scaled / 10_000 !== pct) {
+    throw new Error(`leaveIfYesPctAtLeast may have at most four decimal places, got ${pct}`);
+  }
+  return { pct, scaled: BigInt(scaled) };
 }
 
 /**
@@ -119,11 +132,12 @@ function ruleThreshold(question: Question): number {
  * YES when betting closes forces the agent out. Anything else forces nothing. It never tells the
  * agent to stay or to enter; with `no-force` the agent decides by its own judgement.
  *
- * `minTotal` (tinybars, default 0) is the smallest pot the rule binds on. With the default, a single
- * tinybar on YES in an otherwise empty market forces a leave.
+ * Nothing but the published question and the closing pots goes in, so no caller can soften the rule
+ * after the fact. The rule binds on any pot above zero: a single tinybar on YES in an otherwise empty
+ * market forces a leave.
  */
-export function marketVerdict(question: Question, pots: MarketPots, opts: { minTotal?: bigint } = {}): MarketVerdict {
-  const threshold = ruleThreshold(question);
+export function marketVerdict(question: Question, pots: MarketPots): MarketVerdict {
+  const { pct: threshold, scaled } = ruleThreshold(question);
   if (pots.yes < 0n || pots.no < 0n) throw new Error('pots cannot be negative');
   const total = pots.yes + pots.no;
   // Whole-number arithmetic throughout: shares are compared in millionths of the pot.
@@ -133,12 +147,8 @@ export function marketVerdict(question: Question, pots: MarketPots, opts: { minT
     return { verdict: 'no-force', yesPct, why: 'betting is still open; the rule binds on the pots at the close' };
   }
   if (total === 0n) return { verdict: 'no-force', yesPct: null, why: 'nobody bet' };
-  if (total < (opts.minTotal ?? 0n)) {
-    return { verdict: 'no-force', yesPct, why: `the pot (${total} tinybars) is below the smallest pot the rule binds on` };
-  }
-  // Rounding the threshold down can only make a leave more likely.
-  const thresholdMillionths = BigInt(Math.floor(threshold * 10_000));
-  if (pots.yes * 1_000_000n >= thresholdMillionths * total) {
+  // yes / total >= threshold%, cross-multiplied so nothing is rounded.
+  if (pots.yes * 1_000_000n >= scaled * total) {
     return { verdict: 'leave', yesPct: yesPct ?? 0, why: `YES closed at ${yesPct}%, at or above the stated ${threshold}%` };
   }
   return { verdict: 'no-force', yesPct, why: `YES closed at ${yesPct}%, below the stated ${threshold}%` };
@@ -171,9 +181,21 @@ export function createMarketClient(port: MarketPort, contract: { contractId: str
     }
   }
 
-  async function existing(question: Question): Promise<{ id: string; onChain: OnChainQuestion }> {
+  /** A question that already names its market must name this contract and this question's own key. */
+  function requireThisMarket(question: Question, id: string): void {
+    const named = question.market;
+    if (!named) return;
+    if (named.chain !== 'hedera' || named.contract !== contract.contractId || named.marketId.toLowerCase() !== id) {
+      throw new Error(
+        `question ${question.id} names a different market (${named.chain} ${named.contract} ${named.marketId}) from this one (hedera ${contract.contractId} ${id})`,
+      );
+    }
+  }
+
+  async function existing(question: Question, atBlock?: bigint): Promise<{ id: string; onChain: OnChainQuestion }> {
     const id = questionKey(question);
-    const onChain = await port.question(id);
+    requireThisMarket(question, id);
+    const onChain = await port.question(id, atBlock);
     if (onChain.phase === 'none') throw new Error(`no market is open for question ${question.id}`);
     return { id, onChain };
   }
@@ -183,10 +205,14 @@ export function createMarketClient(port: MarketPort, contract: { contractId: str
 
     async open(question, terms) {
       ruleThreshold(question);
-      if (question.market && (question.market.chain !== 'hedera' || question.market.contract !== contract.contractId)) {
-        throw new Error(`question ${question.id} already names a different market`);
-      }
+      requireThisMarket(question, questionKey(question));
       // The policy's limit: what the agent adds to the pot is always less than the answer is worth.
+      // An unbounded value would wave any reward through, so both figures must be real numbers.
+      if (!Number.isFinite(question.answerValueUsd) || !Number.isFinite(question.rewardUsd)) {
+        throw new Error(
+          `the answer's value and the reward must be finite dollar amounts, got $${question.answerValueUsd} and $${question.rewardUsd}`,
+        );
+      }
       if (!(question.rewardUsd < question.answerValueUsd)) {
         throw new Error(`the reward ($${question.rewardUsd}) must be less than the answer's value ($${question.answerValueUsd})`);
       }
@@ -228,12 +254,13 @@ export function createMarketClient(port: MarketPort, contract: { contractId: str
     },
 
     async pots(question) {
-      // The clock is read before the pots, never after. A bet can land between two reads; with this
-      // order the pots are at least as new as the clock, so `bettingClosed` is only ever true for
-      // pots that already hold every bet. The other order could call stale pots final.
-      const now = await port.chainTime();
-      const { onChain } = await existing(question);
-      return { yes: onChain.yesPot, no: onChain.noPot, reward: onChain.reward, bettingClosed: now >= onChain.closesAt };
+      // The clock and the pots come from one block: the latest block is read first, and the pots are
+      // read as they stood at the end of that same block. `bettingClosed` is then only ever true for
+      // pots that hold every bet, even when two reads reach nodes that are not equally up to date.
+      // Reading the pots from "latest" could pair a block past the close with pots from before it.
+      const head = await port.chainHead();
+      const { onChain } = await existing(question, head.block);
+      return { yes: onChain.yesPot, no: onChain.noPot, reward: onChain.reward, bettingClosed: head.time >= onChain.closesAt };
     },
 
     async state(question) {
@@ -271,7 +298,9 @@ export function createMarketClient(port: MarketPort, contract: { contractId: str
 
     async claim(question) {
       const { id, onChain } = await existing(question);
-      if (onChain.phase !== 'final') throw new Error(`question ${question.id} is not settled yet (${onChain.phase})`);
+      if (onChain.phase !== 'final' && onChain.phase !== 'expired') {
+        throw new Error(`question ${question.id} is not settled yet (${onChain.phase})`);
+      }
       if ((await port.claimable(id, port.sender)) === 0n) return { amount: 0n };
       const tx = await port.claim(id);
       return { amount: tx.amount, tx: { hash: tx.hash } };

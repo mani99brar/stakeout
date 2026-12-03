@@ -9,9 +9,9 @@ describe('market interface', () => {
   it('maps answers and phases to the contract codes', () => {
     expect(ANSWER_CODE).toEqual({ yes: 1, no: 2, void: 3 });
     expect([0, 1, 2, 3].map(answerFromCode)).toEqual([null, 'yes', 'no', 'void']);
-    expect([0n, 1n, 2n, 3n, 4n].map(phaseFromCode)).toEqual(['none', 'open', 'proposed', 'challenged', 'final']);
+    expect([0n, 1n, 2n, 3n, 4n, 5n].map(phaseFromCode)).toEqual(['none', 'open', 'proposed', 'challenged', 'final', 'expired']);
     expect(() => answerFromCode(4)).toThrow();
-    expect(() => phaseFromCode(5)).toThrow();
+    expect(() => phaseFromCode(6)).toThrow();
   });
 
   it('lists every function that changes state, and no way to withdraw', () => {

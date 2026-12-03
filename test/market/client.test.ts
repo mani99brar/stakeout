@@ -107,6 +107,16 @@ describe('market client', () => {
       expect(market.sent).toHaveLength(0);
     });
 
+    it('refuses an answer value or a reward that is not a finite number', async () => {
+      // An unbounded value would let any reward through the "less than the answer" check.
+      await expect(
+        client.open(question({ answerValueUsd: Number.POSITIVE_INFINITY }), terms({ rewardTinybar: 1_000_000n * HBAR })),
+      ).rejects.toThrow(/finite dollar amounts/);
+      await expect(client.open(question({ answerValueUsd: Number.NaN }), terms())).rejects.toThrow(/finite dollar amounts/);
+      await expect(client.open(question({ rewardUsd: Number.NEGATIVE_INFINITY }), terms())).rejects.toThrow(/finite dollar amounts/);
+      expect(market.sent).toHaveLength(0);
+    });
+
     it('needs a real HBAR price to check the reward', async () => {
       await expect(client.open(question(), terms({ hbarUsd: 0 }))).rejects.toThrow(/HBAR price/);
       await expect(client.open(question(), terms({ hbarUsd: Number.NaN }))).rejects.toThrow(/HBAR price/);
@@ -150,6 +160,16 @@ describe('market client', () => {
     it('refuses a question that already names another market', async () => {
       const elsewhere = question({ market: { chain: 'hedera', contract: '0.0.999', marketId: '0x00' } });
       await expect(client.open(elsewhere, terms())).rejects.toThrow(/different market/);
+      // The right contract with a key that is not this question's own is another market too.
+      const otherKey = question({ market: { chain: 'hedera', contract: '0.0.777', marketId: '0x' + '22'.repeat(32) } });
+      await expect(client.open(otherKey, terms())).rejects.toThrow(/different market/);
+      expect(market.sent).toHaveLength(0);
+    });
+
+    it('refuses a threshold it could not apply exactly', async () => {
+      const fine = question({ rule: { yesMeans: 'danger', leaveIfYesPctAtLeast: 0.00001 } });
+      await expect(client.open(fine, terms())).rejects.toThrow(/four decimal places/);
+      expect(market.sent).toHaveLength(0);
     });
   });
 
@@ -168,6 +188,51 @@ describe('market client', () => {
 
     it('refuses a question with no market', async () => {
       await expect(client.pots(question())).rejects.toThrow(/no market is open/);
+    });
+
+    it('reads, proposes, settles and claims only on the market the question names', async () => {
+      const { question: q } = await client.open(question(), terms());
+      market.now = T0 + 3600n;
+
+      // A client connected to another contract, where the same key could exist with other pots.
+      const elsewhere = createMarketClient(market.as(AGENT), { contractId: '0.0.888' });
+      const sentBefore = market.sent.length;
+      await expect(elsewhere.pots(q)).rejects.toThrow(/different market/);
+      await expect(elsewhere.state(q)).rejects.toThrow(/different market/);
+      await expect(elsewhere.propose(q, 'no', evidence)).rejects.toThrow(/different market/);
+      await expect(elsewhere.finalize(q)).rejects.toThrow(/different market/);
+      await expect(elsewhere.claim(q)).rejects.toThrow(/different market/);
+
+      // The right contract, but a market id that is not this question's key.
+      const otherKey: Question = { ...q, market: { ...q.market!, marketId: '0x' + '22'.repeat(32) } };
+      await expect(client.pots(otherKey)).rejects.toThrow(/different market/);
+      const otherChain: Question = { ...q, market: { ...q.market!, chain: 'base' } };
+      await expect(client.pots(otherChain)).rejects.toThrow(/different market/);
+      expect(market.sent).toHaveLength(sentBefore);
+
+      // The question as opened still works, in either letter case of its id.
+      expect((await client.pots(q)).bettingClosed).toBe(true);
+      const upper: Question = { ...q, market: { ...q.market!, marketId: '0x' + q.market!.marketId.slice(2).toUpperCase() } };
+      expect((await client.pots(upper)).bettingClosed).toBe(true);
+    });
+
+    it('takes the pots from the block the clock came from, not from a node that lags behind', async () => {
+      const { question: q } = await client.open(question(), terms());
+      market.bet(BOB, client.key(q), false, 40n * HBAR * WEI_PER_TINYBAR);
+      const port = market.as(AGENT);
+      const stale = await port.question(client.key(q)); // the pots before the last bet
+      market.bet(ALICE, client.key(q), true, 60n * HBAR * WEI_PER_TINYBAR);
+      market.now = T0 + 3600n;
+
+      // A node whose "latest" state trails its latest block: a read that names no block shows old pots.
+      const lagging: MarketPort = {
+        ...port,
+        question: async (id, atBlock) => (atBlock === undefined ? stale : port.question(id, atBlock)),
+      };
+      const closing = await createMarketClient(lagging, { contractId: '0.0.777' }).pots(q);
+
+      expect(closing).toEqual({ yes: 60n * HBAR, no: 40n * HBAR, reward: 50n * HBAR, bettingClosed: true });
+      expect(marketVerdict(q, closing).verdict).toBe('leave');
     });
 
     it('never calls pots final when a last bet landed between its two reads', async () => {
@@ -291,6 +356,19 @@ describe('market client', () => {
     it('will not claim before the question is settled', async () => {
       await expect(client.claim(q)).rejects.toThrow(/not settled yet/);
     });
+
+    it('collects the returned reward when the question expired with no answer', async () => {
+      market.now = T0 + 3600n + 7n * 86_400n;
+      market.expire(ALICE, client.key(q));
+
+      const state = await client.state(q);
+      expect(state.phase).toBe('expired');
+      expect(state.answer).toBeNull(); // silence made no answer final
+      expect(state.refunded).toBe(true);
+      expect((await client.claim(q)).amount).toBe(50n * HBAR);
+      expect(market.claim(ALICE, client.key(q))).toBe(30n * HBAR);
+      expect(market.claim(BOB, client.key(q))).toBe(20n * HBAR);
+    });
   });
 
   it('has no way to bet', () => {
@@ -350,6 +428,34 @@ describe('the fake refuses what the contract refuses', () => {
     expect(() => market.rule(OWNER, id, 2)).toThrow('NotArbitrator');
     market.rule(ARBITRATOR, id, 2);
     expect(() => market.claim(ALICE, id)).toThrow('NothingToClaim');
+  });
+
+  it('paying the reward out in a one-sided market, whichever side it is', () => {
+    open();
+    market.bet(ALICE, id, true, 3n * HBAR * WEI_PER_TINYBAR);
+    market.bet(BOB, id, true, HBAR * WEI_PER_TINYBAR);
+    market.now = T0 + 100n;
+    market.proposeAnswer(AGENT, id, 1);
+    market.now = T0 + 150n;
+    market.finalize(ALICE, id);
+    // Everyone bet YES and YES won: bets go back, and the reward returns to the agent.
+    expect(market.claim(ALICE, id)).toBe(3n * HBAR);
+    expect(market.claim(BOB, id)).toBe(HBAR);
+    expect(market.claim(AGENT, id)).toBe(5n * HBAR);
+  });
+
+  it('an answer for a question that expired, and a second expiry', () => {
+    open();
+    market.bet(ALICE, id, true, HBAR * WEI_PER_TINYBAR);
+    market.now = T0 + 100n;
+    market.proposeAnswer(AGENT, id, 1);
+    market.challenge(BOB, id);
+    market.now += 30n * 86_400n;
+    market.expire(BOB, id);
+    expect(() => market.rule(ARBITRATOR, id, 1)).toThrow('WrongPhase(expired)');
+    expect(() => market.expire(BOB, id)).toThrow('NotStalled');
+    expect(market.claimable(id, ALICE)).toBe(HBAR);
+    expect(market.claim(AGENT, id)).toBe(5n * HBAR);
   });
 
   it('a challenge once the period is over, and expiry before a question has stalled', () => {

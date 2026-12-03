@@ -44,6 +44,16 @@ describe.skipIf(!target)('a deployed market, read-only', () => {
     expect(await port.claimable(unknown, reader.address)).toBe(0n);
   });
 
+  it('answers a read pinned to the latest block', async () => {
+    const market = await resolveAccount(network, target!);
+    const port = ethersMarketPort(reader, market.evmAddress);
+    const head = await port.chainHead();
+    expect(head.block).toBeGreaterThan(0n);
+    expect(head.time).toBeGreaterThan(1_700_000_000n);
+    const q = await port.question(hexlify(randomBytes(32)), head.block);
+    expect(q.phase).toBe('none');
+  });
+
   it('would refuse an open call from an account that is not the agent', async () => {
     const market = await resolveAccount(network, target!);
     const port = ethersMarketPort(reader, market.evmAddress);

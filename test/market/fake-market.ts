@@ -24,6 +24,8 @@ export class FakeMarket {
   private readonly yesStake = new Map<string, bigint>();
   private readonly noStake = new Map<string, bigint>();
   private readonly claimedBy = new Set<string>();
+  private readonly blocks = new Map<bigint, Map<string, OnChainQuestion>>();
+  private blockNumber = 0n;
   private txCount = 0;
 
   constructor(readonly roleSet: { agent: string; arbitrator: string; owner: string }) {}
@@ -35,7 +37,8 @@ export class FakeMarket {
       sender,
       roles: async () => ({ ...this.roleSet }),
       chainTime: async () => this.now,
-      question: async (id) => ({ ...this.read(id) }),
+      chainHead: async () => this.head(),
+      question: async (id, atBlock) => ({ ...(atBlock === undefined ? this.read(id) : this.readAt(id, atBlock)) }),
       claimable: async (id, account) => this.claimable(id, account),
       open: async (a) => {
         this.open(sender, a.questionId, a.closesAt, a.challengePeriod, a.maxBet, a.valueWei);
@@ -146,13 +149,16 @@ export class FakeMarket {
     const noProposal = q.phase === 'open' && this.now >= q.closesAt + ANSWER_WINDOW;
     const noRuling = q.phase === 'challenged' && this.now >= q.challengedAt + RULING_WINDOW;
     if (!noProposal && !noRuling) throw new Error('NotStalled');
-    this.settle(q, 'void');
+    // No answer becomes final by silence: the question ends with none, and every bet goes back.
+    q.phase = 'expired';
+    q.answer = null;
+    q.refunded = true;
   }
 
   claim(from: string, id: string): bigint {
     this.receive(from, 'claim', 0n, [id]);
     const q = this.stored(id);
-    if (q.phase !== 'final') throw new Error(`WrongPhase(${q.phase})`);
+    if (q.phase !== 'final' && q.phase !== 'expired') throw new Error(`WrongPhase(${q.phase})`);
     if (this.claimedBy.has(key(id, from))) throw new Error('AlreadyClaimed');
     const amount = this.owed(id, q, from);
     if (amount === 0n) throw new Error('NothingToClaim');
@@ -164,7 +170,7 @@ export class FakeMarket {
 
   claimable(id: string, account: string): bigint {
     const q = this.read(id);
-    if (q.phase !== 'final' || this.claimedBy.has(key(id, account))) return 0n;
+    if ((q.phase !== 'final' && q.phase !== 'expired') || this.claimedBy.has(key(id, account))) return 0n;
     return this.owed(id, q, account);
   }
 
@@ -179,6 +185,20 @@ export class FakeMarket {
     if (fn !== 'open' && fn !== 'bet' && valueWei !== 0n) throw new Error(`${fn} is not payable`);
     this.sent.push({ from, fn, valueWei, args });
     return valueWei / TINYBAR_IN_WEI;
+  }
+
+  /** The latest block: a numbered copy of the state as it is now, with the clock's time. */
+  private head(): { block: bigint; time: bigint } {
+    this.blockNumber += 1n;
+    this.blocks.set(this.blockNumber, new Map([...this.questions].map(([id, q]) => [id, { ...q }])));
+    return { block: this.blockNumber, time: this.now };
+  }
+
+  /** The question as it stood in a block that `head` returned earlier. */
+  private readAt(id: string, block: bigint): OnChainQuestion {
+    const state = this.blocks.get(block);
+    if (!state) throw new Error(`unknown block ${block}`);
+    return state.get(id) ?? this.read('');
   }
 
   private read(id: string): OnChainQuestion {
@@ -209,7 +229,7 @@ export class FakeMarket {
   private settle(q: OnChainQuestion, answer: 'yes' | 'no' | 'void'): void {
     q.phase = 'final';
     q.answer = answer;
-    q.refunded = answer === 'void' || (answer === 'yes' ? q.yesPot : q.noPot) === 0n;
+    q.refunded = answer === 'void' || q.yesPot === 0n || q.noPot === 0n;
   }
 
   private owed(id: string, q: OnChainQuestion, account: string): bigint {

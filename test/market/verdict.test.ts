@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Question } from '../../src/types.js';
-import { marketVerdict, type MarketPots } from '../../src/market/client.js';
+import { marketVerdict, type MarketPots, type MarketVerdict } from '../../src/market/client.js';
 
 const question = (leaveIfYesPctAtLeast: number): Question => ({
   id: 'q-1',
@@ -66,15 +66,35 @@ describe('marketVerdict', () => {
     expect(marketVerdict(question(100), pots(1_000_000_000n, 1n)).verdict).toBe('no-force');
   });
 
-  it('by default one tinybar on YES in an empty market forces a leave', () => {
+  it('one tinybar on YES in an empty market forces a leave', () => {
     expect(marketVerdict(question(60), pots(1n, 0n)).verdict).toBe('leave');
   });
 
-  it('binds only on a pot of at least the smallest size asked for', () => {
-    const opts = { minTotal: 1_000n };
-    expect(marketVerdict(question(60), pots(999n, 0n), opts).verdict).toBe('no-force');
-    expect(marketVerdict(question(60), pots(1_000n, 0n), opts).verdict).toBe('leave');
-    expect(marketVerdict(question(60), pots(500n, 500n), opts).verdict).toBe('no-force');
+  it('takes nothing but the published question and the pots, so no caller can switch a leave off', () => {
+    expect(marketVerdict.length).toBe(2);
+    // A caller that passes a smallest pot anyway changes nothing.
+    const loose = marketVerdict as (...args: unknown[]) => MarketVerdict;
+    expect(loose(question(60), pots(999n, 0n), { minTotal: 1_000n }).verdict).toBe('leave');
+    expect(loose(question(60), pots(60n, 40n), { minTotal: 101n }).verdict).toBe('leave');
+  });
+
+  it('refuses a threshold finer than four decimals instead of rounding it', () => {
+    // Rounded down, 0.00001% would be 0% and a market with no YES at all would force a leave.
+    expect(() => marketVerdict(question(0.00001), pots(0n, 1n))).toThrow(/four decimal places/);
+    expect(() => marketVerdict(question(60.00005), pots(60n, 40n))).toThrow(/four decimal places/);
+    expect(() => marketVerdict(question(1 / 3), pots(1n, 2n))).toThrow(/four decimal places/);
+  });
+
+  it('applies a four-decimal threshold exactly', () => {
+    expect(marketVerdict(question(60.0001), pots(600_000n, 400_000n)).verdict).toBe('no-force');
+    expect(marketVerdict(question(60.0001), pots(600_001n, 399_999n)).verdict).toBe('leave');
+    expect(marketVerdict(question(0.0001), pots(0n, 1n)).verdict).toBe('no-force');
+    expect(marketVerdict(question(0.0001), pots(1n, 999_999n)).verdict).toBe('leave');
+    expect(marketVerdict(question(0.0001), pots(1n, 1_000_000n)).verdict).toBe('no-force');
+    // Figures that floating point cannot hold exactly still count as four decimals.
+    for (const pct of [0.07, 0.1, 33.3333, 60.1, 99.9999]) {
+      expect(() => marketVerdict(question(pct), pots(1n, 1n))).not.toThrow();
+    }
   });
 
   it('rejects a malformed rule instead of guessing', () => {
@@ -96,14 +116,15 @@ describe('marketVerdict', () => {
       return (seed >>> 0) / 0x1_0000_0000;
     };
     for (let i = 0; i < 5000; i++) {
-      const threshold = Math.floor(next() * 100) + 1;
+      // Thresholds from 0.0001% to 100%, in steps of 0.0001; every fifth one a whole number.
+      const scaled = i % 5 === 0 ? (Math.floor(next() * 100) + 1) * 10_000 : Math.floor(next() * 1_000_000) + 1;
       const yes = BigInt(Math.floor(next() * 1_000_000));
       const no = BigInt(Math.floor(next() * 1_000_000));
       const closed = next() > 0.2;
-      const v = marketVerdict(question(threshold), pots(yes, no, closed));
+      const v = marketVerdict(question(scaled / 10_000), pots(yes, no, closed));
 
       expect(['leave', 'no-force']).toContain(v.verdict);
-      const shouldLeave = closed && yes + no > 0n && yes * 100n >= BigInt(threshold) * (yes + no);
+      const shouldLeave = closed && yes + no > 0n && yes * 1_000_000n >= BigInt(scaled) * (yes + no);
       expect(v.verdict === 'leave').toBe(shouldLeave);
     }
   });

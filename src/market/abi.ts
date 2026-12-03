@@ -77,12 +77,13 @@ export const MARKET_WRITE_FUNCTIONS = [
 ] as const;
 
 export type MarketAnswer = 'yes' | 'no' | 'void';
-export type MarketPhase = 'none' | 'open' | 'proposed' | 'challenged' | 'final';
+/** `expired`: the question stalled and ended with no answer; every bet is refunded. */
+export type MarketPhase = 'none' | 'open' | 'proposed' | 'challenged' | 'final' | 'expired';
 
 /** The contract's Answer enum: 0 is "no answer yet". */
 export const ANSWER_CODE: Record<MarketAnswer, 1 | 2 | 3> = { yes: 1, no: 2, void: 3 };
 const ANSWERS: readonly (MarketAnswer | null)[] = [null, 'yes', 'no', 'void'];
-const PHASES: readonly MarketPhase[] = ['none', 'open', 'proposed', 'challenged', 'final'];
+const PHASES: readonly MarketPhase[] = ['none', 'open', 'proposed', 'challenged', 'final', 'expired'];
 
 export function answerFromCode(code: number | bigint): MarketAnswer | null {
   const n = Number(code);
