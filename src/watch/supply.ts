@@ -1,7 +1,9 @@
 // Watches the total supply of a venue's tokens. The mirror node does not keep supply history
 // that can be asked for by time, so the watcher remembers the last figure it saw and compares.
-// A signal's id is the token plus the two figures, so the same jump is reported once however
-// often it is polled.
+// A signal's id is the token, the two figures and the time of the look that saw the change. The
+// remembered figure moves on only when a whole poll succeeds, so a jump is reported once, a poll
+// that fails halfway loses nothing, and the same two figures seen again later (a second mint
+// after a burn) are a new signal, not a repeat of the first.
 import type { Signal } from '../types.js';
 import { toBig } from './http.js';
 import type { Mirror } from './mirror.js';
@@ -30,10 +32,11 @@ export function supplyWatcher(mirror: Mirror, targets: WatchTarget[], opts: Supp
     name,
     async poll(w: WatchWindow): Promise<Signal[]> {
       const out: Signal[] = [];
+      const read = new Map<string, bigint>();
       for (const tokenId of tokens) {
         const now = toBig((await mirror.token(tokenId, undefined, 0)).total_supply);
         const before = memory.get(tokenId);
-        memory.set(tokenId, now);
+        read.set(tokenId, now);
         if (before === undefined || before === now) continue;
         const diff = now - before;
         // Percent change with two decimals, in integer maths so large supplies stay exact.
@@ -43,7 +46,7 @@ export function supplyWatcher(mirror: Mirror, targets: WatchTarget[], opts: Supp
         const severity: Signal['severity'] = rose && changePct >= alarmPct ? 'alarm' : 'unusual';
         for (const target of targets.filter((t) => t.tokens.includes(tokenId))) {
           out.push({
-            id: `${name}:${tokenId}:${before}-${now}:${target.venue.id}`,
+            id: `${name}:${tokenId}:${before}-${now}:${w.until}:${target.venue.id}`,
             at: w.until,
             watcher: name,
             venueId: target.venue.id,
@@ -56,6 +59,9 @@ export function supplyWatcher(mirror: Mirror, targets: WatchTarget[], opts: Supp
           });
         }
       }
+      // Only now, with every token read, does the baseline move. Had a later token failed, the
+      // poll would have thrown before this line and the next poll would see the same change again.
+      for (const [tokenId, supply] of read) memory.set(tokenId, supply);
       return out;
     },
   };

@@ -187,10 +187,41 @@ describe('supply watcher', () => {
     supply = 1_300_000n; // +28.7%
     const s = only(await w.poll(window));
     expect(s.severity).toBe('alarm');
-    expect(s.id).toBe(`token-supply:${USDT0}:1010000-1300000:${venue.id}`);
+    expect(s.id).toBe(`token-supply:${USDT0}:1010000-1300000:${window.until}:${venue.id}`);
     expect(await w.poll(window)).toEqual([]);
     supply = 1_200_000n; // a burn is worth a look, not an alarm
     expect(only(await w.poll(window)).severity).toBe('unusual');
+  });
+
+  it('reports a second mint between the same two figures as a new signal', async () => {
+    let supply = 1_000_000n;
+    const { mirror } = mirrorOf([when([`/tokens/${USDT0}`], () => tokenRecord(USDT0, 'USDT0', { total_supply: String(supply) })), when([`/tokens/${USDC}`], tokenRecord(USDC, 'USDC'))]);
+    const w = supplyWatcher(mirror, [target]);
+    const seen = new SeenSignals();
+    const at = (minute: number) => ({ since: `2026-12-03T12:${String(minute).padStart(2, '0')}:00.000Z`, until: `2026-12-03T12:${String(minute + 5).padStart(2, '0')}:00.000Z` });
+    await runWatchers([w], at(0), seen);
+    supply = 1_300_000n;
+    expect((await runWatchers([w], at(5), seen)).signals.map((s) => s.severity)).toEqual(['alarm']);
+    supply = 1_000_000n;
+    expect((await runWatchers([w], at(10), seen)).signals.map((s) => s.severity)).toEqual(['unusual']);
+    supply = 1_300_000n; // the same two figures as the first mint, and a separate event
+    expect((await runWatchers([w], at(15), seen)).signals.map((s) => s.severity)).toEqual(['alarm']);
+  });
+
+  it('keeps an alarm it could not deliver: the baseline moves only when the whole poll succeeds', async () => {
+    let supply = 1_000_000n;
+    let usdcUp = true;
+    const { mirror } = mirrorOf([
+      when([`/tokens/${USDT0}`], () => tokenRecord(USDT0, 'USDT0', { total_supply: String(supply) })),
+      when([`/tokens/${USDC}`], () => (usdcUp ? tokenRecord(USDC, 'USDC') : new Response('gone', { status: 404 }))),
+    ]);
+    const w = supplyWatcher(mirror, [targetFor({ ...venue, tokens: [USDT0, USDC] }, [SAFE])]);
+    expect(await w.poll(window)).toEqual([]);
+    supply = 1_300_000n;
+    usdcUp = false; // the first token's jump is seen, then the second token cannot be read
+    await expect(w.poll(window)).rejects.toThrow();
+    usdcUp = true;
+    expect(only(await w.poll(window)).severity).toBe('alarm');
   });
 });
 
