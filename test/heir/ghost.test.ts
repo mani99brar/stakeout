@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GHOST_RUN_MS, GhostRun, cleanDecision } from '../../src/heir/ghost.js';
 import { replayInputs } from '../../src/heir/replays.js';
+import { makeVersion, stampOf } from '../../src/heir/version.js';
 import type { Brain, Decision, LogMessage } from '../../src/types.js';
 import { FakeBrain, FakeLog, VENUE, candidate, clockAt, inputAt, live, liveDecision } from './fakes.js';
 
@@ -50,6 +51,33 @@ describe('a ghost run', () => {
     });
     expect(published[0]?.call.drill).toBeUndefined();
     expect(c.refs.candidate?.sequenceNumber).toBe(1);
+    // The case keeps the whole stamp; the call on the log has the shared shape, and the message's own
+    // `version` field carries the thresholds fingerprint.
+    expect(c.candidate?.decidedBy).toEqual({ by: 'model', ...candidate.config });
+    expect(c.live?.decidedBy).toEqual({ by: 'model', ...live.config });
+    expect(published[0]?.call.decidedBy).toEqual({ by: 'model', model: candidate.model, promptHash: candidate.config.promptHash });
+    expect(published[0]?.version.thresholdsHash).toBe(candidate.config.thresholdsHash);
+  });
+
+  it('tells a candidate from a parent that differs in thresholds alone', async () => {
+    // Same model, same prompt: only the full stamp can say whose answer it is.
+    const sibling = makeVersion({ promptTemplate: live.promptTemplate, model: live.model, thresholds: { ...live.thresholds, unsureBand: 9 } });
+    expect(sibling.config.promptHash).toBe(live.config.promptHash);
+    const log = new FakeLog();
+    const asParent = new GhostRun({ runId: 'run-t', live: live.config, candidate: sibling, candidateBrain: new FakeBrain(live, () => ({ word: 'STAY' })), log, now: clockAt(START).now });
+    const wrong = await asParent.observe(inputAt(START), liveDecision('STAY'), 'review');
+    expect(wrong.candidate).toBeNull();
+    expect(wrong.candidateFault).toContain('not made by the version under trial');
+    const asItself = new GhostRun({ runId: 'run-u', live: live.config, candidate: sibling, candidateBrain: new FakeBrain(sibling, () => ({ word: 'STAY' })), log, now: clockAt(START).now });
+    expect((await asItself.observe(inputAt(START), liveDecision('STAY'), 'review')).candidate?.decidedBy).toEqual(stampOf(sibling.config));
+  });
+
+  it('does not count a live answer that does not name its version in full', async () => {
+    const { run } = setup(() => ({ word: 'LEAVE' }));
+    const cut = liveDecision('STAY', { decidedBy: { by: 'model', model: live.model, promptHash: live.config.promptHash } as never });
+    const c = await run.observe(inputAt(START), cut, 'screen');
+    expect(c.live).toBeNull();
+    expect(c.liveFault).toContain('not made by the version under trial');
   });
 
   it('publishes nothing but ghost calls: never a call the action module could follow', async () => {
@@ -76,7 +104,7 @@ describe('a ghost run', () => {
       async screen(input) {
         input.leash.maxTotalUsd = 9e9;
         input.positions.length = 0;
-        return { venueId: VENUE, word: 'STAY', reason: 'r', kind: 'security', evidence: [], decidedBy: { by: 'model', model: candidate.model, promptHash: candidate.config.promptHash } };
+        return { venueId: VENUE, word: 'STAY', reason: 'r', kind: 'security', evidence: [], decidedBy: stampOf(candidate.config) };
       },
       async review() {
         throw new Error('unused');
@@ -106,7 +134,7 @@ describe('a ghost run', () => {
       'not in its input': { word: 'LEAVE', venueId: 'hedera:somewhere-else' },
       'only PARTIAL carries a fraction': { word: 'LEAVE', fractionBps: 5000 },
       'whole number of basis points': { word: 'PARTIAL', fractionBps: 20_000 },
-      'not made by the version under trial': { word: 'STAY', decidedBy: { by: 'model', model: live.model, promptHash: live.config.promptHash } },
+      'not made by the version under trial': { word: 'STAY', decidedBy: stampOf(live.config) },
       'kind is not': { word: 'STAY', kind: 'vibes' as never },
     };
     for (const [why, answer] of Object.entries(bad)) {

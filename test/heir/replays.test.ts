@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { canonical } from '../../src/heir/canon.js';
 import { GENESIS_THRESHOLDS } from '../../src/heir/genesis.js';
-import { promptFor } from '../../src/heir/render.js';
+import { renderPrompt } from '../../src/brain/prompt.js';
 import { REPLAYS, replayInputs } from '../../src/heir/replays.js';
 import { live } from './fakes.js';
 
@@ -115,7 +115,7 @@ describe('the replay set', () => {
   it('builds inputs a version can be asked about', () => {
     const inputs = replayInputs(policy);
     expect(inputs.map((i) => i.id)).toEqual(REPLAYS.map((r) => r.id));
-    for (const i of inputs) expect(promptFor(live, i.input)).toContain('[replay] ');
+    for (const i of inputs) expect(renderPrompt(live, i.start, i.input).text).toContain('[replay] ');
   });
 });
 

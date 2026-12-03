@@ -93,9 +93,22 @@ const errorName = (e: unknown): string => (e instanceof Error ? ((e as NodeJS.Er
 
 // ---------- reading the event stream ----------
 
+/** What the child says about itself when it starts. Every list holds names only. */
+export interface InitReport {
+  tools: string[];
+  mcpServers: string[];
+  model: string;
+  // Customizations a user's settings could bring in. A clean launch reports none of them.
+  slashCommands: string[];
+  skills: string[];
+  plugins: string[]; // plugins that are not built into the CLI itself
+  agents: string[]; // reported for the record; the CLI lists its built-in agents here even with no tools
+  apiKeySource: string; // what the CLI says it authenticates with besides its login; for the record
+}
+
 export interface StreamReport {
-  // Every tool and server named by any start-up event: a second event can add to the list, never clear it.
-  init?: { tools: string[]; mcpServers: string[]; model: string };
+  // Every tool, server and customization named by any start-up event: a second event can add to a list, never clear it.
+  init?: InitReport;
   conflict?: string; // set when the stream says two different things, so neither can be trusted
   toolCalls: string[]; // the name of every tool the model called
   result?: {
@@ -114,6 +127,12 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const names = (v: unknown): string[] =>
   Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : isObject(x) ? str(x.name) || 'unnamed' : 'unnamed')) : ['unreadable'];
+// For lists an older CLI may not report at all: absent means nothing was reported, anything else must be a list.
+const namesIfGiven = (v: unknown): string[] => (v === undefined ? [] : names(v));
+// A plugin counts as the CLI's own only when the CLI itself marks it built in; any other entry is named.
+const addedPlugins = (v: unknown): string[] =>
+  v === undefined ? [] : Array.isArray(v) ? v.filter((x) => !(isObject(x) && x.path === 'builtin')).map((x) => (isObject(x) ? str(x.name) || 'unnamed' : typeof x === 'string' ? x : 'unnamed')) : ['unreadable'];
+const union = (a: string[], b: string[]): string[] => [...new Set([...a, ...b])];
 
 /**
  * Reads the CLI's stream-json output. Lines that are not JSON are skipped; a missing event stays missing.
@@ -133,13 +152,23 @@ export function readStream(stdout: string): StreamReport {
     }
     if (!isObject(ev)) continue;
     if (ev.type === 'system' && ev.subtype === 'init') {
-      const next = { tools: names(ev.tools), mcpServers: names(ev.mcp_servers), model: str(ev.model) };
+      const next: InitReport = {
+        tools: names(ev.tools),
+        mcpServers: names(ev.mcp_servers),
+        model: str(ev.model),
+        slashCommands: namesIfGiven(ev.slash_commands),
+        skills: namesIfGiven(ev.skills),
+        plugins: addedPlugins(ev.plugins),
+        agents: namesIfGiven(ev.agents),
+        apiKeySource: ev.apiKeySource === undefined ? 'none' : str(ev.apiKeySource) || 'unreadable',
+      };
       if (!report.init) {
         report.init = next;
       } else {
-        if (next.model !== report.init.model) report.conflict = 'two start-up events name different models';
-        report.init.tools = [...new Set([...report.init.tools, ...next.tools])];
-        report.init.mcpServers = [...new Set([...report.init.mcpServers, ...next.mcpServers])];
+        const first = report.init;
+        if (next.model !== first.model) report.conflict = 'two start-up events name different models';
+        if (next.apiKeySource !== first.apiKeySource) report.conflict = 'two start-up events name different key sources';
+        for (const list of ['tools', 'mcpServers', 'slashCommands', 'skills', 'plugins', 'agents'] as const) first[list] = union(first[list], next[list]);
       }
     } else if (ev.type === 'assistant' && isObject(ev.message) && Array.isArray(ev.message.content)) {
       for (const part of ev.message.content) {

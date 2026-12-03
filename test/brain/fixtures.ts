@@ -1,12 +1,45 @@
 // A canned decision input and stand-ins for the claude CLI, shared by the brain tests.
+import type { JudgementInput } from '../../src/brain/prompt.js';
 import type { Runner, RunRequest, RunResult } from '../../src/brain/runner.js';
-import type { Call, DecisionInput, Signal } from '../../src/types.js';
+import { GENESIS } from '../../src/heir/genesis.js';
+import { type BrainVersion, makeVersion } from '../../src/heir/version.js';
+import type { Call, Question, Signal, Thresholds } from '../../src/types.js';
 import { AT, leash, POOL, position, profile, STABLE, venueState } from '../leash/fixtures.js';
 
 export const LINK_FREEZE = 'https://hashscan.io/testnet/transaction/1764842400.000000001';
 export const LINK_NOTICE = 'https://status.hedera.com/incidents/abc123';
 export const LINK_PROFILE = 'https://hashscan.io/testnet/token/0.0.5449';
 export const POLICY = 'STAY when nothing unusual is on record. LEAVE when a public record shows the money can be taken or locked.';
+
+/** The model name the stand-in CLI reports unless a test says otherwise. */
+export const TEST_MODEL = 'claude-test-1';
+
+/** A version of the judgement for tests: the first version's template and thresholds, on a made-up model. */
+export function testVersion(over: { model?: string; promptTemplate?: string; thresholds?: Partial<Thresholds> } = {}): BrainVersion {
+  return makeVersion({
+    promptTemplate: over.promptTemplate ?? GENESIS.promptTemplate,
+    thresholds: { ...structuredClone(GENESIS.thresholds), ...over.thresholds },
+    model: over.model ?? TEST_MODEL,
+  });
+}
+
+/** A question the agent already has open in a market. */
+export function openQuestion(venueId: string = POOL, over: Partial<Question> = {}): Question {
+  return {
+    id: 'q-1',
+    venueId,
+    text: 'Will the freeze key be used on the pool before 11:00 UTC?',
+    opensAt: '2026-12-04T09:40:00.000Z',
+    closesAt: '2026-12-04T10:40:00.000Z',
+    settlesBy: 'The token page on HashScan',
+    holdingCall: 'PARTIAL',
+    rule: { yesMeans: 'danger', leaveIfYesPctAtLeast: 60 },
+    answerValueUsd: 40,
+    valueNote: '$200.00 at risk x 20% chance the fear is right = $40.00',
+    rewardUsd: 19.75,
+    ...over,
+  };
+}
 
 export function signal(over: Partial<Signal> = {}): Signal {
   return {
@@ -38,7 +71,7 @@ export function lastCall(over: Partial<Call> = {}): Call {
 }
 
 /** The agent holds $200 in POOL; STABLE is allowed and empty; one unusual signal is new. */
-export function decisionInput(over: Partial<DecisionInput> = {}): DecisionInput {
+export function decisionInput(over: Partial<JudgementInput> = {}): JudgementInput {
   const pool = profile(POOL, 'B', 'moving');
   pool.factors = [{ key: 'token-admin-keys', finding: 'The dollar token has a freeze key.', concern: 'medium', evidence: [{ what: 'Token page', url: LINK_PROFILE }] }];
   return {
@@ -76,14 +109,24 @@ export interface StreamParts {
   models?: string[];
   noInit?: boolean;
   noResult?: boolean;
+  init?: Record<string, unknown>; // overrides fields of the start-up event
 }
+
+/** What a clean launch of the CLI reports besides its tools: its own agents and plugins, and nothing a user added. */
+export const CLEAN_INIT = {
+  slash_commands: [],
+  skills: [],
+  agents: ['claude', 'Explore', 'general-purpose', 'Plan'],
+  plugins: [{ name: 'cc-plugin-sec-default', path: 'builtin', source: 'cc-plugin-sec-default@builtin' }],
+  apiKeySource: 'none',
+};
 
 /** The CLI's stream-json output for one run, as the real CLI shapes it. */
 export function stream(parts: StreamParts = {}): string {
-  const model = parts.model ?? 'claude-test-1';
+  const model = parts.model ?? TEST_MODEL;
   const lines: unknown[] = [];
   if (!parts.noInit) {
-    lines.push({ type: 'system', subtype: 'init', tools: parts.tools ?? ['StructuredOutput'], mcp_servers: parts.mcpServers ?? [], model });
+    lines.push({ type: 'system', subtype: 'init', tools: parts.tools ?? ['StructuredOutput'], mcp_servers: parts.mcpServers ?? [], model, ...CLEAN_INIT, ...parts.init });
   }
   for (const name of parts.toolCalls ?? ['StructuredOutput']) {
     lines.push({ type: 'assistant', message: { content: [{ type: 'tool_use', name, input: {} }] } });

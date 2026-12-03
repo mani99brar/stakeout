@@ -1,4 +1,5 @@
-// Writes the first version of the agent's judgement to brains/ and makes it active.
+// Writes the first version of the agent's judgement to brains/ and makes it active. The first version is
+// made from src/brain/prompt.md, src/profile/thresholds.default.json and the default model (src/heir/genesis.ts).
 // It refuses to run on a store that already holds a version: from then on, versions change only through the heir.
 // Usage: tsx scripts/heir-init.ts [store-folder]
 import { resolve } from 'node:path';
