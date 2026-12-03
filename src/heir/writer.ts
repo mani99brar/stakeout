@@ -210,16 +210,21 @@ export async function writeCandidate(opts: WriteOptions): Promise<WriteResult> {
   const why = out.why.trim();
   let stored: StoredVersion | undefined;
   if (opts.store) {
-    stored = opts.store.putCandidate(
-      parent.hash,
-      candidate,
-      {
-        createdAt: (opts.now ?? (() => new Date()))().toISOString(),
-        writtenBy: 'the agent',
-        note: why.length > 2000 ? why.slice(0, 1997) + '...' : why,
-      },
-      [parent.model],
-    );
+    try {
+      stored = opts.store.putCandidate(
+        parent.hash,
+        candidate,
+        {
+          createdAt: (opts.now ?? (() => new Date()))().toISOString(),
+          writtenBy: 'the agent',
+          note: why.length > 2000 ? why.slice(0, 1997) + '...' : why,
+        },
+        [parent.model],
+      );
+    } catch (err) {
+      // A candidate that is not kept does not exist: report it as dropped, like any other failed attempt.
+      return { ok: false, dropped: [`the candidate could not be kept in the store: ${err instanceof Error ? err.message : String(err)}`] };
+    }
   }
   return { ok: true, candidate: checked.version, stored, changed: checked.changed, why, models: reply.models };
 }

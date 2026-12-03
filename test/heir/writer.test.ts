@@ -116,6 +116,18 @@ describe('the writer', () => {
     expect(r.ok ? '' : r.dropped[0]).toMatch(/no usable reply/);
   });
 
+  it('drops the attempt, instead of throwing, when the store will not keep the candidate', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'heir-writer-'));
+    try {
+      const empty = new BrainStore(root); // the parent was never put here, so nothing can be written from it
+      const r = await writeCandidate({ ...base, ask: reply(goodReply), store: empty });
+      expect(r.ok ? '' : r.dropped[0]).toMatch(/could not be kept/);
+      expect(empty.list()).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('makes no call when the record holds nothing to learn from', async () => {
     let called = false;
     const r = await writeCandidate({
