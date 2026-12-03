@@ -115,5 +115,33 @@ export async function txRecord(
   );
 }
 
+/**
+ * What one native (non-EVM) transaction did. `transactionId` is the SDK's form, 0.0.N@seconds.nanos.
+ */
+export async function nativeTxRecord(
+  network: Network,
+  transactionId: string,
+  timeoutMs = 60_000,
+): Promise<{ consensusAt: string; feeTinybar: bigint; result: string; url: string }> {
+  const m = /^(\d+\.\d+\.\d+)@(\d+)\.(\d+)$/.exec(transactionId);
+  if (!m) throw new Error(`not a transaction id: ${transactionId}`);
+  const path = `transactions/${m[1]}-${m[2]}-${m[3]}`;
+  return poll(
+    `transaction ${transactionId}`,
+    async () => {
+      const body = await getJson(network, path);
+      const tx = (body?.transactions as Record<string, unknown>[] | undefined)?.[0];
+      if (!tx || typeof tx.consensus_timestamp !== 'string') return null;
+      return {
+        consensusAt: tx.consensus_timestamp,
+        feeTinybar: BigInt((tx.charged_tx_fee as number | string | undefined) ?? 0),
+        result: String(tx.result ?? ''),
+        url: `${NETWORKS[network].hashscan}/transaction/${tx.consensus_timestamp}`,
+      };
+    },
+    timeoutMs,
+  );
+}
+
 export const contractUrl = (network: Network, contractId: string): string =>
   `${NETWORKS[network].hashscan}/contract/${contractId}`;

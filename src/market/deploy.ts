@@ -31,7 +31,8 @@ export function readMarketArtifact(): MarketArtifact | null {
 
 /** Compiles the contracts with Foundry so the bytecode deployed is the source in this repository. */
 export function buildMarketArtifact(): MarketArtifact {
-  execFileSync('forge', ['build', '--root', CONTRACTS_DIR], { stdio: ['ignore', 'ignore', 'inherit'] });
+  // Output is captured, not shown: on failure it is part of the error that execFileSync throws.
+  execFileSync('forge', ['build', '--root', CONTRACTS_DIR], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
   const artifact = readMarketArtifact();
   if (!artifact) throw new Error(`forge build left no artifact at ${ARTIFACT}`);
   return artifact;
