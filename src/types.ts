@@ -267,6 +267,8 @@ export type LogMessage =
   | { v: 1; type: 'question'; question: Question } // the agent is unsure and opens a market
   | { v: 1; type: 'answer'; questionId: string; answer: 'yes' | 'no' | 'void'; evidence: Evidence[]; at: string }
   | { v: 1; type: 'handover'; handover: Handover } // a new version takes the seat
+  // A candidate version's decision during its ghost run. It moves no money and is logged beside the live calls.
+  | { v: 1; type: 'ghost-call'; runId: string; version: BrainConfig; call: Call }
   | { v: 1; type: 'proposal'; proposal: Proposal }
   | { v: 1; type: 'challenge'; proposalId: string; reason: string; evidence: Evidence[]; at: string } // from any account
   | { v: 1; type: 'ruling'; proposalId: string; upheld: boolean; note: string; at: string } // from the arbitrator
