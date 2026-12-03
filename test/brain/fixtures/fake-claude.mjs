@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+// A stand-in for the claude CLI, for tests that start a real child process.
+// It refuses what the real CLI refuses: a launch it does not understand, and a private config directory
+// with no login. Which reply it gives is chosen by the model name.
+import { readdirSync } from 'node:fs';
+
+const argv = process.argv.slice(2);
+const flag = (name) => argv.includes(name);
+const valueOf = (name) => (argv.indexOf(name) >= 0 ? argv[argv.indexOf(name) + 1] : undefined);
+const emit = (event) => process.stdout.write(JSON.stringify(event) + '\n');
+
+if (!flag('-p') || valueOf('--output-format') !== 'stream-json' || !flag('--verbose') || valueOf('--json-schema') === undefined) {
+  process.stderr.write('error: this stand-in needs -p, --output-format stream-json, --verbose and --json-schema\n');
+  process.exit(1);
+}
+
+const model = valueOf('--model') ?? 'fake-ok';
+const schema = JSON.parse(valueOf('--json-schema'));
+const tools = valueOf('--tools') === '' ? ['StructuredOutput'] : ['Bash', 'Read', 'StructuredOutput'];
+
+let stdin = '';
+process.stdin.setEncoding('utf8');
+for await (const chunk of process.stdin) stdin += chunk;
+
+if (model === 'fake-garbage') {
+  process.stdout.write('this is not the output you are looking for\n{"type":"resu\n');
+  process.exit(0);
+}
+if (model === 'fake-crash') {
+  process.stderr.write('fatal: something broke\n');
+  process.exit(2);
+}
+
+emit({ type: 'system', subtype: 'init', tools, mcp_servers: [], model });
+
+if (process.env.CLAUDE_CONFIG_DIR && !process.env.CLAUDE_CODE_OAUTH_TOKEN) {
+  emit({ type: 'result', subtype: 'success', is_error: true, api_error: 'no_credential', result: 'Not logged in · Please run /login', modelUsage: {} });
+  process.exit(1);
+}
+if (model === 'fake-hang') {
+  setInterval(() => {}, 1000);
+  await new Promise(() => {});
+}
+if (model === 'fake-limit') {
+  emit({ type: 'result', subtype: 'success', is_error: true, api_error: 'rate_limit', api_error_status: 429, result: 'Usage limit reached', modelUsage: {} });
+  process.exit(1);
+}
+
+const venueId = schema.properties.venueId.enum?.[0] ?? 'none';
+let reason = 'Nothing unusual is on record.';
+if (model === 'fake-report') {
+  // Says what the child can see of the world, so a test can check the launch.
+  const names = Object.keys(process.env).sort().join(',');
+  const config = process.env.CLAUDE_CONFIG_DIR ? readdirSync(process.env.CLAUDE_CONFIG_DIR).length : -1;
+  reason = `env=${names} cwd=${readdirSync(process.cwd()).length} config=${config} stdin=${stdin.length} prompt-in-args=${argv.some((a) => a.includes('owner'))}`;
+}
+const structured = { venueId, word: 'STAY', fractionBps: null, kind: 'security', reason, evidence: [], needsDeepReview: false, unsure: null };
+emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'StructuredOutput', input: structured }] } });
+emit({ type: 'result', subtype: 'success', is_error: false, api_error: null, result: JSON.stringify(structured), structured_output: structured, modelUsage: { [model]: {} }, total_cost_usd: 0 });
