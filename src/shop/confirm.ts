@@ -56,6 +56,17 @@ export function readRecord(record: unknown, sale: Sale): Confirmation | undefine
   };
 }
 
+/**
+ * Picks the payment out of the records the mirror node lists under one transaction id.
+ * Child records (nonce above 0) and scheduled runs share the id, and a transaction submitted
+ * twice leaves a failed duplicate beside the one that went through. The payment is the
+ * top-level, unscheduled record, and the successful one where there are several.
+ */
+export function paymentRecord(records: unknown[]): unknown {
+  const topLevel = records.filter((r) => (field(r, 'nonce') ?? 0) === 0 && field(r, 'scheduled') !== true);
+  return topLevel.find((r) => field(r, 'result') === 'SUCCESS') ?? topLevel[0] ?? records[0];
+}
+
 export interface ConfirmOptions {
   getJson?: GetJson;
   waitMs?: number; // how long to keep asking; the mirror node trails consensus by several seconds
@@ -75,9 +86,7 @@ export function mirrorConfirmer(network: Network, opts: ConfirmOptions = {}): Pa
       try {
         const reply = await getJson(url);
         if (reply.status === 200) {
-          // A scheduled or child record shares the id; the payment is the first record under it.
-          const first = asArray(field(reply.json, 'transactions'))[0];
-          const confirmation = readRecord(first, sale);
+          const confirmation = readRecord(paymentRecord(asArray(field(reply.json, 'transactions'))), sale);
           if (confirmation) return confirmation;
         }
       } catch {

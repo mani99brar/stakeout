@@ -108,6 +108,22 @@ describe('asking the mirror node', () => {
     expect(urls[0]).toBe('https://testnet.mirrornode.hedera.com/api/v1/transactions/0.0.7162784-1796329000-123456789');
   });
 
+  it('reads the payment itself when other records share its transaction id', async () => {
+    const duplicate = { ...hbarRecord, consensus_timestamp: '1796329006.000000001', result: 'DUPLICATE_TRANSACTION', nonce: 0, scheduled: false, transfers: [{ account: '0.0.7162784', amount: -100 }] };
+    const child = { ...hbarRecord, consensus_timestamp: '1796329007.332693105', nonce: 1, scheduled: false, transfers: [{ account: '0.0.9', amount: -5 }, { account: '0.0.5001', amount: 5 }] };
+    const payment = { ...hbarRecord, nonce: 0, scheduled: false };
+    const confirm = mirrorConfirmer('testnet', { getJson: async () => ({ status: 200, json: { transactions: [duplicate, child, payment] } }), sleep: async () => {} });
+    expect(await confirm(sale())).toEqual({
+      consensusAt: new Date(1796329007332).toISOString(),
+      consensusTimestamp: '1796329007.332693104',
+      credited: 40_000_000n,
+      payers: ['0.0.6001'],
+    });
+    // A transaction that only failed is still reported, as a failure, without waiting.
+    const failed = mirrorConfirmer('testnet', { getJson: async () => ({ status: 200, json: { transactions: [{ ...payment, result: 'INSUFFICIENT_ACCOUNT_BALANCE' }] } }), sleep: async () => {} });
+    expect(await failed(sale())).toMatchObject({ credited: 0n, payers: [] });
+  });
+
   it('gives up after the wait, and treats a failing mirror node as "not there yet"', async () => {
     let asked = 0;
     const confirm = mirrorConfirmer('testnet', {
