@@ -4,14 +4,18 @@
 //   STAKEOUT_MARKET_ARBITRATOR=<0.0.N or 0x…> STAKEOUT_MARKET_OWNER=<0.0.N or 0x…> \
 //   npx tsx scripts/market-deploy.ts [--dry-run]
 //
-// The three roles are fixed for good at deployment, so each is looked up on the mirror node and
-// shown before anything is sent.
+// The agent, the arbitrator, the owner and the paying account are named separately. The three
+// roles are fixed for good at deployment, so each is looked up on the mirror node and shown before
+// anything is sent.
 //   STAKEOUT_MARKET_AGENT       the account that opens questions and proposes answers.
-//                               On testnet it defaults to the deploying account.
 //   STAKEOUT_MARKET_ARBITRATOR  the account or contract that rules on challenged answers.
 //   STAKEOUT_MARKET_OWNER       the account that may end a challenge period early.
 //   STAKEOUT_MARKET_DEPLOYER_KEY  keyring entry of the account that pays for the deployment
-//                               (defaults to the agent's entry). The deployer gets no role by paying.
+//                               (defaults to the agent's entry). Paying gives no role.
+//
+// The agent may be left out only on testnet and only when no separate paying account is named:
+// the paying account, which is then the agent's own, becomes the agent. With a separate payer the
+// agent must be named, so a funding account never ends up holding the agent's role.
 //
 // Mainnet. The contract will hold real money, and deploying it there is the owner's step. This script
 // refuses mainnet unless STAKEOUT_MARKET_ALLOW_MAINNET=yes is set, and on mainnet all three roles
@@ -22,6 +26,7 @@ import { netFromEnv, weiToTinybar } from '../src/config.js';
 import { signerFromKeyring } from '../src/hedera.js';
 import { KEY_NAMES } from '../src/keys.js';
 import { buildMarketArtifact, checkRoles, deployMarket, estimateMarketDeploy } from '../src/market/deploy.js';
+import { deployPlan } from '../src/market/rehearsal.js';
 import { ethersMarketPort, relayGasPrice } from '../src/market/evm.js';
 import { balanceTinybar, contractEntity, contractUrl, resolveAccount, txRecord, type ResolvedAccount } from '../src/market/mirror.js';
 
@@ -37,23 +42,18 @@ if (network === 'mainnet' && process.env.STAKEOUT_MARKET_ALLOW_MAINNET !== 'yes'
   process.exit(1);
 }
 
-const want = {
-  agent: process.env.STAKEOUT_MARKET_AGENT,
-  arbitrator: process.env.STAKEOUT_MARKET_ARBITRATOR,
-  owner: process.env.STAKEOUT_MARKET_OWNER,
-};
-if (!want.arbitrator || !want.owner) throw new Error('set STAKEOUT_MARKET_ARBITRATOR and STAKEOUT_MARKET_OWNER (0.0.N or 0x address)');
-if (network === 'mainnet' && !want.agent) throw new Error('on mainnet STAKEOUT_MARKET_AGENT must be named too');
+// Who pays and who holds each role is settled before any key is read.
+const plan = deployPlan(process.env, network, KEY_NAMES.agent);
 
-const deployer = await signerFromKeyring(network, process.env.STAKEOUT_MARKET_DEPLOYER_KEY ?? KEY_NAMES.agent);
+const deployer = await signerFromKeyring(network, plan.payerKey);
 try {
   console.log(`network    ${network}`);
-  console.log(`deployer   ${deployer.accountId} ${deployer.evmAddress}`);
+  console.log(`payer      ${deployer.accountId} ${deployer.evmAddress}${plan.payerNamedApart ? ' (named apart from the agent)' : ''}`);
 
   const resolved: Record<'agent' | 'arbitrator' | 'owner', ResolvedAccount> = {
-    agent: await resolveAccount(network, want.agent ?? deployer.evmAddress),
-    arbitrator: await resolveAccount(network, want.arbitrator),
-    owner: await resolveAccount(network, want.owner),
+    agent: await resolveAccount(network, plan.agent === 'the-payer' ? deployer.evmAddress : plan.agent.account),
+    arbitrator: await resolveAccount(network, plan.arbitrator),
+    owner: await resolveAccount(network, plan.owner),
   };
   for (const [role, r] of Object.entries(resolved)) {
     console.log(`${role.padEnd(11)}${r.accountId} ${r.evmAddress} (${r.kind}${r.keyType ? `, ${r.keyType}` : ''})`);
@@ -66,6 +66,8 @@ try {
     arbitrator: resolved.arbitrator.evmAddress,
     owner: resolved.owner.evmAddress,
   });
+  const payerRoles = (['agent', 'arbitrator', 'owner'] as const).filter((r) => roles[r].toLowerCase() === deployer.evmAddress.toLowerCase());
+  console.log(`           the payer holds ${payerRoles.length === 0 ? 'no role' : `the role of ${payerRoles.join(' and ')}`}`);
 
   const artifact = buildMarketArtifact();
   const gas = await estimateMarketDeploy(deployer.evm, artifact, roles);

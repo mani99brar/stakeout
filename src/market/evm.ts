@@ -194,6 +194,9 @@ export function ethersMarketPort(wallet: Wallet, address: string): MarketPort {
         noPot: bigint;
         paidOut: bigint;
       }>('questions', questionId, ...at);
+      // Read second: the smallest bet is written once, in the transaction that opens the question,
+      // so a question seen as open already has it.
+      const minBet = await read<bigint>('minBetOf', questionId, ...at);
       return {
         closesAt: q.closesAt,
         challengePeriod: q.challengePeriod,
@@ -202,6 +205,7 @@ export function ethersMarketPort(wallet: Wallet, address: string): MarketPort {
         phase: phaseFromCode(q.phase),
         answer: answerFromCode(q.answer),
         refunded: q.refunded,
+        minBet,
         maxBet: q.maxBet,
         reward: q.reward,
         yesPot: q.yesPot,
@@ -214,8 +218,8 @@ export function ethersMarketPort(wallet: Wallet, address: string): MarketPort {
       return read<bigint>('claimable', questionId, account);
     },
 
-    async open({ questionId, closesAt, challengePeriod, maxBet, valueWei }) {
-      const receipt = await sendMarketCall(wallet, address, 'open', [questionId, closesAt, challengePeriod, maxBet], valueWei);
+    async open({ questionId, closesAt, challengePeriod, minBet, maxBet, valueWei }) {
+      const receipt = await sendMarketCall(wallet, address, 'open', [questionId, closesAt, challengePeriod, minBet, maxBet], valueWei);
       return { hash: receipt.hash };
     },
 
