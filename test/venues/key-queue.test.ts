@@ -179,7 +179,7 @@ describe('putting another sender for the same key through the queue', () => {
 
     const venueTx = deferred();
     const venue = queue.run(() => venueTx.promise); // an exit of the same key, still waiting for its receipt
-    const opening = client.open(question, { rewardTinybar: 5_000_000_000n, maxBetTinybar: 10_000_000_000n, challengePeriodSec: 14_400, hbarUsd: 0.1 });
+    const opening = client.open(question, { rewardTinybar: 5_000_000_000n, minBetTinybar: 100_000_000n, maxBetTinybar: 10_000_000_000n, challengePeriodSec: 14_400, hbarUsd: 0.1 });
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(market.sent).toEqual([]); // the checks ran, the send is waiting
     venueTx.resolve();

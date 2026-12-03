@@ -121,7 +121,7 @@ describe('a pool position, from dollars to actions and back', () => {
       startUsd: DOLLARS,
       bookUsd: position.valueUsd,
       positions: [position],
-      usdc,
+      network: 'testnet',
       dollarTokens: [],
       pools: [await pool.poolQuote()],
     });
