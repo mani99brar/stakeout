@@ -11,8 +11,22 @@ export interface TalkTarget {
   protocolIds?: string[]; // DefiLlama ids of the venue's protocol and its token issuers
 }
 
-export function talkWatcher(sources: OffchainSource[], targets: TalkTarget[], paidSources: string[] = []): Watcher {
+export interface TalkMemory {
+  has(key: string): boolean;
+  add(key: string): void;
+}
+
+/**
+ * Sources stamp items with odd times: a hack list dates an entry at midnight of the day it
+ * happened, days before the entry appears. So an item is reported when it is first seen, not when
+ * it is dated. The first look at a source only takes note of what is already there (older than
+ * the window); after that, anything not seen before is new, whatever date it carries.
+ */
+export function talkWatcher(sources: OffchainSource[], targets: TalkTarget[], paidSources: string[] = [], memory?: TalkMemory): Watcher {
   const name = 'talk';
+  const store = new Set<string>();
+  const seen: TalkMemory = memory ?? { has: (k) => store.has(k), add: (k) => void store.add(k) };
+  const baselined = new Set<string>();
   return {
     name,
     async poll(w: WatchWindow): Promise<Signal[]> {
@@ -23,7 +37,15 @@ export function talkWatcher(sources: OffchainSource[], targets: TalkTarget[], pa
       for (const source of allowedSources(sources, paidSources)) {
         let items;
         try {
-          items = (await source.items()).filter((i) => Date.parse(i.at) > since && Date.parse(i.at) <= until);
+          const all = (await source.items()).filter((i) => Date.parse(i.at) <= until);
+          const first = !baselined.has(source.name);
+          baselined.add(source.name);
+          items = all.filter((i) => {
+            const key = `${source.name}:${i.id}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return !first || Date.parse(i.at) > since;
+          });
         } catch (err) {
           failures.push(`${source.name}: ${(err as Error).message}`);
           continue;

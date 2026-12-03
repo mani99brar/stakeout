@@ -1,6 +1,7 @@
 // Venue discovery: turns SaucerSwap's public pool and token lists into VenueRefs.
 import type { Network } from '../config.js';
 import type { VenueRef } from '../types.js';
+import { tidy } from './offchain.js';
 import { isDollarToken, knownToken } from './registry.js';
 import type { Saucer, SaucerPool, SaucerTokenInfo } from './saucerswap.js';
 
@@ -29,7 +30,7 @@ export function parseVenueId(venueId: string): { kind: 'pool' | 'token'; entity:
 export function displaySymbol(network: Network, t: Pick<SaucerTokenInfo, 'id' | 'symbol'>): string {
   const known = knownToken(network, t.id);
   if (known) return known.symbol === 'WHBAR' ? 'HBAR' : known.symbol;
-  return t.symbol;
+  return tidy(t.symbol, 24);
 }
 
 export function poolToVenue(network: Network, p: SaucerPool): VenueRef {

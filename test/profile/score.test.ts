@@ -143,6 +143,18 @@ describe('a frozen or drained venue grades D, with the evidence shown', () => {
     expect(scoreVenue(healthyPool({ tokens: [near, whbar()] }), T).forcedD).toBe(false);
   });
 
+  it('does not grade D on the exchange\'s own dollar figure alone', () => {
+    // No outside reference price: the exchange's figure has shown wild values before.
+    const odd = token(USDT0, 'USDT0', { dollar: true, priceUsd: 0.69 });
+    const venue: VenueRef = { ...poolVenue, tokens: [USDT0, WHBAR] };
+    const reserves = [{ tokenId: USDT0, amount: 850_000_000_000n, frozen: false, kycRevoked: false, associated: true }, pool().reserves[1]!];
+    const p = scoreVenue(healthyPool({ venue, tokens: [odd, whbar()], pool: pool({ reserves }) }), T);
+    expect(p.forcedD).toBe(false);
+    const f = factor(p, 'peg', 'unconfirmed')!;
+    expect(f.concern).toBe('high');
+    expect(f.finding).toContain('No outside reference price confirms it');
+  });
+
   it('token whose issuer was exploited and never recovered', () => {
     const lend: LlamaProtocol = { id: '5287', name: 'Bonzo Lend', slug: 'bonzo-lend', address: 'hedera:0x00000000000000000000000000000000007e545e', category: 'Lending', chains: ['Hedera'], audits: '2', parentProtocol: 'parent#bonzo-finance', tvl: 0, change_1d: null, change_7d: null };
     const vaults: LlamaProtocol = { ...lend, id: '6000', name: 'Bonzo Vaults', slug: 'bonzo-vaults', tvl: 195_000 };

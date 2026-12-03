@@ -460,6 +460,7 @@ function peg(f: VenueFacts): { finding?: Finding; worstDollarDevPct: number } {
   let worst = 0;
   let security = 0;
   let blocking = false;
+  let unconfirmed = false;
   for (const t of f.tokens.filter((x) => x.dollar)) {
     const price = t.refPrice?.priceUsd ?? usablePrice(t);
     const src = t.refPrice ? 'DefiLlama\'s reference price' : 'the exchange\'s own pool price';
@@ -470,6 +471,14 @@ function peg(f: VenueFacts): { finding?: Finding; worstDollarDevPct: number } {
       continue;
     }
     const dev = Math.abs(price - 1) * 100;
+    if (dev > PEG_LEAVE_PCT && !t.refPrice) {
+      // The exchange's own dollar figure is a pool price times a reference rate and has shown
+      // wild values before. Alone it is a warning, not a verdict.
+      security += 20;
+      unconfirmed = true;
+      lines.push(`${t.symbol} (${t.id}) is meant to be a dollar and shows $${price.toFixed(4)} by ${src}, ${pct(dev)} off. No outside reference price confirms it, so this is unconfirmed.`);
+      continue;
+    }
     worst = Math.max(worst, dev);
     if (dev > PEG_LEAVE_PCT) {
       blocking = true;
@@ -515,7 +524,7 @@ function peg(f: VenueFacts): { finding?: Finding; worstDollarDevPct: number } {
   }
   if (lines.length === 0) return { worstDollarDevPct: worst };
   return {
-    finding: { factor: { key: 'peg', finding: lines.join(' '), concern: blocking ? 'blocking' : concernFromPoints(security, [5, 15, 100]), evidence: dedupe(evidence) }, security: blocking ? 100 : security },
+    finding: { factor: { key: 'peg', finding: lines.join(' '), concern: blocking ? 'blocking' : unconfirmed ? 'high' : concernFromPoints(security, [5, 15, 100]), evidence: dedupe(evidence) }, security: blocking ? 100 : security },
     worstDollarDevPct: worst,
   };
 }

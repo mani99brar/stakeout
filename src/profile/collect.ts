@@ -9,7 +9,7 @@ import { parseVenueId } from '../watch/discover.js';
 import { decodeMirrorKey, type KeyShape } from '../watch/hedera-key.js';
 import { toBig } from '../watch/http.js';
 import { idFromLongZero, type Mirror, type MirrorToken } from '../watch/mirror.js';
-import { allowedSources, isNegative, itemsAbout, type OffchainItem, type OffchainSource } from '../watch/offchain.js';
+import { allowedSources, isNegative, itemsAbout, tidy, type OffchainItem, type OffchainSource } from '../watch/offchain.js';
 import { isDollarToken, knownToken, SAUCERSWAP_V2 } from '../watch/registry.js';
 import type { DayBar, Saucer, SaucerTokenInfo } from '../watch/saucerswap.js';
 import { hacksFor, networkHacks, protocolsForToken, type DefiLlama, type LlamaHack, type LlamaProtocol } from '../watch/sources/defillama.js';
@@ -131,11 +131,14 @@ class Collector {
     const keys = {} as Record<KeyRole, HolderFacts>;
     for (const role of KEY_ROLES) keys[role] = await this.holder(decodeMirrorKey(mt[TOKEN_KEY_FIELD[role]] as MirrorToken['admin_key']));
     const dollar = isDollarToken(network, id);
-    const linked = protocolsForToken(protocols, id, known?.llamaSlugs ?? []);
+    // DefiLlama's listings and prices are keyed by mainnet addresses; a testnet id that happens to
+    // share a number with a mainnet token must not inherit its issuer or its price.
+    const onMainnet = network === 'mainnet';
+    const linked = onMainnet ? protocolsForToken(protocols, id, known?.llamaSlugs ?? []) : [];
     const facts: TokenFacts = {
       id,
-      symbol: known?.symbol ?? mt.symbol,
-      name: mt.name,
+      symbol: known?.symbol ?? tidy(mt.symbol, 24),
+      name: tidy(mt.name, 60),
       decimals: Number(mt.decimals),
       url: mirror.tokenUrl(id),
       apiUrl: mirror.tokenApiUrl(id),
@@ -154,7 +157,7 @@ class Collector {
       talkWords: known?.talk ?? derivedTalkWords(mt, linked),
     };
     if (listed && Number.isFinite(listed.priceUsd) && listed.priceUsd > 0) facts.priceUsd = listed.priceUsd;
-    if (dollar) {
+    if (dollar && onMainnet) {
       try {
         const ref = (await llama.hederaPrices([id])).get(id);
         if (ref && ref.confidence >= 0.9) facts.refPrice = { priceUsd: ref.price, url: llama.priceUrl([id]), at: ref.at };
@@ -337,7 +340,7 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
   for (const id of venue.tokens) tokens.push(await c.token(id, listed.get(id), protocols, !isPool || !isDollarToken(venue.network, id)));
   const pool = isPool ? await c.pool(venue) : undefined;
 
-  const venueProtocols = isPool ? protocols.filter((p) => (SAUCERSWAP_V2.llamaSlugs as readonly string[]).includes(p.slug)) : [];
+  const venueProtocols = isPool && venue.network === 'mainnet' ? protocols.filter((p) => (SAUCERSWAP_V2.llamaSlugs as readonly string[]).includes(p.slug)) : [];
   const allProtocols = [...venueProtocols, ...tokens.flatMap((t) => t.protocols)];
   const words = [...new Set([...(isPool ? SAUCERSWAP_V2.talk : []), ...tokens.flatMap((t) => t.talkWords)])];
   const talk = await readTalk(r, words, allProtocols, hacks, nowMs);

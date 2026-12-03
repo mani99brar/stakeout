@@ -165,6 +165,41 @@ describe('profile of a dollar-to-dollar pool', () => {
   });
 });
 
+describe('profile on testnet', () => {
+  it('does not borrow mainnet prices or issuers for testnet ids', async () => {
+    const TUSDC = '0.0.5449';
+    const TWHBAR = '0.0.15058';
+    const TPOOL = '0.0.9283328';
+    const bar = (i: number) => ({ startTimestampSeconds: Date.parse('2026-12-03T00:00:00Z') / 1000 - (12 - i) * 86_400, timestampSeconds: 0, close: 20, closeUsd: 0.05, volumeUsd: '120', tvlUsd: '40000', liquidityUsd: '40000' });
+    const net = fakeNet([
+      when(['test-api.saucerswap.finance/v2/pools/conversionRates/7'], Array.from({ length: 12 }, (_, i) => bar(i))),
+      when(['test-api.saucerswap.finance/tokens/prices/'], Array.from({ length: 12 }, (_, i) => bar(i))),
+      when(['test-api.saucerswap.finance/v2/pools/'], [{ id: 7, contractId: TPOOL, tokenA: { id: TUSDC, name: 'USD Coin', symbol: 'USDC', decimals: 6, priceUsd: 1 }, tokenB: { id: TWHBAR, name: 'WHBAR', symbol: 'HBAR', decimals: 8, priceUsd: 0.05 }, amountA: '20000000000', amountB: '40000000000000', fee: 3000, sqrtRatioX96: String(BigInt(Math.round(Math.sqrt(2000) * 2 ** 48)) * 2n ** 48n), tickCurrent: 76012, liquidity: '1930000000000' }]),
+      when(['test-api.saucerswap.finance/tokens/'], [{ id: TUSDC, name: 'USD Coin', symbol: 'USDC', decimals: 6, priceUsd: 1 }, { id: TWHBAR, name: 'WHBAR', symbol: 'HBAR', decimals: 8, priceUsd: 0.05 }]),
+      when([`testnet.mirrornode.hedera.com/api/v1/tokens/${TUSDC}`], tokenRecord(TUSDC, 'USDC', { admin_key: KEYS.single, supply_key: KEYS.single })),
+      when([`testnet.mirrornode.hedera.com/api/v1/tokens/${TWHBAR}`], tokenRecord(TWHBAR, 'WHBAR', { decimals: '8' })),
+      when(['/state'], { state: [], links: { next: null } }),
+      when([`/api/v1/contracts/${TPOOL}`], { contract_id: TPOOL, evm_address: longZero(TPOOL), deleted: false, admin_key: contractKeyOf(TPOOL), created_timestamp: '1.0', runtime_bytecode: '0x60' }),
+      when([`/api/v1/accounts/${TPOOL}/tokens`], { tokens: [{ token_id: TUSDC, balance: 20_000_000_000, freeze_status: 'NOT_APPLICABLE', kyc_status: 'NOT_APPLICABLE' }, { token_id: TWHBAR, balance: 40_000_000_000_000, freeze_status: 'NOT_APPLICABLE', kyc_status: 'NOT_APPLICABLE' }], links: { next: null } }),
+      // DefiLlama lists a mainnet protocol at the address a testnet id would map to, and prices it.
+      when(['api.llama.fi/protocols'], [{ id: '1', name: 'Mainnet Thing', slug: 'mainnet-thing', address: `hedera:${TUSDC}`, category: 'Dexs', chains: ['Hedera'], audits: '0', tvl: 0, change_1d: null, change_7d: null }]),
+      when(['api.llama.fi/hacks'], [{ date: 1795000000, name: 'Mainnet Thing', classification: 'x', technique: 'y', amount: 5_000_000, chain: ['Hedera'], defillamaId: '1' }]),
+      when(['coins.llama.fi'], { coins: { [`hedera:${longZero(TUSDC)}`]: { price: 0.31, timestamp: 1796299000, confidence: 0.99 } } }),
+      when(['status.hedera.com/api/v2/incidents.json'], { incidents: [] }),
+      when(['/rss'], '<rss></rss>'),
+    ]);
+    const readers = makeReaders('testnet', { http: net.http, now: () => net.clock.now });
+    const venue = findVenue(await discoverVenues(readers.saucer), TPOOL)!;
+    expect(venue).toMatchObject({ id: `hedera:saucerswap-v2:${TPOOL}`, network: 'testnet', exposure: 'moving' });
+    const p = await profile(venue, readers);
+    expect(net.calls.some((c) => c.url.includes('coins.llama.fi'))).toBe(false);
+    expect(p.factors.some((f) => f.finding.includes('Mainnet Thing'))).toBe(false);
+    expect(p.forcedD).toBe(false);
+    expect(p.factors.find((f) => f.key === 'depth')!.concern).toBe('high'); // $40k of test liquidity is thin, and said so
+    expect(p.factors.find((f) => f.key === 'token-admin-keys' && f.finding.includes('USDC'))!.concern).toBe('high');
+  });
+});
+
 describe('hasSelector', () => {
   it('finds a function selector pushed in bytecode', () => {
     const pause = keccak('pause()').slice(0, 10);

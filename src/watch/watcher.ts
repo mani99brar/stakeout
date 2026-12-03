@@ -32,6 +32,18 @@ export function targetFor(venue: VenueRef, keyHolderContracts: string[] = []): W
   };
 }
 
+/**
+ * The window for the next poll. The mirror node shows a record 5 to 10 seconds after consensus,
+ * so a window that starts exactly where the last one ended can miss a record that landed in
+ * between. Each window therefore reaches back over the end of the one before; ids are built from
+ * the record, so `SeenSignals` drops what was already reported.
+ */
+export function nextWindow(lastUntil: string | undefined, nowMs: number, opts: { overlapMs?: number; firstLookbackMs?: number } = {}): WatchWindow {
+  const overlap = opts.overlapMs ?? 60_000;
+  const since = lastUntil === undefined ? nowMs - (opts.firstLookbackMs ?? 10 * 60_000) : Date.parse(lastUntil) - overlap;
+  return { since: new Date(since).toISOString(), until: new Date(nowMs).toISOString() };
+}
+
 /** Remembers which signal ids were already handed on. */
 export class SeenSignals {
   private readonly seen = new Set<string>();

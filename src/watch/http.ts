@@ -31,6 +31,7 @@ export const DEFAULT_HOST_RULES: [string, HostRule][] = [
   ['status.hedera.com', { minGapMs: 1_000, ttlMs: 60_000 }],
 ];
 const FALLBACK_RULE: HostRule = { minGapMs: 1_000, ttlMs: 10 * 60_000 };
+const MAX_MEMORY_ENTRIES = 500;
 
 export interface HttpOptions {
   fetch?: typeof fetch;
@@ -127,7 +128,8 @@ export class Http {
     const running = this.inFlight.get(key);
     if (running) return running;
     const p = this.throttled(url, body, rule).then((text) => {
-      this.writeCache(key, text);
+      // A poll for "what is new" asks a fresh URL every time; keeping those would grow without limit.
+      if (ttl > 0) this.writeCache(key, text);
       return text;
     });
     this.inFlight.set(key, p);
@@ -197,7 +199,13 @@ export class Http {
 
   private writeCache(key: string, text: string): void {
     const entry: CacheEntry = { at: this.now(), text };
+    this.memory.delete(key);
     this.memory.set(key, entry);
+    // Oldest answers go first once the memory cache is full.
+    for (const old of this.memory.keys()) {
+      if (this.memory.size <= MAX_MEMORY_ENTRIES) break;
+      this.memory.delete(old);
+    }
     if (!this.cacheDir) return;
     try {
       const file = join(this.cacheDir, `${key}.json`);

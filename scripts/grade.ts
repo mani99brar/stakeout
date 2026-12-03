@@ -81,9 +81,15 @@ if (external) {
     if (!asJson) console.log(`Reading ${network} (read-only). ${found.pools.length} V2 pools and ${found.tokens.length} pool tokens listed.`);
     const facts = [];
     for (const v of venues) {
-      const f = await collectFacts(v, readers);
-      facts.push(f);
-      print(scoreVenue(f, DEFAULT_THRESHOLDS));
+      try {
+        const f = await collectFacts(v, readers);
+        facts.push(f);
+        print(scoreVenue(f, DEFAULT_THRESHOLDS));
+      } catch (err) {
+        // One venue that cannot be read must not hide the others.
+        process.exitCode = 1;
+        console.error(`\ncould not profile ${v.id} (${v.name}): ${(err as Error).message}`);
+      }
     }
     const minutes = valueOf('--signals');
     const from = valueOf('--signals-from');

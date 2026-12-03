@@ -2,7 +2,7 @@
 // titles, links, dates and summaries and nothing else, and it treats every byte as data.
 import { createHash } from 'node:crypto';
 import type { Http } from '../http.js';
-import type { OffchainItem, OffchainSource } from '../offchain.js';
+import { tidy, type OffchainItem, type OffchainSource } from '../offchain.js';
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
@@ -43,7 +43,7 @@ export function parseFeed(xml: string): FeedEntry[] {
   const blocks = [...xml.matchAll(/<(item|entry)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/gi)].map((m) => m[2] ?? '');
   const out: FeedEntry[] = [];
   for (const b of blocks) {
-    const title = clean(tag(b, 'title'));
+    const title = tidy(clean(tag(b, 'title')), 200);
     const url = clean(tag(b, 'link')) || clean(atomLink(b));
     const when = clean(tag(b, 'pubDate')) || clean(tag(b, 'updated')) || clean(tag(b, 'published')) || clean(tag(b, 'dc:date'));
     const ms = Date.parse(when);

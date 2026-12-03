@@ -7,7 +7,7 @@ import { paidOut, reservesWatcher } from '../../src/watch/reserves.js';
 import { statusWatcher } from '../../src/watch/status.js';
 import { supplyWatcher } from '../../src/watch/supply.js';
 import { justBefore, keyChanges, tokenAdminWatcher } from '../../src/watch/token-admin.js';
-import { runWatchers, SeenSignals, targetFor } from '../../src/watch/watcher.js';
+import { nextWindow, runWatchers, SeenSignals, targetFor } from '../../src/watch/watcher.js';
 import type { MirrorToken } from '../../src/watch/mirror.js';
 import { id as keccak } from 'ethers';
 import { fakeNet, KEYS, tokenRecord, txRecord, when, type Route } from './fake.js';
@@ -288,6 +288,14 @@ describe('status watcher', () => {
     ]);
     expect(out[0]!.venueId).toBeUndefined();
     expect(out[0]!.evidence[0]!.url).toBe('https://stspg.io/abc');
+  });
+});
+
+describe('nextWindow', () => {
+  it('reaches back over the end of the last window, because the mirror node lags', () => {
+    const now = Date.parse('2026-12-03T12:05:00Z');
+    expect(nextWindow('2026-12-03T12:00:00.000Z', now)).toEqual({ since: '2026-12-03T11:59:00.000Z', until: '2026-12-03T12:05:00.000Z' });
+    expect(nextWindow(undefined, now)).toEqual({ since: '2026-12-03T11:55:00.000Z', until: '2026-12-03T12:05:00.000Z' });
   });
 });
 

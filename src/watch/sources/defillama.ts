@@ -3,7 +3,7 @@
 // here is built from the list endpoints, fetched at most once an hour.
 import { longZero } from '../../config.js';
 import type { Http } from '../http.js';
-import type { OffchainItem, OffchainSource } from '../offchain.js';
+import { tidy, type OffchainItem, type OffchainSource } from '../offchain.js';
 
 export interface LlamaHack {
   date: number; // unix seconds
@@ -41,13 +41,25 @@ export const protocolPage = (slug: string): string => `https://defillama.com/pro
 export class DefiLlama {
   constructor(readonly http: Http) {}
 
-  hacks(): Promise<LlamaHack[]> {
-    return this.http.getJson<LlamaHack[]>(HACKS_URL);
+  private parsed = new Map<string, { at: number; rows: Promise<unknown[]> }>();
+
+  // The lists are large; parse each at most once every ten minutes per reader.
+  private list<T>(url: string, ttlMs: number, shape: (row: T) => T): Promise<T[]> {
+    const hit = this.parsed.get(url);
+    if (hit && Date.now() - hit.at < 10 * 60_000) return hit.rows as Promise<T[]>;
+    const rows = this.http.getJson<T[]>(url, { ttlMs }).then((all) => (Array.isArray(all) ? all.map(shape) : []));
+    this.parsed.set(url, { at: Date.now(), rows });
+    rows.catch(() => this.parsed.delete(url));
+    return rows;
   }
 
-  /** Every listed protocol with its current locked value. About 10 MB; cached for six hours. */
+  hacks(): Promise<LlamaHack[]> {
+    return this.list<LlamaHack>(HACKS_URL, 60 * 60_000, (h) => ({ ...h, name: tidy(h.name, 80), classification: h.classification ? tidy(h.classification, 60) : null, technique: h.technique ? tidy(h.technique, 80) : null }));
+  }
+
+  /** Every listed protocol with its current locked value. About 10 MB; fetched at most every six hours. */
   protocols(): Promise<LlamaProtocol[]> {
-    return this.http.getJson<LlamaProtocol[]>(PROTOCOLS_URL, { ttlMs: 6 * 60 * 60_000 });
+    return this.list<LlamaProtocol>(PROTOCOLS_URL, 6 * 60 * 60_000, (p) => ({ ...p, name: tidy(p.name, 80), chains: Array.isArray(p.chains) ? p.chains : [] }));
   }
 
   feesUrl(slug: string): string {

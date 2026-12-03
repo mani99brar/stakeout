@@ -3,6 +3,20 @@
 // costs money is skipped unless the owner's leash names it.
 import type { Evidence } from '../types.js';
 
+/**
+ * Text that came from outside (a feed title, a token's self-chosen symbol, an incident name) is
+ * quoted in findings and signals that a model later reads. It is kept as plain, short data:
+ * control characters and markup brackets are dropped, whitespace collapsed, length capped.
+ */
+export function tidy(text: unknown, max = 160): string {
+  const s = String(text ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202f\u2066-\u2069]/g, ' ')
+    .replace(/[<>`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
 export interface OffchainItem {
   id: string; // stable within its source: a guid, a record id, or a hash of the link
   source: string;

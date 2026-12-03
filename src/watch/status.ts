@@ -2,6 +2,7 @@
 import type { Network } from '../config.js';
 import type { Signal } from '../types.js';
 import type { Http } from './http.js';
+import { tidy } from './offchain.js';
 import type { Watcher, WatchWindow } from './watcher.js';
 
 export interface StatusIncident {
@@ -42,11 +43,13 @@ export async function readStatus(http: Http, network: Network): Promise<StatusIn
     http.getJson<{ scheduled_maintenances: StatusIncident[] }>(MAINTENANCE).catch(() => ({ scheduled_maintenances: [] as StatusIncident[] })),
   ]);
   const seen = new Set<string>();
-  return [...a.incidents, ...b.scheduled_maintenances].filter((i) => {
-    if (seen.has(i.id) || !concerns(i, network)) return false;
-    seen.add(i.id);
-    return true;
-  });
+  return [...a.incidents, ...b.scheduled_maintenances]
+    .filter((i) => {
+      if (seen.has(i.id) || !concerns(i, network)) return false;
+      seen.add(i.id);
+      return true;
+    })
+    .map((i) => ({ ...i, name: tidy(i.name, 120), status: tidy(i.status, 30), impact: tidy(i.impact, 30) }));
 }
 
 function severity(i: StatusIncident): Signal['severity'] {

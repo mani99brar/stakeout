@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -66,6 +66,15 @@ describe('Http', () => {
     expect(await net.http.postJson(url, { data: '0xbb' })).toEqual({ result: '0x02' });
     await net.http.postJson(url, { data: '0xaa' });
     expect(net.calls).toHaveLength(2);
+  });
+
+  it('keeps nothing from a request that asked for a fresh answer', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stakeout-cache-'));
+    const net = fakeNet([when(['/api/v1/transactions'], { transactions: [] })], { cacheDir: dir });
+    for (let i = 0; i < 5; i++) await net.http.getJson(`https://mainnet-public.mirrornode.hedera.com/api/v1/transactions?timestamp=gt:${i}`, { ttlMs: 0 });
+    expect(readdirSync(dir)).toEqual([]);
+    await net.http.getJson('https://mainnet-public.mirrornode.hedera.com/api/v1/transactions?timestamp=gt:0', { ttlMs: 0 });
+    expect(net.calls).toHaveLength(6);
   });
 
   it('reuses answers from disk across instances', async () => {
