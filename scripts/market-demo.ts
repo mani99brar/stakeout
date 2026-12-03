@@ -8,6 +8,9 @@
 // memory for this run: each is funded with 1 HBAR, bets, and at the end sends what it has left back
 // to the agent. Their keys are never written anywhere and are gone when the script ends.
 //
+// With --void the run has no bettors: the agent opens a question, proposes VOID, and collects its
+// reward back once the question is settled.
+//
 // Everything the agent does goes through src/market/client.ts, so this run is also the client's
 // test against the real network. Testnet only.
 import { randomBytes } from 'node:crypto';
@@ -27,9 +30,11 @@ const BET_YES = (3n * HBAR) / 10n;
 const BET_NO = (2n * HBAR) / 10n;
 const REWARD = HBAR / 10n;
 const MAX_BET = HBAR / 2n;
-const BETTING_SEC = Number(process.env.STAKEOUT_MARKET_DEMO_BETTING_SEC ?? 150);
+const voidRun = process.argv.includes('--void');
+const BETTING_SEC = Number(process.env.STAKEOUT_MARKET_DEMO_BETTING_SEC ?? (voidRun ? 45 : 150));
 const CHALLENGE_SEC = Number(process.env.STAKEOUT_MARKET_DEMO_CHALLENGE_SEC ?? 30);
-const NEEDED = 6n * HBAR; // funding, account creation fees, the reward and gas, with room to spare
+// Funding, account creation fees, the reward and gas, with room to spare. A void run only pays gas.
+const NEEDED = voidRun ? 1n * HBAR : 6n * HBAR;
 
 const hbar = (tinybar: bigint): string => {
   const sign = tinybar < 0n ? '-' : '';
@@ -102,8 +107,8 @@ try {
     .staticCall(hexlify(randomBytes(32)), probeCloses, BigInt(CHALLENGE_SEC), MAX_BET, { value: tinybarToWei(REWARD) });
   console.log('preflight  an open call from the agent would succeed');
 
-  step('Two throwaway bettors, 1 HBAR each');
-  for (const name of ['bettor A', 'bettor B']) {
+  if (!voidRun) step('Two throwaway bettors, 1 HBAR each');
+  for (const name of voidRun ? [] : ['bettor A', 'bettor B']) {
     const wallet = new Wallet(hexlify(randomBytes(32)), provider);
     const b: (typeof bettors)[number] = { name, wallet };
     bettors.push(b);
@@ -128,7 +133,9 @@ try {
   const draft: Question = {
     id: `demo-${opensAt}`,
     venueId: `hedera:testnet:market-demo`,
-    text: 'Demo on testnet: is the answer to this demo question YES? (It is: the answer was fixed when the question was written.)',
+    text: voidRun
+      ? 'Demo on testnet: a question with no answer, opened to be voided.'
+      : 'Demo on testnet: is the answer to this demo question YES? (It is: the answer was fixed when the question was written.)',
     opensAt: iso(opensAt),
     closesAt: iso(closesAt),
     settlesBy: 'the text of this question',
@@ -148,35 +155,38 @@ try {
   console.log(`closes     ${question.closesAt}  (challenge period ${CHALLENGE_SEC}s, largest bet ${hbar(MAX_BET)}, reward ${hbar(REWARD)})`);
   console.log(`rule       leave if YES closes at ${question.rule.leaveIfYesPctAtLeast}% or more`);
 
-  step('Bets');
-  const [a, b] = bettors as [(typeof bettors)[number], (typeof bettors)[number]];
-  const betA = await sendMarketCall(a.wallet, address, 'bet', [key, true], tinybarToWei(BET_YES));
-  evmTxs.push({ label: `bettor A bets ${hbar(BET_YES)} on YES`, hash: betA.hash });
-  const betB = await sendMarketCall(b.wallet, address, 'bet', [key, false], tinybarToWei(BET_NO));
-  evmTxs.push({ label: `bettor B bets ${hbar(BET_NO)} on NO`, hash: betB.hash });
-  let pots = await client.pots(question);
-  console.log(`pots       YES ${hbar(pots.yes)}  NO ${hbar(pots.no)}  reward ${hbar(pots.reward)}`);
-  console.log(`verdict    ${JSON.stringify(marketVerdict(question, pots))}`);
-  try {
-    await client.propose(question, 'yes', [{ what: 'too early', url: contractUrl(network, market.accountId) }]);
-    throw new Error('the client let the agent propose while betting was open');
-  } catch (err) {
-    if (!(err instanceof Error) || !/betting on question/.test(err.message)) throw err;
-    console.log(`refused    ${err.message}`);
+  if (!voidRun) {
+    step('Bets');
+    const [a, b] = bettors as [(typeof bettors)[number], (typeof bettors)[number]];
+    const betA = await sendMarketCall(a.wallet, address, 'bet', [key, true], tinybarToWei(BET_YES));
+    evmTxs.push({ label: `bettor A bets ${hbar(BET_YES)} on YES`, hash: betA.hash });
+    const betB = await sendMarketCall(b.wallet, address, 'bet', [key, false], tinybarToWei(BET_NO));
+    evmTxs.push({ label: `bettor B bets ${hbar(BET_NO)} on NO`, hash: betB.hash });
+    const openPots = await client.pots(question);
+    console.log(`pots       YES ${hbar(openPots.yes)}  NO ${hbar(openPots.no)}  reward ${hbar(openPots.reward)}`);
+    console.log(`verdict    ${JSON.stringify(marketVerdict(question, openPots))}`);
+    try {
+      await client.propose(question, 'yes', [{ what: 'too early', url: contractUrl(network, market.accountId) }]);
+      throw new Error('the client let the agent propose while betting was open');
+    } catch (err) {
+      if (!(err instanceof Error) || !/betting on question/.test(err.message)) throw err;
+      console.log(`refused    ${err.message}`);
+    }
   }
 
   step('Betting closes');
   await waitForChainTime(closesAt, 'the close');
-  pots = await client.pots(question);
+  const pots = await client.pots(question);
   const verdict = marketVerdict(question, pots);
   console.log(`pots       YES ${hbar(pots.yes)}  NO ${hbar(pots.no)}  (closed: ${pots.bettingClosed})`);
   console.log(`verdict    ${JSON.stringify(verdict)}`);
 
-  step('The agent proposes YES');
-  const proposed = await client.propose(question, 'yes', [
-    { what: 'The question states its own answer; this market is a rehearsal.', url: contractUrl(network, market.accountId) },
+  const answer = voidRun ? 'void' : 'yes';
+  step(`The agent proposes ${answer.toUpperCase()}`);
+  const proposed = await client.propose(question, answer, [
+    { what: 'This market is a rehearsal with test coins; its answer was fixed when the question was written.', url: contractUrl(network, market.accountId) },
   ]);
-  evmTxs.push({ label: 'agent proposes YES', hash: proposed.tx.hash });
+  evmTxs.push({ label: `agent proposes ${answer.toUpperCase()}`, hash: proposed.tx.hash });
   console.log(`proposal   ${JSON.stringify(proposed.proposal)}`);
   try {
     await client.finalize(question);
@@ -198,31 +208,44 @@ try {
   console.log(`final      answer ${state.answer}, refunded ${state.refunded}`);
 
   step('Claims');
-  const owedA = await port.claimable(key, a.wallet.address);
-  const owedB = await port.claimable(key, b.wallet.address);
-  console.log(`owed       bettor A ${hbar(owedA)}, bettor B ${hbar(owedB)}, agent ${hbar(await port.claimable(key, agent.evmAddress))}`);
-  const claimA = await sendMarketCall(a.wallet, address, 'claim', [key]);
-  const paidA = BigInt(eventArgs(a.wallet, address, claimA, 'Claimed').amount as bigint);
-  evmTxs.push({ label: `bettor A claims ${hbar(paidA)}`, hash: claimA.hash });
-  const agentClaim = await client.claim(question);
-  console.log(`paid       bettor A ${hbar(paidA)}; the agent claimed ${hbar(agentClaim.amount)}${agentClaim.tx ? '' : ' (nothing owed, nothing sent)'}`);
-  try {
-    await marketContract(b.wallet, address).getFunction('claim').staticCall(key);
-    throw new Error('the losing bettor could claim');
-  } catch (err) {
-    if (!isCallException(err)) throw err;
-    console.log(`refused    a claim by the losing bettor would revert${err.revert ? ` (${err.revert.name})` : ''}`);
+  const [a, b] = bettors;
+  let expectedPaidOut: bigint;
+  if (a && b) {
+    const owedA = await port.claimable(key, a.wallet.address);
+    const owedB = await port.claimable(key, b.wallet.address);
+    console.log(`owed       bettor A ${hbar(owedA)}, bettor B ${hbar(owedB)}, agent ${hbar(await port.claimable(key, agent.evmAddress))}`);
+    const claimA = await sendMarketCall(a.wallet, address, 'claim', [key]);
+    const paidA = BigInt(eventArgs(a.wallet, address, claimA, 'Claimed').amount as bigint);
+    evmTxs.push({ label: `bettor A claims ${hbar(paidA)}`, hash: claimA.hash });
+    const agentClaim = await client.claim(question);
+    console.log(`paid       bettor A ${hbar(paidA)}; the agent claimed ${hbar(agentClaim.amount)}${agentClaim.tx ? '' : ' (nothing owed, nothing sent)'}`);
+    try {
+      await marketContract(b.wallet, address).getFunction('claim').staticCall(key);
+      throw new Error('the losing bettor could claim');
+    } catch (err) {
+      if (!isCallException(err)) throw err;
+      console.log(`refused    a claim by the losing bettor would revert${err.revert ? ` (${err.revert.name})` : ''}`);
+    }
+    if (paidA !== BET_YES + BET_NO + REWARD) throw new Error(`the winner was paid ${paidA}, expected ${BET_YES + BET_NO + REWARD}`);
+    expectedPaidOut = paidA;
+  } else {
+    console.log(`owed       agent ${hbar(await port.claimable(key, agent.evmAddress))}`);
+    const agentClaim = await client.claim(question);
+    if (!agentClaim.tx) throw new Error('the agent was owed its reward back and nothing was sent');
+    evmTxs.push({ label: `agent claims its reward back (${hbar(agentClaim.amount)})`, hash: agentClaim.tx.hash });
+    console.log(`paid       the agent ${hbar(agentClaim.amount)}`);
+    if (agentClaim.amount !== REWARD) throw new Error(`the agent was paid ${agentClaim.amount}, expected ${REWARD}`);
+    expectedPaidOut = REWARD;
   }
   state = await client.state(question);
-  for (let i = 0; i < 10 && state.paidOut !== paidA; i++) {
+  for (let i = 0; i < 10 && state.paidOut !== expectedPaidOut; i++) {
     await sleep(2000);
     state = await client.state(question);
   }
   const paidIn = state.yesPot + state.noPot + state.reward;
   console.log(`books      paid in ${hbar(paidIn)}, paid out ${hbar(state.paidOut)}, left for this question ${hbar(paidIn - state.paidOut)}`);
-  if (paidA !== BET_YES + BET_NO + REWARD) throw new Error(`the winner was paid ${paidA}, expected ${BET_YES + BET_NO + REWARD}`);
 
-  step('The bettors return what they have left');
+  if (!voidRun) step('The bettors return what they have left');
   await sweep();
   bettors.length = 0;
 

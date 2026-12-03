@@ -47,8 +47,8 @@ if (network === 'mainnet' && !want.agent) throw new Error('on mainnet STAKEOUT_M
 
 const deployer = await signerFromKeyring(network, process.env.STAKEOUT_MARKET_DEPLOYER_KEY ?? KEY_NAMES.agent);
 try {
-  console.log(`network   ${network}`);
-  console.log(`deployer  ${deployer.accountId} ${deployer.evmAddress}`);
+  console.log(`network    ${network}`);
+  console.log(`deployer   ${deployer.accountId} ${deployer.evmAddress}`);
 
   const resolved: Record<'agent' | 'arbitrator' | 'owner', ResolvedAccount> = {
     agent: await resolveAccount(network, want.agent ?? deployer.evmAddress),
@@ -56,9 +56,9 @@ try {
     owner: await resolveAccount(network, want.owner),
   };
   for (const [role, r] of Object.entries(resolved)) {
-    console.log(`${role.padEnd(10)}${r.accountId} ${r.evmAddress} (${r.kind}${r.keyType ? `, ${r.keyType}` : ''})`);
+    console.log(`${role.padEnd(11)}${r.accountId} ${r.evmAddress} (${r.kind}${r.keyType ? `, ${r.keyType}` : ''})`);
     if (r.kind === 'account' && r.keyType !== 'ECDSA_SECP256K1') {
-      console.log(`          note: this account has no ECDSA key, so it can only call the contract through Hedera's native API`);
+      console.log(`           note: this account has no ECDSA key, so it can only call the contract through Hedera's native API`);
     }
   }
   const roles = checkRoles({
@@ -72,8 +72,8 @@ try {
   const gasLimit = (gas * 12n) / 10n;
   const gasPrice = await relayGasPrice(deployer.evm.provider!);
   const balance = await balanceTinybar(network, deployer.accountId);
-  console.log(`estimate  ${gas} gas, about ${hbar(weiToTinybar(gas * gasPrice))}; gas limit ${gasLimit}`);
-  console.log(`balance   ${hbar(balance)}`);
+  console.log(`estimate   ${gas} gas, about ${hbar(weiToTinybar(gas * gasPrice))}; gas limit ${gasLimit}`);
+  console.log(`balance    ${hbar(balance)}`);
   if (weiToTinybar(gasLimit * gasPrice) > balance) throw new Error('the deployer cannot cover the gas limit');
   if (dryRun) {
     console.log('dry run: nothing was sent');
@@ -90,13 +90,13 @@ try {
       }
     }
 
-    console.log(`contract  ${entity.contractId} ${deployed.address}`);
-    console.log(`          ${contractUrl(network, entity.contractId)}`);
-    console.log(`deploy tx ${deployed.hash} (${record.result}, ${deployed.gasUsed} gas)`);
-    console.log(`          ${record.url}`);
-    console.log(`admin key ${entity.adminKey === null ? 'none' : JSON.stringify(entity.adminKey)}`);
-    console.log(`roles     confirmed on chain`);
-    console.log(`spent     ${hbar(balance - (await balanceTinybar(network, deployer.accountId)))} (mirror node, may trail by a few seconds)`);
+    console.log(`contract   ${entity.contractId} ${deployed.address}`);
+    console.log(`           ${contractUrl(network, entity.contractId)}`);
+    console.log(`deploy tx  ${deployed.hash} (${record.result}, ${deployed.gasUsed} gas)`);
+    console.log(`           ${record.url}`);
+    console.log(`admin key  ${entity.adminKey === null ? 'none' : JSON.stringify(entity.adminKey)}`);
+    console.log(`roles      confirmed on chain`);
+    console.log(`spent      ${hbar(balance - (await balanceTinybar(network, deployer.accountId)))} (mirror node, may trail by a few seconds)`);
     console.log(`\nSTAKEOUT_MARKET_CONTRACT=${entity.contractId}`);
   }
 } finally {

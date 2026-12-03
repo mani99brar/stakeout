@@ -84,6 +84,14 @@ export function marketContract(wallet: Wallet, address: string): Contract {
   return new Contract(address, MARKET_ABI, wallet);
 }
 
+/**
+ * The market contract for reading only. Its calls name no sender: Hedera's relay refuses to
+ * simulate a call from an address that has no account, even a view call.
+ */
+export function marketReader(provider: Provider, address: string): Contract {
+  return new Contract(address, MARKET_ABI, provider);
+}
+
 /** Sends one call to the market contract and returns its receipt. Amounts in `args` are tinybars; `valueWei` is weibars. */
 export async function sendMarketCall(
   wallet: Wallet,
@@ -110,9 +118,9 @@ export function eventArgs(wallet: Wallet, address: string, receipt: TransactionR
 /** The real port: the contract as seen by `wallet`, through the relay the wallet is connected to. */
 export function ethersMarketPort(wallet: Wallet, address: string): MarketPort {
   const provider = providerOf(wallet);
-  const contract = marketContract(wallet, address);
+  const reader = marketReader(provider, address);
   const read = <T>(fn: string, ...args: unknown[]): Promise<T> =>
-    retryRead(() => contract.getFunction(fn).staticCall(...args) as Promise<T>);
+    retryRead(() => reader.getFunction(fn).staticCall(...args) as Promise<T>);
 
   return {
     address,

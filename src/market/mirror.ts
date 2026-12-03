@@ -47,14 +47,15 @@ export async function resolveAccount(network: Network, idOrAddress: string, time
     throw new Error(`not a 0.0.N id or a 0x address: ${idOrAddress}`);
   }
   const read = async (): Promise<ResolvedAccount | null> => {
+    // Contracts first: the accounts endpoint answers for contracts as well.
+    const contract = await getJson(network, `contracts/${wanted}`);
+    if (contract && typeof contract.contract_id === 'string' && typeof contract.evm_address === 'string') {
+      return { accountId: contract.contract_id, evmAddress: contract.evm_address, kind: 'contract' };
+    }
     const account = await getJson(network, `accounts/${wanted}`);
     if (account && typeof account.account === 'string' && typeof account.evm_address === 'string') {
       const key = account.key as { _type?: string } | null | undefined;
       return { accountId: account.account, evmAddress: account.evm_address, kind: 'account', keyType: key?._type };
-    }
-    const contract = await getJson(network, `contracts/${wanted}`);
-    if (contract && typeof contract.contract_id === 'string' && typeof contract.evm_address === 'string') {
-      return { accountId: contract.contract_id, evmAddress: contract.evm_address, kind: 'contract' };
     }
     return null;
   };
