@@ -22,6 +22,17 @@ export interface VenueRead {
   stakeNote: string;
 }
 
+/** What every read and check says where the agent's own money is not in the venue. */
+export const NO_STAKE_NOTE = 'I have no money there; this is a read, not a stake.';
+
+/**
+ * The stake sentence a buyer sees. Without a stake it is always the fixed sentence above,
+ * whatever note the profile carries, so the note can never contradict `hasStake: false`.
+ */
+export function stakeNoteOf(profile: RiskProfile): string {
+  return profile.hasStake ? profile.stakeNote : NO_STAKE_NOTE;
+}
+
 export function venueRead(profile: RiskProfile, servedAt: string): VenueRead {
   return {
     kind: 'venue-read',
@@ -34,7 +45,7 @@ export function venueRead(profile: RiskProfile, servedAt: string): VenueRead {
     summary: profile.summary,
     evidence: profile.factors,
     hasStake: profile.hasStake,
-    stakeNote: profile.stakeNote,
+    stakeNote: stakeNoteOf(profile),
   };
 }
 
@@ -157,7 +168,7 @@ export function preDepositCheck(input: CheckInput): PreDepositCheck {
     servedAt,
     evidence: dedupe(evidence),
     hasStake: profile.hasStake,
-    stakeNote: profile.stakeNote,
+    stakeNote: stakeNoteOf(profile),
   };
 }
 

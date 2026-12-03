@@ -333,7 +333,7 @@ export function createShop(deps: ShopDeps): Shop {
       const venues = (await profiles.list()).map((p) => ({ id: p.venue.id, name: p.venue.name, chain: p.venue.chain, kind: p.venue.kind }));
       res.json({
         name: 'Stakeout shop',
-        about: 'Risk reads from an agent that keeps its own money in the venues it grades.',
+        about: 'Risk reads from an agent that puts its own money into venues it grades. Each read says whether its money is in that venue now.',
         x402Version: 2,
         network: caip,
         payTo,

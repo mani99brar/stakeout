@@ -31,6 +31,20 @@ describe('venue read', () => {
   });
 });
 
+describe('the stake sentence', () => {
+  it('says plainly that the agent has no money there, whatever note an unstaked profile carries', () => {
+    const p = profile({ hasStake: false, stakeNote: 'I hold a position here.' });
+    expect(venueRead(p, AT)).toMatchObject({ hasStake: false, stakeNote: 'I have no money there; this is a read, not a stake.' });
+    expect(preDepositCheck({ profile: p, amountUsd: 5, servedAt: AT })).toMatchObject({ hasStake: false, stakeNote: 'I have no money there; this is a read, not a stake.' });
+    expect(externalRead('x', [p], AT).reads[0]).toMatchObject({ hasStake: false, stakeNote: 'I have no money there; this is a read, not a stake.' });
+  });
+
+  it('passes on the profile\'s own note where the agent does have a stake', () => {
+    const p = profile({ hasStake: true, stakeNote: 'I hold a position here.' });
+    expect(preDepositCheck({ profile: p, amountUsd: 5, servedAt: AT })).toMatchObject({ hasStake: true, stakeNote: 'I hold a position here.' });
+  });
+});
+
 describe('pre-deposit check', () => {
   const ask = (over: Parameters<typeof profile>[0] = {}, amountUsd = 500, tvlUsd?: number) =>
     preDepositCheck({
