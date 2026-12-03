@@ -19,9 +19,11 @@ export interface ContractFacts {
   adminKey: KeyShape; // the entity's own admin key; it can change the entity's settings, never its code
   selfAdmin: boolean; // the admin key is the contract itself
   proxy?: { implementation: string; changedAt: string; url: string }; // an EIP-1967 implementation slot is set
-  safe?: { threshold: number; owners: number }; // answers like a Safe multisig
+  safe?: { threshold: number; owners: number }; // answers like a Safe multisig; `owners` counts distinct addresses
   canPause: boolean; // a pause function selector appears in the bytecode
   canUpgrade: boolean; // an upgrade function selector appears in the bytecode
+  /** Set when the bytecode or the proxy slot could not be read: `canPause`, `canUpgrade` and a missing `proxy` then prove nothing. */
+  unread?: string;
 }
 
 export interface HolderFacts {

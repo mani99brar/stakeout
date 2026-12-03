@@ -81,6 +81,8 @@ export function holderRisk(h: HolderFacts): { risk: number; who: string } {
       if (!c || !c.exists) return { risk: 0.6, who: `contract ${k.id}, which could not be read` };
       if (c.safe) return { risk: c.safe.threshold <= 1 ? 1 : 0.4, who: `contract ${c.id}, a multisig needing ${c.safe.threshold} of ${c.safe.owners} owners` };
       if (c.proxy || c.canUpgrade) return { risk: 0.6, who: `contract ${c.id}, an upgradable proxy` };
+      // No upgrade found in code that was not read is no finding at all.
+      if (c.unread) return { risk: 0.6, who: `contract ${c.id}, which could not be fully read (${c.unread})` };
       if (c.selfAdmin || c.adminKey.kind === 'none') return { risk: 0.15, who: `contract ${c.id}, whose code cannot be changed` };
       return { risk: 0.3, who: `contract ${c.id} (its own admin key: ${describeKey(c.adminKey)})` };
     }
@@ -162,10 +164,15 @@ function contractControl(f: VenueFacts): Finding {
     if (c.proxy || c.canUpgrade) {
       points += 15;
       parts.push(`The pool contract ${c.id} can be upgraded${c.proxy ? ` (implementation ${c.proxy.implementation.slice(0, 10)}…, last changed ${c.proxy.changedAt.slice(0, 10)})` : ''}.`);
+    } else if (c.unread) {
+      points += 15;
+      parts.push(`The pool contract ${c.id} could not be fully read (${c.unread}), so whether it can be upgraded or paused is unknown.`);
     } else {
       parts.push(`The pool contract ${c.id} is not a proxy and its bytecode shows no upgrade function.`);
     }
-    if (c.canPause) {
+    if (c.unread) {
+      // said above; no claim either way about a pause function
+    } else if (c.canPause) {
       points += 10;
       parts.push('Its bytecode contains a pause function.');
     } else {

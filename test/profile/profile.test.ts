@@ -32,13 +32,16 @@ interface World {
   tvl?: (i: number) => number;
   usdt0Price?: number;
   llamaDown?: boolean;
+  safeOwners?: number[]; // what getOwners() returns after the count of 5
+  poolWithoutBytecode?: boolean;
+  usdcRecordLacksWipeKey?: boolean; // the field is absent, where the mirror node writes null for "no key"
 }
 
 function routes(w: World = {}): Route[] {
   const call: Route = when(['/api/v1/contracts/call'], (_u, body) => {
     const { data, to } = JSON.parse(body ?? '{}') as { data: string; to: string };
     if (data === sel('getThreshold()')) return to === SAFE_ADDR ? { result: `0x${word(3)}` } : reverted();
-    if (data === sel('getOwners()')) return to === SAFE_ADDR ? { result: `0x${word(32)}${word(5)}${word(1).repeat(5)}` } : reverted();
+    if (data === sel('getOwners()')) return to === SAFE_ADDR ? { result: `0x${word(32)}${word(5)}${(w.safeOwners ?? [0xa1, 0xa2, 0xa3, 0xa4, 0xa5]).map(word).join('')}` } : reverted();
     if (data === sel('slot0()') && to === POOL_ADDR) return { result: `0x${word(2n ** 96n + 2n ** 96n / 5000n)}${word(4)}${word(0)}${word(1)}${word(1)}${word(0x66)}${word(1)}` };
     if (data === sel('liquidity()') && to === POOL_ADDR) return { result: `0x${word(508_540_300_883_311n)}` };
     if (data === sel('owner()')) return { result: `0x${word(0x103179)}` };
@@ -48,7 +51,11 @@ function routes(w: World = {}): Route[] {
     when(['api.saucerswap.finance/v2/pools/conversionRates/49'], dayBars(w.tvl ?? (() => 270_000))),
     when(['api.saucerswap.finance/v2/pools/'], [{ id: 49, contractId: POOL, tokenA: saucerToken(USDC, 'USDC', 1.002), tokenB: saucerToken(USDT0, 'USDT0', 1.001), amountA: '154262402462', amountB: '114187315768', fee: 500, sqrtRatioX96: String(2n ** 96n), tickCurrent: 4, liquidity: '508540300883311' }]),
     when(['api.saucerswap.finance/tokens/'], [saucerToken(USDC, 'USDC', 1.002), saucerToken(USDT0, 'USDT0', w.usdt0Price ?? 1.001)]),
-    when([`/api/v1/tokens/${USDC}`], tokenRecord(USDC, 'USDC', { admin_key: KEYS.twoOfFour, freeze_key: KEYS.twoOfFour, supply_key: KEYS.twoOfFour })),
+    when([`/api/v1/tokens/${USDC}`], () => {
+      const record = tokenRecord(USDC, 'USDC', { admin_key: KEYS.twoOfFour, freeze_key: KEYS.twoOfFour, supply_key: KEYS.twoOfFour });
+      if (w.usdcRecordLacksWipeKey) delete record.wipe_key;
+      return record;
+    }),
     when([`/api/v1/tokens/${USDT0}`], tokenRecord(USDT0, 'USDT0', { admin_key: KEYS.safeContract, freeze_key: KEYS.safeContract, wipe_key: KEYS.safeContract, supply_key: { _type: 'ProtobufEncoded', key: '0a0518a2cef304' }, pause_status: w.usdt0Paused ? 'PAUSED' : 'NOT_APPLICABLE' })),
     when([`/api/v1/contracts/${SAFE}/state`], { state: [], links: { next: null } }),
     when([`/api/v1/contracts/${OFT}/state`], { state: [{ slot: '0x36', value: `0x${'0'.repeat(24)}bd3c51411852a1e3ab545fd0bcaf22a3e32d553e`, timestamp: '1771313539.576434000' }], links: { next: null } }),
@@ -56,7 +63,7 @@ function routes(w: World = {}): Route[] {
     call,
     when([`/api/v1/contracts/${SAFE}`], { contract_id: SAFE, evm_address: SAFE_ADDR, deleted: false, admin_key: KEYS.safeContract, created_timestamp: '1758277729.953349507', runtime_bytecode: '0x6080' }),
     when([`/api/v1/contracts/${OFT}`], { contract_id: OFT, evm_address: '0xe3119e23fc2371d1e6b01775ba312035425a53d6', deleted: false, admin_key: null, created_timestamp: '1771313539.576434000', runtime_bytecode: '0x6080' }),
-    when([`/api/v1/contracts/${POOL}`], { contract_id: POOL, evm_address: POOL_ADDR, deleted: false, admin_key: contractKeyOf(POOL), created_timestamp: '1774000000.000000000', runtime_bytecode: `0x608063${sel('swap(address,bool,int256,uint160,bytes)').slice(2)}` }),
+    when([`/api/v1/contracts/${POOL}`], { contract_id: POOL, evm_address: POOL_ADDR, deleted: false, admin_key: contractKeyOf(POOL), created_timestamp: '1774000000.000000000', ...(w.poolWithoutBytecode ? {} : { runtime_bytecode: `0x608063${sel('swap(address,bool,int256,uint160,bytes)').slice(2)}` }) }),
     when([`/api/v1/accounts/${POOL}/tokens`], {
       tokens: [
         { token_id: USDC, balance: 154_262_402_462, freeze_status: 'UNFROZEN', kyc_status: 'NOT_APPLICABLE' },
@@ -103,6 +110,27 @@ describe('profile of a dollar-to-dollar pool', () => {
     expect(p.sourcesDown).toEqual([]);
     expect(p.factors.some((f) => f.finding.includes('could not be read and were scored with caution'))).toBe(false);
     expect(p.factors.find((f) => f.key === 'activity' && f.finding.includes('Fee income'))!.finding).toContain('liquidity providers keep 83%');
+  });
+
+  it('does not call a contract a multisig on a count alone, or unchangeable when its code was not read', async () => {
+    // getOwners() claims five owners but repeats one address: that is one signer, not three of five.
+    const one = (await run({ safeOwners: [0xa1, 0xa1, 0xa1, 0xa1, 0xa1] })).profile;
+    expect(one.factors.find((f) => f.key === 'token-admin-keys' && f.finding.includes('USDT0'))!.finding).not.toContain('a multisig needing');
+    // Two distinct owners cannot meet a threshold of three either.
+    const two = (await run({ safeOwners: [0xa1, 0xa2, 0xa1, 0xa2, 0] })).profile;
+    expect(two.factors.find((f) => f.key === 'token-admin-keys' && f.finding.includes('USDT0'))!.finding).not.toContain('a multisig needing');
+    // A pool record without bytecode proves nothing about upgrades or pauses.
+    const blind = (await run({ poolWithoutBytecode: true })).profile;
+    const control = blind.factors.find((f) => f.key === 'contract-control' && f.finding.includes('pool contract'))!;
+    expect(control.finding).toContain('could not be fully read (its bytecode was not in the record)');
+    expect(control.finding).not.toContain('No pause function was found');
+    expect(control.finding).not.toContain('shows no upgrade function');
+    expect(blind.scores.security).toBeLessThan((await run()).profile.scores.security);
+    // A key field missing from the record is an unknown holder, not "no wipe key".
+    const partial = (await run({ usdcRecordLacksWipeKey: true })).profile;
+    const usdc = partial.factors.find((f) => f.key === 'token-admin-keys' && f.finding.includes('USDC ('))!;
+    expect(usdc.finding).toContain('wipe (can remove the token from any account): a key in a format this reader does not know');
+    expect(usdc.finding).not.toMatch(/It has no [a-zA-Z, -]*wipe/);
   });
 
   it('grades D when the pool account is frozen, and shows the record', async () => {

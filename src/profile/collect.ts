@@ -94,12 +94,15 @@ class Collector {
       canPause: hasSelector(c.runtime_bytecode, PAUSE_SELECTORS),
       canUpgrade: hasSelector(c.runtime_bytecode, UPGRADE_SELECTORS),
     };
+    // A record without bytecode shows no selectors, which is not the same as having none.
+    if (typeof c.runtime_bytecode !== 'string' || c.runtime_bytecode.length <= 2) facts.unread = 'its bytecode was not in the record';
     try {
       const slot = await mirror.slot(id, EIP1967_IMPLEMENTATION_SLOT, 10 * 60_000);
       if (slot && BigInt(slot.value) !== 0n) {
         facts.proxy = { implementation: `0x${slot.value.slice(-40)}`, changedAt: new Date(Number(slot.timestamp.split('.')[0]) * 1000).toISOString(), url: mirror.slotUrl(id, EIP1967_IMPLEMENTATION_SLOT) };
       }
     } catch (err) {
+      facts.unread = facts.unread ? `${facts.unread}, and its proxy slot could not be read` : 'its proxy slot could not be read';
       this.gaps.push(`proxy slot of ${id} (${(err as Error).message})`);
     }
     if (probeSafe && !facts.proxy) {
@@ -109,7 +112,12 @@ class Collector {
         if (threshold && owners && owners.length >= 2 + 128) {
           const t = Number(word(threshold, 0));
           const n = Number(word(owners, 1));
-          if (t >= 1 && n >= t && n < 1_000) facts.safe = { threshold: t, owners: n };
+          // The whole owner list must be there, and only distinct, non-zero addresses count:
+          // a count alone, or one address repeated, does not make a multisig.
+          if (t >= 1 && n >= t && n < 1_000 && owners.length >= 2 + 64 * (2 + n)) {
+            const distinct = new Set(Array.from({ length: n }, (_, i) => word(owners, 2 + i)).filter((a) => a !== 0n));
+            if (distinct.size >= t) facts.safe = { threshold: t, owners: distinct.size };
+          }
         }
       } catch (err) {
         this.gaps.push(`multisig check of ${id} (${(err as Error).message})`);
@@ -129,7 +137,12 @@ class Collector {
     const mt = await mirror.token(id);
     const known = knownToken(network, id);
     const keys = {} as Record<KeyRole, HolderFacts>;
-    for (const role of KEY_ROLES) keys[role] = await this.holder(decodeMirrorKey(mt[TOKEN_KEY_FIELD[role]] as MirrorToken['admin_key']));
+    for (const role of KEY_ROLES) {
+      // The mirror node writes a token without a key as `null`. A record that lacks the field
+      // altogether was not read properly, and that is "unknown", not "no key".
+      const raw = mt[TOKEN_KEY_FIELD[role]] as MirrorToken['admin_key'] | undefined;
+      keys[role] = raw === undefined ? { key: { kind: 'unknown', raw: '' } } : await this.holder(decodeMirrorKey(raw));
+    }
     const dollar = isDollarToken(network, id);
     // DefiLlama's listings and prices are keyed by mainnet addresses; a testnet id that happens to
     // share a number with a mainnet token must not inherit its issuer or its price.
