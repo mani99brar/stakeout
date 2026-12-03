@@ -1,0 +1,128 @@
+// The fixed action module: the one path from a published call to a transaction.
+//
+// A model can only say one of four words about a venue. This module turns the word into the single kind of
+// action that word allows, and refuses everything else before any adapter is touched:
+//   STAY      collect only
+//   PARTIAL   an exit of exactly the call's fraction
+//   LEAVE     a full exit, and the loss stop's swaps
+//   RE-ENTER  enter
+// It also refuses unless the call is on the public log, the action is for the call's venue, and the leash
+// check passes. It never chooses a destination: adapters pay the signer's own account and nothing else.
+import type { Action, ActionGuard, ActionReceipt, GuardContext, PublishedCall, VenueAdapter } from '../types.js';
+
+export type RefusalCode =
+  | 'no-log-reference' // the call is not on the public log
+  | 'wrong-venue' // the action is for a different venue than the call
+  | 'word-does-not-allow' // the action's kind does not fit the call's word
+  | 'fraction-mismatch' // PARTIAL: the exit is not exactly the call's fraction; LEAVE: the exit is not everything
+  | 'guard' // the leash check said no
+  | 'already-done' // this call already had its one enter, exit or collect
+  | 'unknown-venue'; // no adapter is registered for the venue
+
+export class ActionRefused extends Error {
+  constructor(
+    readonly code: RefusalCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ActionRefused';
+  }
+}
+
+/** Remembers which calls have already been acted on. The default lives in memory; pass a durable one to survive restarts. */
+export interface DoneLedger {
+  has(key: string): boolean;
+  add(key: string): void;
+}
+
+const FULL_EXIT_BPS = 10_000;
+
+export class ActionModule {
+  private readonly adapters = new Map<string, VenueAdapter>();
+  private readonly done: DoneLedger;
+
+  constructor(adapters: VenueAdapter[], done: DoneLedger = new Set<string>()) {
+    for (const adapter of adapters) {
+      if (this.adapters.has(adapter.ref.id)) throw new Error(`two adapters for venue ${adapter.ref.id}`);
+      this.adapters.set(adapter.ref.id, adapter);
+    }
+    this.done = done;
+  }
+
+  /**
+   * Runs one action under one published call, or throws ActionRefused. Every check runs before the adapter is
+   * called, so a refusal moves nothing.
+   */
+  async execute(publishedCall: PublishedCall, action: Action, guard: ActionGuard, ctx: GuardContext): Promise<ActionReceipt> {
+    const { call, ref } = publishedCall;
+
+    // 1. Words before money: the call must be on the public log.
+    const onLog =
+      ref !== undefined &&
+      ref !== null &&
+      /^\d+\.\d+\.\d+$/.test(ref.topicId ?? '') &&
+      Number.isInteger(ref.sequenceNumber) &&
+      ref.sequenceNumber >= 1 &&
+      typeof ref.consensusAt === 'string' &&
+      !Number.isNaN(Date.parse(ref.consensusAt));
+    if (!onLog) throw new ActionRefused('no-log-reference', `call ${call.seq} has no reference to a message on the public log`);
+
+    // 2. The action is for the venue the call names.
+    if (action.venueId !== call.venueId) {
+      throw new ActionRefused('wrong-venue', `call ${call.seq} is about ${call.venueId}; the action is for ${action.venueId}`);
+    }
+
+    // 3. The action is the kind the word allows.
+    switch (call.word) {
+      case 'STAY':
+        if (action.kind !== 'collect') throw new ActionRefused('word-does-not-allow', `STAY allows collecting fees only, not ${action.kind}`);
+        break;
+      case 'PARTIAL': {
+        if (action.kind !== 'exit') throw new ActionRefused('word-does-not-allow', `PARTIAL allows a partial exit only, not ${action.kind}`);
+        const fraction = call.fractionBps;
+        const valid = fraction !== undefined && Number.isInteger(fraction) && fraction >= 1 && fraction < FULL_EXIT_BPS;
+        if (!valid || action.fractionBps !== fraction) {
+          throw new ActionRefused('fraction-mismatch', `PARTIAL call ${call.seq} said ${String(fraction)} bps; the exit asks for ${action.fractionBps}`);
+        }
+        break;
+      }
+      case 'LEAVE':
+        if (action.kind === 'exit') {
+          if (action.fractionBps !== FULL_EXIT_BPS) {
+            throw new ActionRefused('fraction-mismatch', `LEAVE means everything; the exit asks for ${action.fractionBps} bps`);
+          }
+        } else if (action.kind === 'swap') {
+          // A swap is the loss stop's sale and nothing else, so only a call the loss-stop rule made carries one.
+          const lossStop = call.decidedBy.by === 'rule' && call.decidedBy.rule === 'loss-stop';
+          if (!lossStop) throw new ActionRefused('word-does-not-allow', 'a swap is allowed only under a LEAVE made by the loss stop');
+        } else {
+          throw new ActionRefused('word-does-not-allow', `LEAVE allows a full exit and the loss stop's swaps, not ${action.kind}`);
+        }
+        break;
+      case 'RE-ENTER':
+        if (action.kind !== 'enter') throw new ActionRefused('word-does-not-allow', `RE-ENTER allows entering only, not ${action.kind}`);
+        break;
+      default:
+        throw new ActionRefused('word-does-not-allow', `unknown word ${String((call as { word: unknown }).word)}`);
+    }
+
+    // 4. One call, one move. The loss stop sells in slices, so its swaps may repeat; nothing else may.
+    const doneKey = `${call.seq}:${action.kind}`;
+    if (action.kind !== 'swap' && this.done.has(doneKey)) {
+      throw new ActionRefused('already-done', `call ${call.seq} already had its ${action.kind}`);
+    }
+
+    // 5. The leash.
+    const verdict = guard(action, ctx);
+    if (!verdict || verdict.ok !== true) {
+      throw new ActionRefused('guard', `the leash check refused: ${verdict?.why ?? 'no reason given'}`);
+    }
+
+    const adapter = this.adapters.get(action.venueId);
+    if (!adapter) throw new ActionRefused('unknown-venue', `no adapter for venue ${action.venueId}`);
+
+    const receipt = await adapter.execute(action, call.seq);
+    if (action.kind !== 'swap') this.done.add(doneKey);
+    return receipt;
+  }
+}

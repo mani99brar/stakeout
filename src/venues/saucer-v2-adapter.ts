@@ -424,14 +424,19 @@ export class SaucerV2Adapter implements VenueAdapter {
     ]);
     // refundETH sends back any HBAR the manager did not use: the fee headroom and the unused part of the HBAR side.
     const data = positionManagerAbi.encodeFunctionData('multicall', [[mint, positionManagerAbi.encodeFunctionData('refundETH')]]);
-    const outcome = await runner.send(
-      `mint a position in ${this.ref.id} between ticks ${range.tickLower} and ${range.tickUpper}`,
-      cfg.saucer.positionManager,
-      data,
-      GAS.mint,
-      mintFee + hbarIn,
+    const outcome = await runner.sendWithAllowance([a, b], () =>
+      runner.send(
+        `mint a position in ${this.ref.id} between ticks ${range.tickLower} and ${range.tickUpper}`,
+        cfg.saucer.positionManager,
+        data,
+        GAS.mint,
+        mintFee + hbarIn,
+        // The mirror node cannot imitate creating the position NFT: its dry run of a mint always stops there
+        // with INVALID_NFT_ID. By then the fee is paid, the tokens are pulled and the minimums have held, which
+        // is everything a dry run can show; only handing over the NFT and the refund come after.
+        (reason) => reason.includes('INVALID_NFT_ID'),
+      ),
     );
-    for (const token of [a, b]) await runner.revokeLeftover(token);
 
     const results = positionManagerAbi.decodeFunctionResult('multicall', outcome.callResult ?? '0x')[0] as string[];
     const minted = positionManagerAbi.decodeFunctionResult('mint', results[0]!);

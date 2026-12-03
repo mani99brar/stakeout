@@ -31,7 +31,7 @@ if (network !== 'testnet') throw new Error('this script moves money and runs on 
 const cfg = NETWORKS.testnet;
 
 // Sizes, all tiny. HBAR in tinybars (8 decimals), USDC in millionths.
-const HBAR_TO_USDC = 50_000_000n; // step 1: 0.5 HBAR
+const HBAR_TO_USDC = 10_000_000n; // step 1: 0.1 HBAR
 const POSITION_USDC = 1_000_000n; // step 2: 1 USDC plus the HBAR that matches it
 const TESTER_SWAP_HBAR = 100_000_000n; // step 3: 1 HBAR each way
 const HOLDING_BUY_HBAR = 30_000_000n; // step 7: 0.3 HBAR

@@ -105,8 +105,19 @@ export class Runner {
     this.steps.push({ what: `associate ${tokenId}`, outcome });
   }
 
-  /** Dry-runs then sends one contract call. A call that would revert is never paid for. */
-  async send(what: string, contractId: string, data: string, gas: number, payableTinybar: bigint): Promise<TxOutcome> {
+  /**
+   * Dry-runs then sends one contract call. A call that would revert is never paid for.
+   * `reachesEnd` names a revert that only the dry run produces, at a step the mirror node cannot imitate;
+   * getting that far counts as passing, since everything before it ran clean.
+   */
+  async send(
+    what: string,
+    contractId: string,
+    data: string,
+    gas: number,
+    payableTinybar: bigint,
+    reachesEnd?: (reason: string) => boolean,
+  ): Promise<TxOutcome> {
     if (this.opts.simulate) {
       let lastReason = '';
       let passed = false;
@@ -119,12 +130,35 @@ export class Runner {
         } catch (err) {
           if (!(err instanceof CallReverted)) throw err;
           lastReason = err.reason;
+          if (reachesEnd?.(err.reason)) passed = true;
         }
       }
       if (!passed) throw new VenueRefused('simulation-failed', `${what} would fail: ${lastReason}`);
     }
     const outcome = await this.sender.contractCall({ contractId, data, gas, payableTinybar });
     this.steps.push({ what, outcome });
+    return outcome;
+  }
+
+  /**
+   * Runs the call that an allowance was set for. If that call is refused or fails, the allowance is taken
+   * back before the error goes up, so a call that never happened leaves nothing approved behind.
+   */
+  async sendWithAllowance(tokens: PoolToken[], send: () => Promise<TxOutcome>): Promise<TxOutcome> {
+    let outcome: TxOutcome;
+    try {
+      outcome = await send();
+    } catch (err) {
+      for (const token of tokens) {
+        try {
+          await this.revokeLeftover(token);
+        } catch {
+          // The first error is the one that matters; a failed clean-up shows up as an open allowance on the next read.
+        }
+      }
+      throw err;
+    }
+    for (const token of tokens) await this.revokeLeftover(token);
     return outcome;
   }
 
@@ -226,14 +260,15 @@ export async function swapThroughPool(
     calls = [exactInput(runner.self)];
   }
   const data = swapRouterAbi.encodeFunctionData('multicall', [calls]);
-  const outcome = await runner.send(
-    `swap ${amountIn} ${give.label} for at least ${minOut} ${take.label}`,
-    routerId,
-    data,
-    take.isHbar ? GAS.swapToHbar : GAS.swap,
-    value,
+  const outcome = await runner.sendWithAllowance(give.isHbar ? [] : [give], () =>
+    runner.send(
+      `swap ${amountIn} ${give.label} for at least ${minOut} ${take.label}`,
+      routerId,
+      data,
+      take.isHbar ? GAS.swapToHbar : GAS.swap,
+      value,
+    ),
   );
-  if (!give.isHbar) await runner.revokeLeftover(give);
   let amountOut = 0n;
   if (outcome.callResult) {
     const results = swapRouterAbi.decodeFunctionResult('multicall', outcome.callResult)[0] as string[];
