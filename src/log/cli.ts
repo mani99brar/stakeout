@@ -5,10 +5,14 @@
 import { NETWORKS, netFromEnv, type Network } from '../config.js';
 import { signerFromKeyring, type Signer } from '../hedera.js';
 import { KEY_NAMES } from '../keys.js';
-import { DEFAULT_CHALLENGE_PERIOD_MS, reduceGovernance, type GovernanceState } from './governance.js';
+import { DEFAULT_CHALLENGE_PERIOD_MS, type GovernanceState } from './governance.js';
 import { HcsLog, sdkSubmitter } from './hcs-log.js';
 import { Mirror } from './mirror.js';
+import type { Roles } from './standing.js';
 import { loadTopics, readTopicRecord } from './topics.js';
+
+// The reads live in standing.ts, which needs no key; the scripts reach them through this file as before.
+export { readGovernance, readProposalStanding, type Roles } from './standing.js';
 
 export type Role = 'agent' | 'owner' | 'arbitrator';
 
@@ -36,12 +40,6 @@ export function keyNameFor(role: Role): string {
   const name = process.env[KEY_ENV[role]];
   if (!name) throw new Error(`set ${KEY_ENV[role]} to the keyring entry that holds the ${role}'s key`);
   return name;
-}
-
-export interface Roles {
-  owner: string;
-  arbitrator: string;
-  agent: string;
 }
 
 /**
@@ -89,18 +87,6 @@ export async function openWriter(role: Role): Promise<{ log: HcsLog; signer: Sig
     submitter: sdkSubmitter(signer),
   });
   return { log, signer };
-}
-
-/**
- * The governance state as the mirror node can prove it right now. "Now" is the time up to which
- * the mirror node has ingested the network, read before the messages are: every message older
- * than that is in the read, so a proposal is never called unchallenged while a challenge is still
- * on its way to the mirror node.
- */
-export async function readGovernance(log: HcsLog, roles: Roles, challengePeriodMs: number): Promise<GovernanceState> {
-  const now = await log.horizon();
-  const entries = await log.read('approvals');
-  return reduceGovernance(entries, { ...roles, network: log.network, topicId: log.topics.approvals, challengePeriodMs, now });
 }
 
 export const topicUrl = (network: Network, topicId: string): string => `${NETWORKS[network].hashscan}/topic/${topicId}`;
