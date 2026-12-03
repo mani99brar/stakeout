@@ -32,7 +32,7 @@ pragma solidity 0.8.28;
 /// wrong, nobody won and they are refunded. One account that bets on both sides of an
 /// otherwise empty market always wins and tells the agent nothing. The smallest bet does not
 /// change this for a bettor who stays alone. It sets what such a bettor must lock up until the
-/// question settles, and so what they lose as soon as someone better informed bets against
+/// question settles, and so what they can lose once someone better informed bets against
 /// them. The agent should set it, and the reward, with that in mind.
 ///
 /// Stalled questions. If the agent proposes nothing for `ANSWER_WINDOW` after betting closes,

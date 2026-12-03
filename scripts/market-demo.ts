@@ -13,9 +13,14 @@
 //
 // Who bets. STAKEOUT_MARKET_BETTOR_KEYS names keyring entries of accounts that already exist, one
 // per bettor the run needs. They bet from their own balance, claim into it and keep it: nothing is
-// moved between them and the agent, and a run that stops early leaves their stakes claimable by
-// the same keys. Each must hold its bet plus gas; an account that is short is refused before
-// anything is sent.
+// moved between them and the agent. Each must hold its bet plus gas; an account that is short is
+// refused before anything is sent.
+//
+// A run that stops early. This script cannot pick a stopped run up again. A stake already bet stays
+// in the contract until the question is settled, or until anyone calls expire() seven days after
+// betting closed with no answer proposed; then the account that bet can claim it with a direct call
+// to claim(). An existing account still has its key for that. A throwaway account does not: its
+// key is gone when the script ends.
 //
 // Without that variable the run makes throwaway keys in memory instead: each is funded with 1 HBAR
 // by the agent, bets, and at the end sends what it has left back. Creating each such account costs
@@ -92,6 +97,20 @@ async function sweep(): Promise<void> {
       console.log(`could not return ${b.name}'s balance: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
+}
+
+/**
+ * What the contract owes `account`, read again for a while if it is not the figure expected: the
+ * node answers from state that can trail a fresh transaction by a few seconds, and a stale zero
+ * must not make a winner skip its claim.
+ */
+async function claimableOnceSettled(questionId: string, account: string, expected: bigint): Promise<bigint> {
+  let owed = await port.claimable(questionId, account);
+  for (let i = 0; i < 10 && owed !== expected; i++) {
+    await sleep(2000);
+    owed = await port.claimable(questionId, account);
+  }
+  return owed;
 }
 
 async function waitForChainTime(target: bigint, what: string): Promise<void> {
@@ -293,7 +312,7 @@ try {
   const problems: string[] = [];
   let expectedPaidOut = 0n;
   for (const [i, b] of bettors.entries()) {
-    const owed = await port.claimable(key, b.wallet.address);
+    const owed = await claimableOnceSettled(key, b.wallet.address, expected[i]!);
     if (owed !== expected[i]) problems.push(`the contract owes ${b.name} ${owed}, and the payout rule says ${expected[i]}`);
     if (owed === 0n) {
       const refusal = await marketContract(b.wallet, address)
@@ -317,9 +336,14 @@ try {
     console.log(`paid       ${b.name} ${hbar(paid)} (staked ${hbar(stakes[i]!.yes + stakes[i]!.no)})`);
     expectedPaidOut += paid;
   }
-  const agentOwed = await port.claimable(key, agent.evmAddress);
+  const agentOwed = await claimableOnceSettled(key, agent.evmAddress, expectedAgent);
   if (agentOwed !== expectedAgent) problems.push(`the contract owes the agent ${agentOwed}, and the payout rule says ${expectedAgent}`);
-  const agentClaim = await client.claim(question);
+  let agentClaim = await client.claim(question);
+  // The client reads what is owed for itself; give a trailing node the same patience here.
+  for (let i = 0; i < 5 && agentOwed > 0n && !agentClaim.tx; i++) {
+    await sleep(2000);
+    agentClaim = await client.claim(question);
+  }
   if (agentClaim.amount !== agentOwed) problems.push(`the agent was paid ${agentClaim.amount}, and the contract said it was owed ${agentOwed}`);
   if (agentClaim.tx) evmTxs.push({ label: `agent claims its reward back (${hbar(agentClaim.amount)})`, hash: agentClaim.tx.hash });
   console.log(`paid       the agent ${hbar(agentClaim.amount)}${agentClaim.tx ? '' : ' (nothing owed, nothing sent)'}`);
