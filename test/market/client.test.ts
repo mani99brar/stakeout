@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Evidence, Question } from '../../src/types.js';
-import { createMarketClient, questionKey, type MarketClient, type MarketTerms } from '../../src/market/client.js';
+import {
+  createMarketClient,
+  marketVerdict,
+  questionKey,
+  type MarketClient,
+  type MarketPort,
+  type MarketTerms,
+} from '../../src/market/client.js';
 import { FakeMarket } from './fake-market.js';
 
 const AGENT = '0x00000000000000000000000000000000000a6e17';
@@ -161,6 +168,37 @@ describe('market client', () => {
 
     it('refuses a question with no market', async () => {
       await expect(client.pots(question())).rejects.toThrow(/no market is open/);
+    });
+
+    it('never calls pots final when a last bet landed between its two reads', async () => {
+      const { question: q } = await client.open(question(), terms());
+      market.bet(BOB, client.key(q), false, 40n * HBAR * WEI_PER_TINYBAR);
+      market.now = T0 + 3599n;
+
+      // A port on which the last second's YES bet and the close both land right after the pots are read.
+      const port = market.as(AGENT);
+      let raced = false;
+      const racing: MarketPort = {
+        ...port,
+        question: async (id) => {
+          const snapshot = await port.question(id);
+          if (!raced) {
+            raced = true;
+            market.bet(ALICE, id, true, 60n * HBAR * WEI_PER_TINYBAR);
+            market.now = T0 + 3600n;
+          }
+          return snapshot;
+        },
+      };
+      const racingClient = createMarketClient(racing, { contractId: '0.0.777' });
+
+      const during = await racingClient.pots(q);
+      expect(during).toEqual({ yes: 0n, no: 40n * HBAR, reward: 50n * HBAR, bettingClosed: false });
+      expect(marketVerdict(q, during).verdict).toBe('no-force'); // not final, so nothing is decided on it
+
+      const after = await racingClient.pots(q);
+      expect(after).toEqual({ yes: 60n * HBAR, no: 40n * HBAR, reward: 50n * HBAR, bettingClosed: true });
+      expect(marketVerdict(q, after).verdict).toBe('leave');
     });
   });
 

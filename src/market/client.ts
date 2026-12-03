@@ -228,8 +228,11 @@ export function createMarketClient(port: MarketPort, contract: { contractId: str
     },
 
     async pots(question) {
-      const { onChain } = await existing(question);
+      // The clock is read before the pots, never after. A bet can land between two reads; with this
+      // order the pots are at least as new as the clock, so `bettingClosed` is only ever true for
+      // pots that already hold every bet. The other order could call stale pots final.
       const now = await port.chainTime();
+      const { onChain } = await existing(question);
       return { yes: onChain.yesPot, no: onChain.noPot, reward: onChain.reward, bettingClosed: now >= onChain.closesAt };
     },
 
