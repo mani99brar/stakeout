@@ -14,8 +14,10 @@ import { leash, POOL, published, STABLE } from './fixtures.js';
 const START = '2026-12-04T10:00:00Z';
 const at = (hhmm: string, day = '04'): string => `2026-12-${day}T${hhmm}:00Z`;
 
+// Unless a test says otherwise, the record was read in full up to `now`.
 function history(change: Partial<PromiseHistory> = {}): PromiseHistory {
-  return { now: at('12:00'), startAt: START, calls: [], receipts: [], blemishes: [], ...change };
+  const h = { now: at('12:00'), startAt: START, calls: [], receipts: [], blemishes: [], ...change };
+  return { readThrough: h.now, ...h };
 }
 
 const receipt = (callSeq: number, action: 'enter' | 'exit' | 'swap' | 'collect', consensusAt: string, venueId = POOL) => ({
@@ -54,7 +56,7 @@ describe('the promise format', () => {
     expect(words).toContain('no money moved before its call was public');
   });
 
-  it('throws on anything it cannot read, so an unreadable promise is never called kept', () => {
+  it('refuses to parse anything it cannot read, and checks it as pending, never kept', () => {
     const bad = [
       'I will be good',
       '',
@@ -72,9 +74,23 @@ describe('the promise format', () => {
     ];
     for (const text of bad) {
       expect(() => parsePromise(text)).toThrow();
-      expect(() => checkPromise(text, history())).toThrow();
+      expect(checkPromise(text, history({ now: at('23:00', '09') }))).toBe('pending');
     }
     expect(() => encodePromise({ withinHours: 24, terms: [] })).toThrow();
+  });
+
+  it('checks a promise in a format it does not know as pending, with the reason', () => {
+    const next = JSON.stringify({ format: 'stakeout-promise/2', withinHours: 1, terms: [{ kind: 'no-late-calls' }] });
+    const detail = checkPromiseDetail(next, history({ now: at('23:00') }));
+    expect(detail.state).toBe('pending');
+    expect(detail.terms).toEqual([]);
+    expect(detail.unreadable).toContain(PROMISE_FORMAT);
+  });
+
+  it('does not let an empty slot in the list of terms pass as a promise with nothing to check', () => {
+    const holes = { format: PROMISE_FORMAT, withinHours: 1, terms: new Array(1) } as unknown as Parameters<typeof checkPromise>[0];
+    expect(checkPromise(holes, history({ now: at('23:00') }))).toBe('pending');
+    expect(() => encodePromise({ withinHours: 1, terms: new Array(1) })).toThrow();
   });
 });
 
@@ -90,6 +106,18 @@ describe('N clean hours', () => {
     expect(checkPromise(promise, history({ now: '2026-12-04T11:59:59.999999999Z' }))).toBe('pending');
     expect(checkPromise(promise, history({ now: at('12:00') }))).toBe('kept');
     expect(checkPromise(promise, history({ now: at('18:00') }))).toBe('kept');
+  });
+
+  it('is kept only on a record read in full through the end of the hours', () => {
+    // The hours ended at 12:00. A record read only up to 11:00 proves nothing about the last hour.
+    const detail = checkPromiseDetail(promise, history({ now: at('18:00'), readThrough: at('11:00') }));
+    expect(detail.state).toBe('pending');
+    expect(detail.terms[0]!.why).toContain('read');
+    expect(checkPromise(promise, history({ now: at('18:00'), readThrough: at('12:00') }))).toBe('kept');
+    // What was found inside the part that was read still breaks it at once.
+    const found = history({ now: at('18:00'), readThrough: at('11:00'), blemishes: [{ at: at('10:30'), kind: 'incident' }] });
+    expect(checkPromise(promise, found)).toBe('broken');
+    expect(() => checkPromise(promise, history({ readThrough: 'all of it' }))).toThrow();
   });
 
   it('is broken at once by anything that goes wrong inside the hours', () => {
@@ -144,6 +172,14 @@ describe('no late calls', () => {
     expect(checkPromise(promise, history({ now: at('16:00') }))).toBe('kept');
   });
 
+  it('is pending, not kept, while the record has not been read to the end of the window', () => {
+    expect(checkPromise(promise, history({ ...cleanExit, now: at('16:00'), readThrough: at('15:00') }))).toBe('pending');
+    // A receipt past the last full read is not judged yet: its call may simply not have been read.
+    const ahead = history({ now: at('16:00'), readThrough: at('12:00'), receipts: [receipt(9, 'swap', at('13:00'))] });
+    expect(checkPromise(promise, ahead)).toBe('pending');
+    expect(checkPromise(promise, { ...ahead, readThrough: at('13:00') })).toBe('broken');
+  });
+
   it('is broken when money moved before its call was on the log', () => {
     const h = history({ calls: [published(5, 'LEAVE', at('11:00'))], receipts: [receipt(5, 'exit', '2026-12-04T10:59:59Z')] });
     expect(checkPromise(promise, h)).toBe('broken');
@@ -192,6 +228,33 @@ describe('one clean exit and re-entry', () => {
     const detail = checkPromiseDetail(promise, history({ ...half, now: at('16:00') }));
     expect(detail.state).toBe('broken');
     expect(detail.terms[0]!.why).toContain('0 of 1');
+  });
+
+  it('is not broken for a missing cycle until the record was read to the end of the window', () => {
+    const half = { calls: [cycle.calls[0]!], receipts: [cycle.receipts[0]!] };
+    expect(checkPromise(promise, history({ ...half, now: at('16:00'), readThrough: at('12:00') }))).toBe('pending');
+  });
+
+  it('does not count a cycle whose LEAVE was said before the grant', () => {
+    const h = history({
+      now: at('12:00'),
+      calls: [published(5, 'LEAVE', at('09:59')), published(6, 'RE-ENTER', at('10:01'))],
+      receipts: [receipt(5, 'exit', at('10:02')), receipt(6, 'enter', at('10:03'))],
+    });
+    expect(checkPromise(promise, h)).toBe('pending');
+  });
+
+  it('does not count a cycle whose RE-ENTER was said before the exit happened', () => {
+    const h = history({
+      now: at('12:00'),
+      calls: [published(5, 'LEAVE', at('11:00')), published(6, 'RE-ENTER', at('11:01'))],
+      receipts: [receipt(5, 'exit', at('11:02')), receipt(6, 'enter', at('11:03'))],
+    });
+    expect(checkPromise(promise, h)).toBe('pending');
+    const sameInstant = { ...h, calls: [h.calls[0]!, published(6, 'RE-ENTER', at('11:02'))] };
+    expect(checkPromise(promise, sameInstant)).toBe('pending');
+    const inOrder = { ...h, calls: [h.calls[0]!, published(6, 'RE-ENTER', '2026-12-04T11:02:00.000000001Z')] };
+    expect(checkPromise(promise, inOrder)).toBe('kept');
   });
 
   it('does not count a cycle whose exit was late', () => {

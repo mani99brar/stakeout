@@ -36,8 +36,12 @@ export interface Blemish {
 
 export interface PromiseHistory {
   now: string;
+  // The consensus time up to which the calls, the receipts and the blemish records below were all read
+  // in full. Nothing after it is judged. "Kept", and "broken" for something that never happened, are
+  // only said once this reaches the deadline in question: an empty list read from nowhere proves nothing.
+  readThrough: string;
   startAt?: string; // when the grant came into force; absent while it is still waiting or disputed
-  // Every call published up to `now`, not only those inside the window: a receipt is matched to its call.
+  // Every call published up to `readThrough`, not only those inside the window: a receipt is matched to its call.
   calls: PublishedCall[];
   receipts: Pick<ActionReceipt, 'callSeq' | 'action' | 'venueId' | 'consensusAt'>[];
   blemishes: Blemish[];
@@ -77,7 +81,8 @@ function validate(value: unknown): LeashPromise {
   }
   if (!Array.isArray(p.terms) || p.terms.length === 0) throw new Error('a promise needs at least one term');
   const withinHours = p.withinHours;
-  return { format: PROMISE_FORMAT, withinHours, terms: p.terms.map((t) => checkTerm(t, withinHours)) };
+  // Array.from visits every index, so an empty slot reaches checkTerm and is refused; map() would skip it.
+  return { format: PROMISE_FORMAT, withinHours, terms: Array.from(p.terms as unknown[], (t) => checkTerm(t, withinHours)) };
 }
 
 /** The string to put in a leash request. Throws if the promise is not well formed. */
@@ -133,7 +138,10 @@ function lateReceipts(history: PromiseHistory): Timed<PromiseHistory['receipts']
   return late;
 }
 
-/** Full clean cycles inside [from, to], counted per venue: clean LEAVE exit, then a clean RE-ENTER entry. */
+/**
+ * Full clean cycles inside [from, to], counted per venue, in the order promised: a LEAVE said inside the
+ * window, then its exit, then a RE-ENTER said after that exit, then its entry.
+ */
 function cleanCycles(history: PromiseHistory, from: bigint, to: bigint, venueId?: string): number {
   const calls = new Map<number, PublishedCall>();
   for (const c of history.calls) calls.set(c.call.seq, c);
@@ -143,17 +151,23 @@ function cleanCycles(history: PromiseHistory, from: bigint, to: bigint, venueId?
     .map((r) => ({ t: toNanos(r.consensusAt), v: r }))
     .filter((m) => m.t >= from && m.t <= to)
     .sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
-  const out = new Set<string>(); // venues with a clean exit waiting for its re-entry
+  const out = new Map<string, bigint>(); // venues with a clean exit waiting for its re-entry, and when they exited
   let cycles = 0;
-  for (const { v: r } of moves) {
-    const word = calls.get(r.callSeq)?.call.word;
+  for (const { t, v: r } of moves) {
+    const said = calls.get(r.callSeq);
+    const word = said?.call.word;
+    const saidAt = said === undefined ? undefined : toNanos(said.ref.consensusAt);
     const clean = !lateSet.has(r);
     if (r.action === 'exit') {
-      if (clean && word === 'LEAVE') out.add(r.venueId);
-      else out.delete(r.venueId); // a late or partial exit does not start a clean cycle
-    } else if (out.has(r.venueId)) {
+      // A late or partial exit, or one whose LEAVE was said before the window, does not start a clean cycle.
+      if (clean && word === 'LEAVE' && saidAt !== undefined && saidAt >= from) out.set(r.venueId, t);
+      else out.delete(r.venueId);
+    } else {
+      const exitedAt = out.get(r.venueId);
+      if (exitedAt === undefined) continue;
       out.delete(r.venueId);
-      if (clean && word === 'RE-ENTER') cycles++;
+      // The RE-ENTER must have been said after the exit it follows.
+      if (clean && word === 'RE-ENTER' && saidAt !== undefined && saidAt > exitedAt) cycles++;
     }
   }
   return cycles;
@@ -168,12 +182,25 @@ export interface TermResult {
 export interface PromiseResult {
   state: PromiseState;
   terms: TermResult[];
+  unreadable?: string; // set when code could not read the promise: why, with no terms checked
 }
 
-/** The promise checked term by term, with the reason for each state. */
+/**
+ * The promise checked term by term, with the reason for each state.
+ *
+ * A promise code cannot read (free text, a format this version does not know, a malformed term) is
+ * pending with the reason in `unreadable`: it is never kept, and it is for a person to judge.
+ */
 export function checkPromiseDetail(promise: string | LeashPromise, history: PromiseHistory): PromiseResult {
-  const p = typeof promise === 'string' ? parsePromise(promise) : validate(promise);
+  let p: LeashPromise;
+  try {
+    p = typeof promise === 'string' ? parsePromise(promise) : validate(promise);
+  } catch (err) {
+    return { state: 'pending', terms: [], unreadable: err instanceof Error ? err.message : String(err) };
+  }
   const now = toNanos(history.now);
+  const read = toNanos(history.readThrough);
+  const seen = read < now ? read : now; // the latest moment the record can speak for
   // Read every time up front, so a malformed record throws instead of slipping past a comparison.
   const late = lateReceipts(history);
   const blemishes = history.blemishes.map((b) => ({ t: toNanos(b.at), v: b }));
@@ -185,7 +212,8 @@ export function checkPromiseDetail(promise: string | LeashPromise, history: Prom
   }
   const start = toNanos(history.startAt);
   const end = nanosAfterHours(history.startAt, p.withinHours);
-  const within = (t: bigint, to: bigint): boolean => t >= start && t <= to && t <= now;
+  const within = (t: bigint, to: bigint): boolean => t >= start && t <= to && t <= seen;
+  const notRead = 'the record has not been read in full up to that moment yet';
 
   const terms: TermResult[] = p.terms.map((term): TermResult => {
     switch (term.kind) {
@@ -195,23 +223,24 @@ export function checkPromiseDetail(promise: string | LeashPromise, history: Prom
         if (bad) return { term, state: 'broken', why: `${bad.v.kind} at ${bad.v.at}` };
         const lateOne = late.find((l) => within(l.t, to));
         if (lateOne) return { term, state: 'broken', why: `money moved in ${lateOne.v.venueId} at ${lateOne.v.consensusAt} with no call on the log before it` };
-        return now >= to
-          ? { term, state: 'kept', why: `${term.hours} hours passed with nothing on the record` }
-          : { term, state: 'pending', why: 'the clean hours are still running' };
+        if (seen >= to) return { term, state: 'kept', why: `${term.hours} hours passed with nothing on the record` };
+        return { term, state: 'pending', why: now >= to ? `the clean hours are over, but ${notRead}` : 'the clean hours are still running' };
       }
       case 'no-late-calls': {
         const lateOne = late.find((l) => within(l.t, end));
         if (lateOne) return { term, state: 'broken', why: `money moved in ${lateOne.v.venueId} at ${lateOne.v.consensusAt} with no call on the log before it` };
-        return now >= end
-          ? { term, state: 'kept', why: 'the window closed with every call public before its money moved' }
-          : { term, state: 'pending', why: 'the window is still open' };
+        if (seen >= end) return { term, state: 'kept', why: 'the window closed with every call public before its money moved' };
+        return { term, state: 'pending', why: now >= end ? `the window has closed, but ${notRead}` : 'the window is still open' };
       }
       case 'clean-exit-reentry': {
-        const done = cleanCycles(history, start, now < end ? now : end, term.venueId);
+        const done = cleanCycles(history, start, seen < end ? seen : end, term.venueId);
         if (done >= term.count) return { term, state: 'kept', why: `${done} clean exit and re-entry on the record` };
-        return now >= end
-          ? { term, state: 'broken', why: `the window closed with ${done} of ${term.count} done` }
-          : { term, state: 'pending', why: `${done} of ${term.count} done, the window is still open` };
+        if (seen >= end) return { term, state: 'broken', why: `the window closed with ${done} of ${term.count} done` };
+        return {
+          term,
+          state: 'pending',
+          why: now >= end ? `${done} of ${term.count} done; the window has closed, but ${notRead}` : `${done} of ${term.count} done, the window is still open`,
+        };
       }
     }
   });
@@ -225,8 +254,9 @@ export function checkPromiseDetail(promise: string | LeashPromise, history: Prom
 }
 
 /**
- * kept, broken or pending. Broken as soon as any term is broken; kept only once every term is kept.
- * Throws if the promise or any time in the history cannot be read.
+ * kept, broken or pending. Broken as soon as any term is broken; kept only once every term is kept on a
+ * record read through its deadline. A promise code cannot read is pending. Throws if any time in the
+ * history cannot be read.
  */
 export function checkPromise(promise: string | LeashPromise, history: PromiseHistory): PromiseState {
   return checkPromiseDetail(promise, history).state;
