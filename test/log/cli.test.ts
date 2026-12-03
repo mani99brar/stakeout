@@ -23,6 +23,8 @@ describe('script settings', () => {
   it('has no default key for the owner or the arbitrator', () => {
     vi.stubEnv('STAKEOUT_OWNER_KEY', '');
     expect(() => keyNameFor('owner')).toThrow(/STAKEOUT_OWNER_KEY/);
+    vi.stubEnv('STAKEOUT_ARBITRATOR_KEY', '');
+    expect(() => keyNameFor('arbitrator')).toThrow(/STAKEOUT_ARBITRATOR_KEY/);
     vi.stubEnv('STAKEOUT_ARBITRATOR_KEY', 'some-entry');
     expect(keyNameFor('arbitrator')).toBe('some-entry');
   });
