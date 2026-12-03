@@ -30,6 +30,8 @@ describe('profileExternal', () => {
     expect(p.summary).toContain('Its keys and contracts were not read');
     expect(p.factors.find((f) => f.key === 'contract-control')!.finding).toMatch(/^Not read\./);
     expect(p.factors.find((f) => f.key === 'history')!.finding).toContain('Aave V3: $862,000 on 2026-03-12');
+    expect(p.factors.find((f) => f.key === 'history')!.finding).toContain('audit status field for it is "2" (a status code');
+    expect(p.factors.find((f) => f.key === 'history')!.finding).not.toMatch(/lists \d+ audits?/); // the field is a code, not a count
     expect(p.factors.find((f) => f.key === 'activity')!.finding).toContain('(estimate)');
     for (const f of p.factors) expect(f.evidence.length).toBeGreaterThan(0);
     expect(p.scores.security).toBeLessThan(85); // never full marks for something whose keys were not read
@@ -63,6 +65,9 @@ describe('profileExternal', () => {
     const l = new DefiLlama(net.http);
     const sibling = await profileExternal('small-sibling', l, undefined, () => NOW);
     expect(sibling.forcedD).toBe(false);
+    // Nothing here reads which asset a deposit holds, so even a "steady" category is marked moving.
+    const rwa = await profileExternal('rwa-thing', new DefiLlama(fakeNet([when(['api.llama.fi/protocols'], [{ ...aave, id: '9010', slug: 'rwa-thing', category: 'RWA' }]), when(['api.llama.fi/hacks'], [])]).http), undefined, () => NOW);
+    expect(rwa.venue.exposure).toBe('moving');
     expect(sibling.factors.find((f) => f.key === 'history')!.finding).toContain('Big Sibling: $4.0M');
     expect(sibling.factors.find((f) => f.key === 'history')!.finding).not.toContain('drained');
     const noFigure = await profileExternal('no-figure', l, undefined, () => NOW);

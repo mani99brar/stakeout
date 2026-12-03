@@ -60,11 +60,14 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
     evidence: [page],
   });
 
+  // DefiLlama's `audits` field is a status code (its list holds only the values 0 to 3), not a
+  // count of audits. A higher code costs fewer points, and the finding quotes it as a code.
   const audits = Number(p.audits ?? 0);
+  const auditCode = p.audits != null && Number.isFinite(audits) ? `"${audits}"` : 'empty';
   const ageDays = p.listedAt ? (nowMs - p.listedAt * 1000) / DAY_MS : undefined;
   const auditPoints = audits >= 2 ? 0 : audits === 1 ? 5 : 12;
   const agePoints = ageDays === undefined ? 5 : ageDays >= 730 ? 0 : ageDays >= 365 ? 4 : ageDays >= 90 ? 10 : 18;
-  take('security', auditPoints, `${audits} audit(s) listed`);
+  take('security', auditPoints, `audit status code ${auditCode}`);
   take('security', agePoints, 'time on record');
 
   // A hacks list that could not be read is an unknown history, never a clean one.
@@ -99,7 +102,7 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
         : hacksDown
           ? 'DefiLlama\'s hacks list could not be read this time, so past exploits are unknown.'
           : 'No exploit is recorded against it in DefiLlama\'s hacks list; the list is not complete.') +
-      ` DefiLlama lists ${audits} audit${audits === 1 ? '' : 's'}${ageDays !== undefined ? ` and has tracked it for ${Math.round(ageDays / 30)} months` : ''}.`,
+      ` DefiLlama's audit status field for it is ${auditCode} (a status code that runs from 0 to 3, not a number of audits)${ageDays !== undefined ? `, and DefiLlama has tracked it for ${Math.round(ageDays / 30)} months` : ''}.`,
     concern: blocking ? 'blocking' : hackPoints >= 15 || unknownRecovery ? 'high' : hackPoints > 0 || auditPoints >= 12 || hacksDown ? 'medium' : auditPoints + agePoints > 0 ? 'low' : 'none',
     evidence: [{ what: 'DefiLlama hacks list', url: HACKS_PAGE }, page],
   });
@@ -117,6 +120,9 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
     evidence: [page, listApi],
   });
 
+  // The category only shades the price score. The venue itself is always marked "moving": "steady"
+  // is reserved for placements whose every asset was checked to be a dollar token, and nothing
+  // here reads which asset a deposit would hold.
   const steady = STEADY_CATEGORIES.has(p.category ?? '');
   const price = steady ? 85 : 50;
   factors.push({
@@ -128,7 +134,7 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
 
   const fees7d = await llama.fees7d(p.slug);
   const feeYield = fees7d !== undefined && tvl > 0 ? ((fees7d * 52) / tvl) * 100 : undefined;
-  const profit = feeYield === undefined ? 30 : Math.round(20 + 80 * (1 - Math.exp(-feeYield / 30)));
+  const profit = feeYield === undefined ? 30 : Math.round(20 + 80 * (1 - Math.exp(-Math.max(0, feeYield) / 30)));
   factors.push({
     key: 'activity',
     finding:
@@ -147,7 +153,7 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
   const kind: VenueKind = p.category === 'Lending' ? 'lending' : 'other';
   const order = ['blocking', 'high', 'medium', 'low', 'none'];
   const profile: RiskProfile = {
-    venue: { id: `${chain}:protocol:${p.slug}`, chain, network: 'mainnet', kind, name: `${p.name} (${p.category ?? 'protocol'})`, tokens: [], exposure: steady ? 'steady' : 'moving' },
+    venue: { id: `${chain}:protocol:${p.slug}`, chain, network: 'mainnet', kind, name: `${p.name} (${p.category ?? 'protocol'})`, tokens: [], exposure: 'moving' },
     at: new Date(nowMs).toISOString(),
     grade,
     scores,
