@@ -175,13 +175,19 @@ export class Runner {
   }
 }
 
-/** Gas limits. Only gas used is charged, so these are ceilings sized from the venue's own app, not estimates. */
+/**
+ * Gas limits. Only gas used is charged, so these are ceilings, not estimates. They leave room for the one
+ * thing that makes a call suddenly dear on Hedera: a token-service step priced at five cents (the first
+ * automatic association of a token or position NFT, or the allowance the manager sets to unwrap HBAR), which
+ * alone costs about 720,000 gas. A plain swap uses about 200,000; a mint about 650,000; an exit that unwraps
+ * HBAR about 1,000,000.
+ */
 export const GAS = {
-  mint: 1_400_000,
-  exit: 1_750_000,
-  collect: 1_400_000,
-  swap: 1_000_000,
-  swapToHbar: 1_750_000,
+  mint: 2_200_000,
+  exit: 2_000_000,
+  collect: 1_800_000,
+  swap: 1_300_000,
+  swapToHbar: 1_800_000,
 } as const;
 
 /**
