@@ -34,7 +34,7 @@ import type { Evidence, Handover, Leash, LogRef, Proposal, ProposalState, Signed
 import { LogMessageSchema } from './schema.js';
 import { isoToNanos, nanosToIso, toNanos } from './time.js';
 
-/** The policy's challenge period. A shorter one is only for rehearsals. */
+/** The policy's challenge period. A shorter one is only for rehearsals, and is refused on mainnet. */
 export const DEFAULT_CHALLENGE_PERIOD_MS = 4 * 60 * 60 * 1000;
 
 /** One message as read from the topic. `msg` is unchecked: this module validates it itself. */
@@ -50,7 +50,7 @@ export interface GovernanceConfig {
   agent: string; // 0.0.N, the only account whose proposals count
   network: Network; // a leash written for another network is ignored
   now: Date | number | string; // the state is computed as of this time; later messages are left out
-  challengePeriodMs?: number; // shortest wait from a proposal's consensus time; default four hours
+  challengePeriodMs?: number; // shortest wait from a proposal's consensus time; default four hours, never less on mainnet
   topicId?: string; // when given, entries from any other topic are ignored
 }
 
@@ -152,6 +152,12 @@ export function reduceGovernance(entries: readonly GovernanceEntry[], config: Go
   const periodMs = config.challengePeriodMs ?? DEFAULT_CHALLENGE_PERIOD_MS;
   if (!Number.isSafeInteger(periodMs) || periodMs < 0) {
     throw new Error('governance config: challengePeriodMs must be a whole number of milliseconds, zero or more');
+  }
+  // Where real money runs, the policy's four hours is a floor that no local setting can lower:
+  // otherwise two readers with different settings would disagree on whether a challenge was in
+  // time, and one mistyped setting would let a request through with no time to object.
+  if (config.network === 'mainnet' && periodMs < DEFAULT_CHALLENGE_PERIOD_MS) {
+    throw new Error('governance config: on mainnet challengePeriodMs is at least four hours; a shorter period is for rehearsals on testnet');
   }
   const periodNs = BigInt(periodMs) * 1_000_000n;
   const nowNs = toNanos(config.now);

@@ -796,6 +796,11 @@ describe('forged and malformed messages', () => {
   it('rejects a broken config loudly, because that is our own mistake and not a stranger’s', () => {
     expect(() => reduceGovernance([], config(T0, { owner: 'the boss' }))).toThrow(/owner/);
     expect(() => reduceGovernance([], config(T0, { challengePeriodMs: -1 }))).toThrow(/challengePeriodMs/);
+    // Shorter than the policy's four hours is a rehearsal setting: fine on testnet, refused on mainnet.
+    expect(() => reduceGovernance([], config(T0, { network: 'mainnet', challengePeriodMs: 4 * HOUR - 1 }))).toThrow(/at least four hours/);
+    expect(() => reduceGovernance([], config(T0, { network: 'mainnet', challengePeriodMs: 0 }))).toThrow(/at least four hours/);
+    expect(reduceGovernance([], config(T0, { network: 'mainnet' })).leash).toBeNull();
+    expect(reduceGovernance([], config(T0, { network: 'mainnet', challengePeriodMs: 5 * HOUR })).leash).toBeNull();
     expect(() => reduceGovernance([], config(T0, { now: 'now-ish' }))).toThrow(/ISO/);
   });
 });
