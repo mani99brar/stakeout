@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_STOP_SALE_SLICES, minOut, NATIVE_HBAR, pairs, planStopSale, poolQuoteOf, poolSide, sameAsset, spotOut, sumByToken } from '../../src/rules/sale.js';
+import { MAX_STOP_SALE_SLICES, minOut, NATIVE_HBAR, planStopSale, poolPairs, poolQuoteOf, poolSide, sameAsset, spotOut, sumByToken } from '../../src/rules/sale.js';
 import type { VenueRef } from '../../src/types.js';
 import { HBAR as VENUE_HBAR } from '../../src/venues/pool.js';
 import { HBAR, POOL, quote, SQRT_50, USDC, USDT, venue, WHBAR } from './fixtures.js';
@@ -130,10 +130,10 @@ describe('HBAR and the wrapped token are one asset', () => {
     expect(poolSide(quote, WHBAR, WHBAR)).toBe(1);
     expect(poolSide(quote, USDC, WHBAR)).toBe(0);
     expect(poolSide(quote, HBAR)).toBe(-1);
-    expect(pairs(quote, HBAR, USDC, WHBAR)).toBe(true);
-    expect(pairs(quote, HBAR, USDC)).toBe(false);
-    expect(pairs(quote, HBAR, WHBAR, WHBAR)).toBe(false); // one side, named twice
-    expect(pairs(quote, USDT, USDC, WHBAR)).toBe(false);
+    expect(poolPairs(quote, HBAR, USDC, WHBAR)).toBe(true);
+    expect(poolPairs(quote, HBAR, USDC)).toBe(false);
+    expect(poolPairs(quote, HBAR, WHBAR, WHBAR)).toBe(false); // one side, named twice
+    expect(poolPairs(quote, USDT, USDC, WHBAR)).toBe(false);
   });
 
   it('prices an HBAR amount off the wrapped side', () => {

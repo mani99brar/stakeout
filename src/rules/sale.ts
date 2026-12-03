@@ -54,7 +54,7 @@ export function poolSide(pool: PoolQuote, token: string, wrappedHbar?: string): 
 }
 
 /** True when the pool pairs these two assets, one on each side. */
-export function pairs(pool: PoolQuote, a: string, b: string, wrappedHbar?: string): boolean {
+export function poolPairs(pool: PoolQuote, a: string, b: string, wrappedHbar?: string): boolean {
   const sideA = poolSide(pool, a, wrappedHbar);
   const sideB = poolSide(pool, b, wrappedHbar);
   return sideA !== -1 && sideB !== -1 && sideA !== sideB;
@@ -123,7 +123,7 @@ export function planStopSale(input: SaleInput): SwapAction[] {
   }
   if (sell.amount < 0n) throw new Error(`cannot sell a negative amount: ${sell.amount}`);
   if (sameAsset(sell.token, forToken, wrappedHbar)) throw new Error(`nothing to sell: ${sell.token} is already the target token`);
-  if (!pairs(pool, sell.token, forToken, wrappedHbar)) {
+  if (!poolPairs(pool, sell.token, forToken, wrappedHbar)) {
     throw new Error(`pool ${pool.venueId} does not pair ${sell.token} with ${forToken}`);
   }
   if (sell.amount === 0n) return [];

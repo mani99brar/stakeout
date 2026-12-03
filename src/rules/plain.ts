@@ -25,7 +25,7 @@ import type {
   VenueState,
   Word,
 } from '../types.js';
-import { NATIVE_HBAR, pairs, planStopSale, sumByToken, type PoolQuote, type SwapAction } from './sale.js';
+import { NATIVE_HBAR, poolPairs, planStopSale, sumByToken, type PoolQuote, type SwapAction } from './sale.js';
 import { hasPublicRecord } from './snapback.js';
 
 export type RuleName = Extract<DecidedBy, { by: 'rule' }>['rule'];
@@ -151,7 +151,7 @@ function planSales(input: StopInput): Pick<StopOutcome, 'sale' | 'unsold'> {
   const unsold: TokenAmount[] = [];
   for (const sell of movingTokens(input)) {
     // 'HBAR' finds the pool that pairs the wrapped token: the two names are one asset.
-    const pool = input.pools.find((p) => pairs(p, sell.token, usdc, whbar));
+    const pool = input.pools.find((p) => poolPairs(p, sell.token, usdc, whbar));
     if (!pool) {
       unsold.push(sell);
       continue;
