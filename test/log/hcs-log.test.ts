@@ -188,6 +188,36 @@ describe('the deadline', () => {
     expect(await log.read('calls')).toHaveLength(2);
   });
 
+  it('covers the lookup of the reference too: a record query that hangs cannot hold the caller', async () => {
+    const { hedera, mirror } = setup();
+    const inner = hedera.submitter(AGENT);
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const log = new HcsLog({
+      network: 'testnet',
+      topics: TOPICS,
+      mirror,
+      submitter: {
+        accountId: AGENT,
+        submit: async (topicId, payload) => {
+          const result = await inner.submit(topicId, payload);
+          return { ...result, consensusAt: () => held.then(() => result.consensusAt()) };
+        },
+      },
+    });
+    const outcome = await Promise.race([
+      log.publish({ v: 1, type: 'call', call: sampleCall(AT, { word: 'LEAVE' }) }, { deadlineMs: 20 }).catch((e: unknown) => e),
+      new Promise((resolve) => setTimeout(() => resolve('still waiting after 300 ms'), 300)),
+    ]);
+    expect(outcome).toBeInstanceOf(LogSlowError);
+    const [entry] = await log.read('calls'); // the message itself was confirmed in time
+    release();
+    const late = await (outcome as LogSlowError).late;
+    expect(late.ok && late.ref).toEqual(entry!.ref);
+  });
+
   it('rejects a deadline that is not a positive number', async () => {
     const { log } = setup();
     await expect(log.publish({ v: 1, type: 'call', call: sampleCall(AT) }, { deadlineMs: 0 })).rejects.toBeInstanceOf(RangeError);

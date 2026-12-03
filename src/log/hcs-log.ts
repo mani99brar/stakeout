@@ -42,14 +42,15 @@ export interface Submitter {
   submit(topicId: string, payload: Uint8Array): Promise<SubmitResult>;
 }
 
-/** Thrown by publish() when `deadlineMs` passes before the network confirms the message. */
+/** Thrown by publish() when `deadlineMs` passes before the message is confirmed and its reference is known. */
 export class LogSlowError extends Error {
   constructor(
     readonly messageType: LogMessage['type'],
     readonly deadlineMs: number,
     /**
-     * The message was not withdrawn and may still land. This settles when it does (or fails) and
-     * never rejects, so the caller can report the late message on the log afterwards.
+     * The message was not withdrawn: it may still land, or it has landed and only its reference
+     * was still being looked up. This settles when the reference is known (or the message failed)
+     * and never rejects, so the caller can report the late message on the log afterwards.
      */
     readonly late: Promise<{ ok: true; ref: LogRef } | { ok: false; error: Error }>,
   ) {
@@ -150,8 +151,8 @@ export class HcsLog implements PublicLog {
   }
 
   /**
-   * Publishes one message and resolves when the network has confirmed every chunk of it.
-   * With `deadlineMs`, throws LogSlowError if that confirmation takes longer; the message is not
+   * Publishes one message and resolves with its reference once the network has confirmed every
+   * chunk of it. With `deadlineMs`, throws LogSlowError if that takes longer; the message is not
    * withdrawn (it cannot be) and `error.late` tells when it lands.
    */
   async publish(msg: LogMessage, opts: { deadlineMs?: number } = {}): Promise<LogRef> {
@@ -172,38 +173,29 @@ export class HcsLog implements PublicLog {
     }
     const topicId = this.topics[TOPIC_OF[checked.data.type]];
 
-    const confirmed = this.enqueue(() => submitter.submit(topicId, payload));
-    const toRef = async (result: SubmitResult): Promise<LogRef> =>
-      this.refFor(topicId, result.sequenceNumber, await this.consensusTimeOf(topicId, result));
+    const whole = this.enqueue(() => submitter.submit(topicId, payload)).then(async (result) =>
+      this.refFor(topicId, result.sequenceNumber, await this.consensusTimeOf(topicId, result)),
+    );
+    if (deadlineMs === undefined) return whole;
 
-    if (deadlineMs === undefined) return toRef(await confirmed);
-
-    // The deadline covers the submit and the network's confirmation. Looking up the consensus time
-    // afterwards is bookkeeping and is not counted against it.
+    // The deadline covers everything the caller waits for: the queue, the submit, the network's
+    // confirmation and the lookup of the consensus time. A caller with money to move must get an
+    // answer by the deadline, so a lookup that hangs after the message was confirmed is reported
+    // as slow too; `late` then resolves with the reference of a message that is already public.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const slow = Symbol('slow');
     const timeout = new Promise<typeof slow>((resolve) => {
       timer = setTimeout(() => resolve(slow), deadlineMs);
     });
-    const guarded = confirmed.then(
-      (result) => ({ ok: true as const, result }),
+    const settled = whole.then(
+      (ref) => ({ ok: true as const, ref }),
       (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error : new Error(String(error)) }),
     );
-    const first = await Promise.race([guarded, timeout]);
+    const first = await Promise.race([settled, timeout]);
     clearTimeout(timer);
-    if (first === slow) {
-      const late = guarded.then(async (outcome) => {
-        if (!outcome.ok) return outcome;
-        try {
-          return { ok: true as const, ref: await toRef(outcome.result) };
-        } catch (error) {
-          return { ok: false as const, error: error instanceof Error ? error : new Error(String(error)) };
-        }
-      });
-      throw new LogSlowError(checked.data.type, deadlineMs, late);
-    }
+    if (first === slow) throw new LogSlowError(checked.data.type, deadlineMs, settled);
     if (!first.ok) throw first.error;
-    return toRef(first.result);
+    return first.ref;
   }
 
   /** The consensus time from the network's record; if that query fails, from the mirror node a few seconds later. */
