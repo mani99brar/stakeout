@@ -899,7 +899,11 @@ export class Agent {
     const wallet = await this.venues.wallet(this.parts.agentAccount!, s.refs);
     const sold = plan.swap.give;
     const left = give.map((g) => (g.token === sold.token ? { token: g.token, amount: g.amount - sold.amount } : g)).filter((g) => g.amount > 0n);
-    const second = planEnter({ venue: adapter.ref, state: freshState, wallet, give: [...left, ...swapped.received], feeReserveTinybar, ...(plan.range ? { range: plan.range } : {}) });
+    // What the swap paid out joins what was already offered of that token: one amount per token.
+    const offered = new Map<string, bigint>();
+    for (const t of [...left, ...swapped.received]) offered.set(t.token, (offered.get(t.token) ?? 0n) + t.amount);
+    const both = [...offered].map(([token, amount]) => ({ token, amount }));
+    const second = planEnter({ venue: adapter.ref, state: freshState, wallet, give: both, feeReserveTinybar, ...(plan.range ? { range: plan.range } : {}) });
     await run(second.enter);
   }
 
