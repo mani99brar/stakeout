@@ -225,14 +225,25 @@ function pauseState(f: VenueFacts): Finding {
 
 /**
  * A protocol counts as drained when a hack is recorded against that same protocol within a year
- * and almost nothing is locked there now. Sibling protocols under one parent are not blamed.
+ * and almost nothing is locked there now. Sibling protocols under one parent are not blamed, a
+ * record dated after the read is not counted, and a protocol with no locked-value figure is
+ * unknown, not empty.
  */
 export function drained(p: LlamaProtocol, hacks: LlamaHack[], nowMs: number): LlamaHack | undefined {
+  const tvl = p.tvl;
+  if (tvl == null || !Number.isFinite(tvl)) return undefined;
   return hacks.find((h) => {
-    const mine = h.defillamaId != null && String(h.defillamaId) === String(p.id);
-    const recent = nowMs - h.date * 1000 <= 365 * DAY_MS;
-    return mine && recent && (h.amount ?? 0) > 0 && (p.tvl ?? 0) < 0.1 * (h.amount ?? 0);
+    const age = nowMs - h.date * 1000;
+    return hackedItself(p, h) && age >= 0 && age <= 365 * DAY_MS && (h.amount ?? 0) > 0 && tvl < 0.1 * (h.amount ?? 0);
   });
+}
+
+const hackedItself = (p: LlamaProtocol, h: LlamaHack): boolean => h.defillamaId != null && String(h.defillamaId) === String(p.id);
+
+/** A hack on record against this same protocol within a year, where DefiLlama gives no locked-value figure to judge recovery by. */
+export function recoveryUnknown(p: LlamaProtocol, hacks: LlamaHack[], nowMs: number): boolean {
+  if (p.tvl != null && Number.isFinite(p.tvl)) return false;
+  return hacks.some((h) => hackedItself(p, h) && nowMs - h.date * 1000 <= 365 * DAY_MS && (h.amount ?? 0) > 0);
 }
 
 function history(f: VenueFacts, nowMs: number): Finding[] {
@@ -243,6 +254,7 @@ function history(f: VenueFacts, nowMs: number): Finding[] {
   let security = 0;
   let sentiment = 0;
   let blocking = false;
+  let unknownRecovery = false;
   for (const p of protocols) {
     const hit = drained(p, f.talk.hacks, nowMs);
     if (hit) {
@@ -250,6 +262,10 @@ function history(f: VenueFacts, nowMs: number): Finding[] {
       lines.push(`${p.name} was exploited for ${usd(hit.amount ?? 0)} on ${hackDay(hit)} and DefiLlama shows ${usd(p.tvl ?? 0)} locked there today: it was drained and has not recovered.`);
       evidence.push({ what: `${p.name} on DefiLlama (value locked now)`, url: protocolPage(p.slug) });
       sentiment += 40;
+    } else if (recoveryUnknown(p, f.talk.hacks, nowMs)) {
+      unknownRecovery = true;
+      lines.push(`DefiLlama gives no figure for what is locked in ${p.name} now, so whether it recovered from its exploit is unknown.`);
+      evidence.push({ what: `${p.name} on DefiLlama`, url: protocolPage(p.slug) });
     }
   }
   for (const h of f.talk.hacks) {
@@ -263,20 +279,26 @@ function history(f: VenueFacts, nowMs: number): Finding[] {
   sentiment = Math.min(sentiment, 60);
   if (lines.length === 0) {
     const names = protocols.map((p) => p.name).join(', ');
+    // Hacks are joined to a venue through the protocol list, so either list missing means the
+    // search was not made. That is never reported as a clean record.
+    const hacksDown = f.talk.sourcesDown.includes('defillama-hacks');
+    const unread = hacksDown || f.talk.sourcesDown.includes('defillama-protocols');
     out.push({
       factor: {
         key: 'history',
-        finding: f.talk.sourcesDown.includes('defillama-hacks')
+        finding: hacksDown
           ? 'The hacks list could not be read this time, so past exploits are unknown.'
-          : `No exploit is recorded against ${names || 'this venue or its tokens'} in DefiLlama's hacks list. The list is not complete, so this is absence of a record, not proof.`,
-        concern: f.talk.sourcesDown.includes('defillama-hacks') ? 'low' : 'none',
+          : unread
+            ? 'DefiLlama\'s protocol list could not be read this time, so its hacks list could not be matched to this venue: past exploits are unknown.'
+            : `No exploit is recorded against ${names || 'this venue or its tokens'} in DefiLlama's hacks list. The list is not complete, so this is absence of a record, not proof.`,
+        concern: unread ? 'low' : 'none',
         evidence,
       },
-      security: f.talk.sourcesDown.includes('defillama-hacks') ? 5 : 0,
+      security: unread ? 5 : 0,
     });
   } else {
     out.push({
-      factor: { key: 'history', finding: lines.join(' '), concern: blocking ? 'blocking' : concernFromPoints(security, [5, 15, 100]), evidence: dedupe(evidence) },
+      factor: { key: 'history', finding: lines.join(' '), concern: blocking ? 'blocking' : unknownRecovery ? 'high' : concernFromPoints(security, [5, 15, 100]), evidence: dedupe(evidence) },
       security: blocking ? 100 : security,
       sentiment,
     });

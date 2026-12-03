@@ -173,6 +173,22 @@ describe('a frozen or drained venue grades D, with the evidence shown', () => {
     expect(drained({ ...lend, tvl: 5_000_000 }, [hack], Date.parse(NOW))).toBeUndefined();
     expect(drained(lend, [hack], Date.parse('2028-01-01T00:00:00Z'))).toBeUndefined();
     expect(drained(vaults, [hack], Date.parse(NOW))).toBeUndefined();
+    // A record dated after the read does not count, and a missing locked-value figure is unknown, not empty.
+    expect(drained(lend, [hack], Date.parse('2026-07-01T00:00:00Z'))).toBeUndefined();
+    expect(drained({ ...lend, tvl: null }, [hack], Date.parse(NOW))).toBeUndefined();
+    const unknown = scoreVenue({ venue, at: NOW, tokens: [{ ...bonzo, protocols: [{ ...lend, tvl: null }] }], protocols: [], talk: quietTalk({ hacks: [hack] }), hasStake: false, gaps: [] }, T);
+    expect(factor(unknown, 'history', 'whether it recovered from its exploit is unknown')!.concern).toBe('high');
+  });
+});
+
+describe('a history that was not read', () => {
+  it('is never reported as a clean record', () => {
+    for (const down of ['defillama-hacks', 'defillama-protocols']) {
+      const p = scoreVenue(healthyPool({ talk: quietTalk({ sourcesDown: [down] }) }), T);
+      const history = factor(p, 'history', 'past exploits are unknown')!;
+      expect(history.concern).toBe('low');
+      expect(p.factors.some((f) => f.finding.includes('No exploit is recorded'))).toBe(false);
+    }
   });
 });
 

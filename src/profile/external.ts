@@ -2,8 +2,8 @@
 // DefiLlama's free lists. It is a read with no stake: Stakeout has no money there, and nothing
 // here looks at the protocol's contracts or keys. The profile says so in its own words.
 import type { Chain, Evidence, RiskFactor, RiskProfile, Scores, Thresholds, VenueKind } from '../types.js';
-import { HACKS_PAGE, hackDay, hacksFor, protocolPage, PROTOCOLS_URL, type DefiLlama, type LlamaProtocol } from '../watch/sources/defillama.js';
-import { NO_STAKE_NOTE, type GradedProfile, type ScoreLine } from './score.js';
+import { HACKS_PAGE, hackDay, hacksFor, protocolPage, PROTOCOLS_URL, type DefiLlama, type LlamaHack, type LlamaProtocol } from '../watch/sources/defillama.js';
+import { drained, NO_STAKE_NOTE, recoveryUnknown, type GradedProfile, type ScoreLine } from './score.js';
 import { checkThresholds, DEFAULT_THRESHOLDS, gradeFor, nearCutOff, weightedScore } from './thresholds.js';
 
 const CHAINS: [string, Chain][] = [
@@ -67,7 +67,14 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
   take('security', auditPoints, `${audits} audit(s) listed`);
   take('security', agePoints, 'time on record');
 
-  const hacks = hacksFor(await llama.hacks().catch(() => []), [p]).sort((a, b) => b.date - a.date);
+  // A hacks list that could not be read is an unknown history, never a clean one.
+  let hacksDown = false;
+  const allHacks = await llama.hacks().catch((): LlamaHack[] => {
+    hacksDown = true;
+    return [];
+  });
+  if (hacksDown) take('security', 5, 'the hacks list could not be read');
+  const hacks = hacksFor(allHacks, [p]).sort((a, b) => b.date - a.date);
   let hackPoints = 0;
   const hackLines: string[] = [];
   for (const h of hacks) {
@@ -75,17 +82,25 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
     hackPoints += age <= 180 ? 25 : age <= 365 ? 15 : age <= 730 ? 8 : 3;
     if (age <= 90) take('sentiment', 40, `hack on ${hackDay(h)}`);
     else if (age <= 365) take('sentiment', 15, `hack on ${hackDay(h)}`);
-    if (age <= 365 && (h.amount ?? 0) > 0 && tvl < 0.1 * (h.amount ?? 0)) blocking = true;
     hackLines.push(`${h.name}: ${usd(h.amount ?? 0)} on ${hackDay(h)} (${h.technique ?? h.classification ?? 'exploit'}).`);
   }
+  // Only a hack recorded against this same protocol, with a known locked value, can mark it drained.
+  // A sibling under the same parent is listed above as history and blamed for nothing more.
+  blocking = drained(p, hacks, nowMs) !== undefined;
+  const unknownRecovery = recoveryUnknown(p, hacks, nowMs);
+  if (unknownRecovery) hackLines.push('DefiLlama gives no figure for what is locked there now, so whether it recovered is unknown.');
   hackPoints = Math.min(30, hackPoints);
   take('security', hackPoints, 'hacks on record');
   factors.push({
     key: 'history',
     finding:
-      (hackLines.length ? `${hackLines.join(' ')}${blocking ? ` DefiLlama shows ${usd(tvl)} locked there today: it was drained and has not recovered.` : ''}` : 'No exploit is recorded against it in DefiLlama\'s hacks list; the list is not complete.') +
+      (hackLines.length
+        ? `${hackLines.join(' ')}${blocking ? ` DefiLlama shows ${usd(tvl)} locked there today: it was drained and has not recovered.` : ''}`
+        : hacksDown
+          ? 'DefiLlama\'s hacks list could not be read this time, so past exploits are unknown.'
+          : 'No exploit is recorded against it in DefiLlama\'s hacks list; the list is not complete.') +
       ` DefiLlama lists ${audits} audit${audits === 1 ? '' : 's'}${ageDays !== undefined ? ` and has tracked it for ${Math.round(ageDays / 30)} months` : ''}.`,
-    concern: blocking ? 'blocking' : hackPoints >= 15 ? 'high' : hackPoints > 0 || auditPoints >= 12 ? 'medium' : auditPoints + agePoints > 0 ? 'low' : 'none',
+    concern: blocking ? 'blocking' : hackPoints >= 15 || unknownRecovery ? 'high' : hackPoints > 0 || auditPoints >= 12 || hacksDown ? 'medium' : auditPoints + agePoints > 0 ? 'low' : 'none',
     evidence: [{ what: 'DefiLlama hacks list', url: HACKS_PAGE }, page],
   });
 
@@ -97,7 +112,7 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
   if (c1 != null && c1 < -10) take('sentiment', 20, `value locked ${c1.toFixed(1)}% in a day`);
   factors.push({
     key: 'depth',
-    finding: `${usd(tvl)} is locked in it across ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}${c7 != null ? `, ${c7 >= 0 ? '+' : ''}${c7.toFixed(1)}% in 7 days` : ''}${c1 != null ? ` and ${c1 >= 0 ? '+' : ''}${c1.toFixed(1)}% in a day` : ''}. A fall can be money leaving or the price of what is locked falling; this figure does not tell them apart.`,
+    finding: `${p.tvl == null ? 'DefiLlama gives no locked-value figure for it, so it is sized as empty; it is listed' : `${usd(tvl)} is locked in it`} across ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}${c7 != null ? `, ${c7 >= 0 ? '+' : ''}${c7.toFixed(1)}% in 7 days` : ''}${c1 != null ? ` and ${c1 >= 0 ? '+' : ''}${c1.toFixed(1)}% in a day` : ''}. A fall can be money leaving or the price of what is locked falling; this figure does not tell them apart.`,
     concern: (c7 ?? 0) <= -25 ? 'high' : (c7 ?? 0) <= -10 ? 'medium' : sizePoints >= 15 ? 'medium' : 'low',
     evidence: [page, listApi],
   });
@@ -118,7 +133,7 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
     key: 'activity',
     finding:
       feeYield === undefined
-        ? 'Chance of profit (estimate): DefiLlama tracks no fees for it, so nothing can be estimated.'
+        ? 'Chance of profit (estimate): no fee figure for it could be read from DefiLlama (it tracks none, or the figure was unavailable), so nothing can be estimated.'
         : `Chance of profit (estimate): users paid it ${usd(fees7d!)} in fees over 7 days, about ${feeYield.toFixed(1)}% a year of the value locked. That is everything users paid, before the protocol's own cut, and says nothing about what one deposit would earn.`,
     concern: feeYield === undefined ? 'medium' : 'low',
     evidence: [{ what: 'DefiLlama fees for the protocol', url: llama.feesUrl(p.slug) }, page],
@@ -144,5 +159,5 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
     hasStake: false,
     stakeNote: NO_STAKE_NOTE,
   };
-  return { ...profile, weighted, forcedD: blocking, unsure: !blocking && nearCutOff(weighted, thresholds), basis, estimates: { tvlUsd: Math.round(tvl), ...(c7 != null ? { change7dPct: Math.round(c7 * 10) / 10 } : {}) }, sourcesDown: [] };
+  return { ...profile, weighted, forcedD: blocking, unsure: !blocking && nearCutOff(weighted, thresholds), basis, estimates: { tvlUsd: Math.round(tvl), ...(c7 != null ? { change7dPct: Math.round(c7 * 10) / 10 } : {}) }, sourcesDown: hacksDown ? ['defillama-hacks'] : [] };
 }

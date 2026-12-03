@@ -47,7 +47,11 @@ export class DefiLlama {
   private list<T>(url: string, ttlMs: number, shape: (row: T) => T): Promise<T[]> {
     const hit = this.parsed.get(url);
     if (hit && Date.now() - hit.at < 10 * 60_000) return hit.rows as Promise<T[]>;
-    const rows = this.http.getJson<T[]>(url, { ttlMs }).then((all) => (Array.isArray(all) ? all.map(shape) : []));
+    // An error object served with status 200 is not an empty list: it is a list that was not read.
+    const rows = this.http.getJson<T[]>(url, { ttlMs }).then((all) => {
+      if (!Array.isArray(all)) throw new Error(`${url} did not answer with a list`);
+      return all.map(shape);
+    });
     this.parsed.set(url, { at: Date.now(), rows });
     rows.catch(() => this.parsed.delete(url));
     return rows;
@@ -59,7 +63,7 @@ export class DefiLlama {
 
   /** Every listed protocol with its current locked value. About 10 MB; fetched at most every six hours. */
   protocols(): Promise<LlamaProtocol[]> {
-    return this.list<LlamaProtocol>(PROTOCOLS_URL, 6 * 60 * 60_000, (p) => ({ ...p, name: tidy(p.name, 80), chains: Array.isArray(p.chains) ? p.chains : [] }));
+    return this.list<LlamaProtocol>(PROTOCOLS_URL, 6 * 60 * 60_000, (p) => ({ ...p, name: tidy(p.name, 80), category: p.category ? tidy(p.category, 40) : null, chains: Array.isArray(p.chains) ? p.chains : [] }));
   }
 
   feesUrl(slug: string): string {

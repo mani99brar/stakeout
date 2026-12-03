@@ -44,6 +44,33 @@ describe('profileExternal', () => {
     expect(p.venue.chain).toBe('base');
   });
 
+  it('says the hack history is unknown when the hacks list cannot be read', async () => {
+    const net = fakeNet([when(['api.llama.fi/protocols'], [aave]), when(['api.llama.fi/hacks'], { message: 'rate limited' }), when(['api.llama.fi/summary/fees/aave-v3'], { total7d: 9_570_782 })]);
+    const p = await profileExternal('aave-v3', new DefiLlama(net.http), undefined, () => NOW);
+    const history = p.factors.find((f) => f.key === 'history')!;
+    expect(history.finding).toContain('past exploits are unknown');
+    expect(history.finding).not.toContain('No exploit is recorded');
+    expect(history.concern).toBe('medium');
+    expect(p.sourcesDown).toEqual(['defillama-hacks']);
+    expect(p.basis.some((b) => b.score === 'security' && b.why.includes('hacks list could not be read'))).toBe(true);
+  });
+
+  it('does not call a protocol drained for a hack of its sibling, or when its locked value is unknown', async () => {
+    const small = { ...dead, id: '9003', name: 'Small Sibling', slug: 'small-sibling', parentProtocol: 'parent#gone' };
+    const siblingHack = { ...hacks[1]!, name: 'Big Sibling', defillamaId: '9004', parentProtocolId: 'parent#gone' };
+    const unknown = { ...dead, id: '9005', name: 'No Figure', slug: 'no-figure', tvl: null };
+    const net = fakeNet([when(['api.llama.fi/protocols'], [small, unknown]), when(['api.llama.fi/hacks'], [siblingHack, { ...hacks[1]!, name: 'No Figure', defillamaId: '9005' }])]);
+    const l = new DefiLlama(net.http);
+    const sibling = await profileExternal('small-sibling', l, undefined, () => NOW);
+    expect(sibling.forcedD).toBe(false);
+    expect(sibling.factors.find((f) => f.key === 'history')!.finding).toContain('Big Sibling: $4.0M');
+    expect(sibling.factors.find((f) => f.key === 'history')!.finding).not.toContain('drained');
+    const noFigure = await profileExternal('no-figure', l, undefined, () => NOW);
+    expect(noFigure.forcedD).toBe(false);
+    expect(noFigure.factors.find((f) => f.key === 'history')!).toMatchObject({ concern: 'high' });
+    expect(noFigure.factors.find((f) => f.key === 'history')!.finding).toContain('whether it recovered is unknown');
+  });
+
   it('refuses what it cannot place', async () => {
     const l = llama().llama;
     await expect(profileExternal('nope', l)).rejects.toThrow(/lists no protocol/);

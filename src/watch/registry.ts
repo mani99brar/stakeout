@@ -46,8 +46,12 @@ export function isDollarToken(network: Network, tokenId: string): boolean {
   return knownToken(network, tokenId)?.dollar === true;
 }
 
-/** The venue protocol itself, for joins against DefiLlama and for reading the news. */
-export const SAUCERSWAP_V2 = { name: 'SaucerSwap V2', llamaSlugs: ['saucerswap-v2', 'saucerswap-v1'], talk: ['saucerswap'] } as const;
+/**
+ * The venue protocol itself, for joins against DefiLlama and for reading the news. Only the V2
+ * listing is named: V1 is other contracts, and a hack there reaches a V2 profile as history
+ * through the shared parent, never as a hack of the venue itself.
+ */
+export const SAUCERSWAP_V2 = { name: 'SaucerSwap V2', llamaSlugs: ['saucerswap-v2'], talk: ['saucerswap'] } as const;
 
 /** Names the news uses for the network a venue runs on. */
 export const NETWORK_TALK = ['hedera'] as const;
