@@ -11,6 +11,7 @@ import {
   type MissedPublish,
   type RulesInput,
 } from '../../src/rules/plain.js';
+import type { VenueRef } from '../../src/types.js';
 import { leash, POOL, position, quote, RECORD, STABLE, USDC, USDT, venue, WHBAR } from './fixtures.js';
 
 describe('range rule', () => {
@@ -80,7 +81,6 @@ describe('loss stop: where it fires', () => {
     // 2.5% under $200 is $195
     expect(lossStopFires(200, 195, 2.5)).toBe(true);
     expect(lossStopFires(200, 195.01, 2.5)).toBe(false);
-  });
     // 6.004% under $1,000 is $939.96: a book of $940 is still above it.
     expect(lossStopFloorUsd(1000, 6.004)).toBe(939.96);
     expect(lossStopFires(1000, 940, 6.004)).toBe(false);
@@ -92,6 +92,7 @@ describe('loss stop: where it fires', () => {
     expect(lossStopFires(1000, 939.93, 6.006)).toBe(true);
     // A large book keeps its floor exact.
     expect(lossStopFloorUsd(5_000_000_000, 6.004)).toBe(4_699_800_000);
+  });
 
   it('never fires when the owner switched the stop off', () => {
     expect(lossStopFires(500, 0, null)).toBe(false);
@@ -327,6 +328,49 @@ describe('model unavailable: the rules alone', () => {
   it('never enters or re-enters', () => {
     const out = rulesOnly(stopInput({ bookUsd: 900, positions: [position({ open: false })] }));
     expect(out.decisions).toEqual([]);
+  });
+
+  describe('with risk profiles to hand', () => {
+    const ref: VenueRef = { id: POOL, chain: 'hedera', network: 'testnet', kind: 'saucerswap-v2-pool', name: 'test pool', tokens: [USDC, WHBAR], exposure: 'moving' };
+    const profile = (security: number, evidence = [RECORD], venueId: string = POOL): NonNullable<RulesInput['profiles']>[number] => ({
+      venue: { ...ref, id: venueId },
+      scores: { security, price: 70, profit: 70, sentiment: 70 },
+      factors: [
+        { key: 'activity', finding: 'steady volume', concern: 'none', evidence: [{ what: 'volume', url: 'https://example.org/volume' }] },
+        { key: 'token-admin-keys', finding: 'the freeze key was used', concern: 'high', evidence },
+      ],
+    });
+
+    it('says LEAVE, not STAY, for a venue whose security score is under the floor of the leash', () => {
+      // The fixture leash sets the floor at 60; the position is in range and the book is above the stop.
+      const out = rulesOnly(stopInput({ bookUsd: 500, profiles: [profile(45)] }));
+      expect(out.stopFired).toBe(false);
+      expect(out.decisions).toHaveLength(1);
+      expect(out.decisions[0]).toMatchObject({ venueId: POOL, word: 'LEAVE', kind: 'security', evidence: [RECORD], decidedBy: { by: 'rule', rule: 'leash' } });
+      expect(out.decisions[0]!.reason).toContain('45');
+      expect(out.decisions[0]!.reason).toContain('60');
+      expect(out.decisions[0]!.reason).toContain('The model did not answer');
+    });
+
+    it('stays at the floor and above it, and for a venue with no profile', () => {
+      for (const profiles of [[profile(60)], [profile(95)], [profile(10, [RECORD], STABLE)], []]) {
+        const out = rulesOnly(stopInput({ bookUsd: 500, profiles }));
+        expect(out.decisions.map((d) => [d.venueId, d.word, d.decidedBy])).toEqual([[POOL, 'STAY', { by: 'rule', rule: 'model-unavailable' }]]);
+      }
+    });
+
+    it('leaves on a score that is not a number, and never calls an exit with no public record a security exit', () => {
+      expect(rulesOnly(stopInput({ bookUsd: 500, profiles: [profile(Number.NaN)] })).decisions[0]).toMatchObject({ word: 'LEAVE' });
+      const bare = rulesOnly(stopInput({ bookUsd: 500, profiles: [{ ...profile(45), factors: [] }] })).decisions[0];
+      expect(bare).toMatchObject({ word: 'LEAVE', kind: 'allocation', evidence: [], decidedBy: { by: 'rule', rule: 'leash' } });
+    });
+
+    it('lets the range rule and the loss stop speak first', () => {
+      const ranged = rulesOnly(stopInput({ bookUsd: 500, venues: [venue(79200)], profiles: [profile(45)] }));
+      expect(ranged.decisions.map((d) => d.decidedBy)).toEqual([{ by: 'rule', rule: 'range' }]);
+      const stopped = rulesOnly(stopInput({ profiles: [profile(45)] }));
+      expect(stopped.decisions.map((d) => d.decidedBy)).toEqual([{ by: 'rule', rule: 'loss-stop' }]);
+    });
   });
 
   it('says so when the stop is switched off', () => {

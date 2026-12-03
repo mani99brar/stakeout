@@ -8,7 +8,19 @@
 //   log-slow           a call missed its publish deadline: leave anyway, and report the late call
 //   model-unavailable  the model did not answer: this round runs on the rules above alone
 import { tickInRange } from '../score/clmath.js';
-import type { Call, DecidedBy, Decision, Evidence, Leash, LogMessage, PositionState, TokenAmount, VenueState, Word } from '../types.js';
+import type {
+  Call,
+  DecidedBy,
+  Decision,
+  Evidence,
+  Leash,
+  LogMessage,
+  PositionState,
+  RiskProfile,
+  TokenAmount,
+  VenueState,
+  Word,
+} from '../types.js';
 import { planStopSale, sumByToken, type PoolQuote, type SwapAction } from './sale.js';
 import { hasPublicRecord } from './snapback.js';
 
@@ -234,6 +246,10 @@ export function logSlowRule(missed: MissedPublish, position?: PositionState, inc
 export interface RulesInput extends StopInput {
   venues: VenueState[];
   rangeEvidence?: Record<string, Evidence[]>; // by venue id
+  // Used by the model-unavailable round only. Given the leash's security floor and the latest risk
+  // profile of each venue, a venue whose security score is under the floor gets LEAVE instead of STAY.
+  leash: Pick<Leash, 'lossStopPct'> & Partial<Pick<Leash, 'securityFloor'>>;
+  profiles?: Pick<RiskProfile, 'venue' | 'scores' | 'factors'>[];
 }
 
 export interface RulesOutcome {
@@ -258,24 +274,49 @@ export function plainRules(input: RulesInput): RulesOutcome {
 
 /**
  * The model did not answer: the round runs on the plain rules alone. Every open position gets a decision.
- * Where no rule fires it is STAY, labelled `model-unavailable` so the log shows no model looked at it.
+ * Where no rule fires it is STAY, labelled `model-unavailable` so the log shows no model looked at it,
+ * unless the venue's security score is under the leash's floor: that is LEAVE, labelled `leash`.
  * The rules never enter or re-enter a venue.
  */
 export function rulesOnly(input: RulesInput): RulesOutcome {
   const fired = plainRules(input);
   const decided = new Set(fired.decisions.map((d) => d.venueId));
-  const stays: Decision[] = input.positions
-    .filter((p) => p.open && !decided.has(p.venueId))
-    .map((p) => ({
+  const floor = input.leash.securityFloor;
+  // A score that is not a number counts as under the floor: when in doubt the fixed rules leave.
+  const underFloor = (venueId: string) =>
+    floor === undefined ? undefined : input.profiles?.find((r) => r.venue.id === venueId && !(r.scores.security >= floor));
+  const stay = (p: PositionState): Decision => ({
+    venueId: p.venueId,
+    word: 'STAY',
+    reason:
+      'The model did not answer, so this round ran on the plain rules alone. No rule fired: ' +
+      (p.range ? "the price is inside the position's range" : 'the position has no range to leave') +
+      (input.leash.lossStopPct === null ? ' and the loss stop is switched off.' : ' and the book is above the loss stop.'),
+    kind: 'allocation',
+    evidence: [],
+    decidedBy: byRule('model-unavailable'),
+  });
+  // The owner's security floor is a fixed limit, not a judgement, so it holds with no model to apply it.
+  const leaveUnderFloor = (p: PositionState, risky: NonNullable<ReturnType<typeof underFloor>>): Decision => {
+    const concerns = risky.factors.filter((f) => f.concern !== 'none').flatMap((f) => f.evidence);
+    const linked = hasPublicRecord(concerns);
+    return {
       venueId: p.venueId,
-      word: 'STAY' as const,
+      word: 'LEAVE',
       reason:
-        'The model did not answer, so this round ran on the plain rules alone. No rule fired: ' +
-        (p.range ? "the price is inside the position's range" : 'the position has no range to leave') +
-        (input.leash.lossStopPct === null ? ' and the loss stop is switched off.' : ' and the book is above the loss stop.'),
-      kind: 'allocation' as const,
-      evidence: [],
-      decidedBy: byRule('model-unavailable'),
-    }));
-  return { ...fired, decisions: [...fired.decisions, ...stays] };
+        `Plain rule (leash): the venue's security score is ${risky.scores.security}, under the leash's floor of ${floor}, ` +
+        'and a venue under the floor holds no money. The model did not answer, so this round ran on the fixed rules alone.',
+      // Labelled a security exit only with the public records behind the score.
+      kind: linked ? 'security' : 'allocation',
+      evidence: linked ? concerns : [],
+      decidedBy: byRule('leash'),
+    };
+  };
+  const rest: Decision[] = input.positions
+    .filter((p) => p.open && !decided.has(p.venueId))
+    .map((p) => {
+      const risky = underFloor(p.venueId);
+      return risky ? leaveUnderFloor(p, risky) : stay(p);
+    });
+  return { ...fired, decisions: [...fired.decisions, ...rest] };
 }
