@@ -143,6 +143,24 @@ describe('a ghost run', () => {
     expect(ghostCalls(log).map((m) => m.call.seq)).toEqual([1]);
   });
 
+  it('shows the candidate what the live version saw, even if the caller changes it before its turn comes', async () => {
+    const { run, brain } = setup(() => ({ word: 'STAY' }));
+    const input = inputAt('2026-12-04T00:05:00Z');
+    const answer = liveDecision('STAY');
+    const waiting = run.observe(input, answer, 'screen');
+    // The caller moves on at once: a fresh price arrives and it reuses its objects.
+    const venue = input.venues[0];
+    if (venue) venue.priceUsd.HBAR = 0.01;
+    input.signals.push({ id: 'late', at: '2026-12-04T00:06:00Z', watcher: 'test', severity: 'alarm', summary: 'arrived after the live answer', evidence: [] });
+    answer.word = 'LEAVE';
+    const c = await waiting;
+    expect(brain.calls[0]?.input.venues[0]?.priceUsd.HBAR).toBe(0.07);
+    expect(brain.calls[0]?.input.signals).toEqual([]);
+    expect(c.input.venues[0]?.priceUsd.HBAR).toBe(0.07);
+    expect(c.inputHash).toBe((await run.observe(inputAt('2026-12-04T00:05:00Z'), liveDecision('STAY'), 'screen')).inputHash);
+    expect(c.live?.word).toBe('STAY');
+  });
+
   it('keeps cases in order when they arrive on top of each other', async () => {
     const { run, log } = setup(() => ({ word: 'STAY' }));
     const cases = await Promise.all([1, 2, 3, 4].map((n) => run.observe(inputAt(`2026-12-04T00:0${n}:00Z`), liveDecision('STAY'), 'screen')));

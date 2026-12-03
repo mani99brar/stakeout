@@ -199,10 +199,19 @@ export class GhostRun {
    * is not asked for again.
    */
   observe(input: DecisionInput, liveDecision: Decision, start: Start): Promise<TrialCase> {
+    // Both are copied now, not when this case's turn comes: the caller may go on to change its own objects
+    // while an earlier case is still being answered, and the candidate must see what the live version saw.
+    let frozen: DecisionInput;
+    let liveAnswer: Decision;
+    try {
+      frozen = structuredClone(input);
+      liveAnswer = structuredClone(liveDecision);
+    } catch (err) {
+      return Promise.reject(err);
+    }
     return this.inTurn(async () => {
       this.assertOpen();
-      const frozen = structuredClone(input);
-      const liveClean = cleanDecision(liveDecision, frozen, this.live);
+      const liveClean = cleanDecision(liveAnswer, frozen, this.live);
       const entry: TrialCase = {
         id: `live:${++this.liveCount}`,
         replay: false,
