@@ -1,14 +1,17 @@
-# AI usage
+# How AI tools were used
 
-All code in this repository was written by Claude (Anthropic's Claude Code), working for the repository
-owner during the hackathon. Nothing was copied from an earlier project.
+**Design and direction: the team.** The product idea, each mechanism (the leash, the market for unsure
+decisions, the heir, the ghost, the grades), the limits and the money rules were decided by the owner. His
+decisions are recorded in [DECISIONS.md](DECISIONS.md), and [POLICY.md](POLICY.md) marks which lines are his
+rulings.
 
-**What the owner did:** chose the product and its scope, set the money limits, wrote or approved the decision
-policy and the court rules in his own words, funded the accounts, and reviewed and merged the work.
+**Implementation: written with AI assistance.** The source files under `src/`, `contracts/`, `scripts/` and
+`test/` were written with Claude Code (Anthropic), working from those decisions and under the owner's
+direction. Changes were reviewed with a second model (GPT) and by the team before going live. Commits made
+this way carry a `Co-Authored-By: Claude` trailer.
 
-**What Claude did:** wrote the code, tests, contracts and documentation, and ran the testnet checks.
+**Operations: the team.** Funding the accounts, signing the leash, ruling on disputes and every step on
+mainnet were done by the owner.
 
-**The agent itself** also uses Claude at run time to make its stay-or-leave decisions. Those calls run on the
-owner's Claude plan, and the agent's published books show that as a disclosed line.
-
-Commits written by Claude carry a `Co-Authored-By: Claude` trailer.
+**At run time** the agent itself uses a Claude model to make its stay-or-leave decisions. Those calls run on
+the owner's Claude plan, and the agent's published books show that as a disclosed line.

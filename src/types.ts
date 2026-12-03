@@ -7,7 +7,11 @@ import type { Network } from './config.js';
 
 // ---------- venues and risk ----------
 
-export type VenueKind = 'saucerswap-v2-pool' | 'saucerswap-v1-pool' | 'liquid-staking' | 'lending' | 'other';
+export type VenueKind =
+  | 'saucerswap-v2-pool' // liquidity in a concentrated-liquidity pool
+  | 'token-holding' // a protocol token bought and held in the agent's own account
+  | 'lending' // a deposit in a lending market (built for another chain, off until the leash lists it)
+  | 'other';
 
 /** Which chain a venue lives on. Hedera is where money runs today; others are built but off until the owner's leash lists them. */
 export type Chain = 'hedera' | 'base' | 'arbitrum' | 'ethereum';
@@ -61,10 +65,29 @@ export interface RiskFactor {
   evidence: Evidence[];
 }
 
+/** The four parts of a grade, each 0 (worst) to 100 (best). */
+export interface Scores {
+  security: number; // who can take, freeze or lock the money
+  price: number; // how steady the placement's dollar value is
+  profit: number; // the chance it earns more than it costs over the next days
+  sentiment: number; // what public talk and public flows say about it
+}
+
+/**
+ * The agent's judgement settings. Together with its prompt and model these are the only things an heir may change.
+ */
+export interface Thresholds {
+  weights: Scores; // how much each part counts toward the grade; they sum to 1
+  gradeAtLeast: { A: number; B: number; C: number }; // weighted score needed for each letter; below C is D
+  unsureBand: number; // how close to a cut-off counts as "cannot tell"
+  reenterAfterHours: number; // the shortest wait after an alarm before going back in
+}
+
 export interface RiskProfile {
   venue: VenueRef;
   at: string;
   grade: Grade;
+  scores: Scores;
   summary: string; // 2-3 sentences a liquidity provider can act on
   factors: RiskFactor[];
   hasStake: boolean; // true only where Stakeout's own money is in this venue right now
@@ -91,6 +114,9 @@ export interface Leash {
   maxTotalUsd: number; // all positions together
   maxUsdByGrade: Record<Grade, number>; // the most one venue of that grade may hold (D is always 0)
   maxMovingUsd: number; // the most that may sit in placements whose value moves with a non-dollar asset
+  securityFloor: number; // the lowest security score (0-100) that may hold any money, whatever the other scores say
+  dataBudgetUsdPerDay: number; // what it may spend on paid data; 0 means free sources only
+  paidSources: string[]; // the paid sources that budget may buy, e.g. ["x"]
   lossStopPct: number | null; // null = the owner switched the stop off
   exitOnly: boolean; // true after a stop, a guilty ruling or the owner's order: it may leave, never enter
 }
@@ -293,6 +319,12 @@ export interface Question {
   settlesBy: string; // the public record that settles it
   market?: { chain: Chain; contract: string; marketId: string };
   holdingCall: Word; // what the agent does with its own money while the market is open
+  // Stated before the market opens and binding. It binds toward caution only: enough YES forces the agent out,
+  // while a NO lets it stay and never forces it to.
+  rule: { yesMeans: 'danger'; leaveIfYesPctAtLeast: number };
+  answerValueUsd: number; // what knowing the answer is worth to the agent, with the working shown in `valueNote`
+  valueNote: string;
+  rewardUsd: number; // what the agent adds to the winners' pot; always less than answerValueUsd
 }
 
 // ---------- the heir (a new version of the agent's judgement) ----------
