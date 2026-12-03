@@ -37,7 +37,8 @@ export function splitTemplate(templateText: string, policyUri: string): Template
   if (!isMultiaddr(policyUri)) throw new Error(`policy link must be an IPFS path such as /ipfs/<cid>, got ${policyUri}`);
   if (!isPlainText(policyUri, false)) throw new Error('policy link holds a character the template cannot carry');
   if (count(templateText, POLICY_MARK) !== 1) throw new Error(`template must hold ${POLICY_MARK} exactly once`);
-  let rest = templateText.replace(POLICY_MARK, policyUri);
+  // A function, so the link goes in exactly as given: a plain string would have its $ sequences rewritten.
+  let rest = templateText.replace(POLICY_MARK, () => policyUri);
   if (/[^\x20-\x7e]/.test(rest)) throw new Error('template text must be printable ASCII');
   const parts: string[] = [];
   for (const mark of FIELD_MARKS) {

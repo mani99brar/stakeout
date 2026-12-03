@@ -74,6 +74,12 @@ describe('the dispute template', () => {
     expect(isMultiaddr('/ipfs/QmYoUzD34KVAP5VX1iXyMmGhVKgR1LgxfpemhakqxFScW5/brief.md')).toBe(true);
   });
 
+  it('puts the policy link in exactly as given, dollar signs included', () => {
+    const uri = "/ipfs/QmYoUzD34KVAP5VX1iXyMmGhVKgR1LgxfpemhakqxFScW5/cost$$1$&$'.pdf";
+    const details = checkComposedTemplate(composeTemplate(splitTemplate(loadTemplateText(), uri), SAMPLE_CASE), court);
+    expect(details.policyURI).toBe(uri);
+  });
+
   it('refuses template text with a missing, repeated or misplaced field mark', () => {
     const text = loadTemplateText();
     expect(() => splitTemplate(text.replace('%PROMISE%', ''), COURT.policyUri)).toThrow(/%PROMISE% exactly once/);
