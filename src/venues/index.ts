@@ -4,6 +4,8 @@ export { TokenHoldingAdapter, type TokenHoldingOptions } from './token-holding-a
 export { SaucerV2Pool, HBAR, idFromLongZero, type PoolSnapshot, type PoolToken } from './pool.js';
 export { MirrorChain, decodeRevert, getAllPages, type MirrorOptions } from './mirror.js';
 export { HederaSender, mirrorTxId, type SenderOptions } from './sender.js';
+export { KeyQueue, QueueMisuse, keyQueue, throughQueue } from './key-queue.js';
+export { readWallet } from './wallet.js';
 export { GAS, type PoolActionReceipt, type ReceiptStep } from './exec.js';
 export {
   CallReverted,
