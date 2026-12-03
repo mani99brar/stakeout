@@ -335,6 +335,23 @@ describe('entering', () => {
     expect(chain.sent.map((t) => t.kind)).toEqual(['approve', 'supply']);
     expect(err.message).toContain('may still be open');
   });
+  it('does not supply on an allowance that is not exactly the one it approved, and takes it back', async () => {
+    const chain = new FakeBase();
+    chain.fund(ME, 1_000n * USD);
+    const reader = chain.reader();
+    const read = reader.call;
+    // Something else raises the allowance after the approval is mined and before the supply goes out.
+    reader.call = async (tx) => {
+      if (chain.sent.length === 1) chain.allowances.set(`${lc(ME)}>${lc(AAVE_V3_BASE.pool)}`, 100n * USD);
+      return read(tx);
+    };
+    const adapter = new AaveBaseUsdcAdapter({ provider: reader, signer: chain.signer(ME, { provider: reader }), enabled: true, pollMs: 1 });
+    const err = await failure(adapter.execute(enter(10n * USD), 1));
+    expect(err.detail).toMatchObject({ step: 'supply', state: 'not-sent', allowance: 'none' });
+    expect(chain.sent.map((t) => [t.kind, t.args[1]])).toEqual([['approve', 10n * USD], ['approve', 0n]]);
+    expect(chain.allowanceOf(ME, AAVE_V3_BASE.pool)).toBe(0n);
+    expect(chain.suppliedOf(ME)).toBe(0n);
+  });
   it('stops at a failed approval without supplying', async () => {
     const { chain, adapter } = setup();
     chain.failNext('approve', 'revert');

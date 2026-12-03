@@ -523,14 +523,15 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
 
   /**
    * Public endpoints answer from several nodes; one may not have seen the approval's block yet. Waits until a
-   * read shows the allowance. Nothing has been sent for the supply at this point, so a failure here is "not-sent".
+   * read shows exactly the allowance just approved: a different figure, larger ones included, is not this
+   * approval. Nothing has been sent for the supply at this point, so a failure here is "not-sent".
    */
   private async waitForAllowance(owner: string, amount: bigint): Promise<void> {
     let last: unknown = new Error('the approval was mined but the allowance never showed up in a read');
     for (let i = 0; i < READ_RETRIES; i++) {
       try {
         const allowance = (await this.callAt(USDC, abi.erc20, 'allowance', [owner, POOL], 'latest'))[0] as bigint;
-        if (allowance >= amount) return;
+        if (allowance === amount) return;
       } catch (err) {
         last = err;
       }
