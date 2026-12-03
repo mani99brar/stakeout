@@ -86,6 +86,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * A deep copy of a value made of plain data only, each field read once. Whatever is not plain data is listed
+ * in `out`: an object with a prototype of its own (it could carry inherited fields the checks never see), a
+ * hidden or symbol-named field, and a computed field (it could show the checks one value and the build another).
+ */
+function plainCopy(value: unknown, what: string, out: string[]): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item, i) => plainCopy(item, `${what}[${i}]`, out));
+  const proto = Object.getPrototypeOf(value) as unknown;
+  if (proto !== Object.prototype && proto !== null) {
+    out.push(`${what} must be plain data, not an object with a prototype of its own`);
+    return undefined;
+  }
+  // No prototype on the copy, so a field named __proto__ stays an ordinary field and is counted with the rest.
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (const key of Reflect.ownKeys(value)) {
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key !== 'string' || field === undefined || field.enumerable !== true || !('value' in field)) {
+      out.push(`${what} must be plain data: its field ${String(key)} is hidden or computed`);
+      continue;
+    }
+    copy[key] = plainCopy(field.value, `${what}.${key}`, out);
+  }
+  return copy;
+}
+
 function exactKeys(value: Record<string, unknown>, keys: readonly string[], what: string, out: string[]): boolean {
   const have = Object.keys(value).sort();
   const want = [...keys].sort();
@@ -127,10 +153,10 @@ export function checkTemplate(template: unknown): string[] {
   if (template.replace(SLOT_PATTERN, '').includes('{{')) out.push('the prompt template holds an unfinished slot');
   // A judgement prompt has no reason to name an account, a contract, a key or a web address. Evidence
   // reaches the model through the situation slot; destinations are fixed in code.
-  if (/\b0x[0-9a-fA-F]{40,}\b/.test(template) || /\b[0-9a-fA-F]{64}\b/.test(template)) {
+  if (/\b0x[0-9a-fA-F]{40,}\b/.test(template) || /\b[0-9a-fA-F]{64,}\b/.test(template)) {
     out.push('the prompt template names an address or a key-sized hex value');
   }
-  if (/\b\d+\.\d+\.\d{3,}\b/.test(template)) out.push('the prompt template names a ledger account or contract id');
+  if (/\b\d+\.\d+\.\d{3,}\b/.test(template) || /\b0\.0\.\d+\b/.test(template)) out.push('the prompt template names a ledger account or contract id');
   if (/\b[a-z][a-z0-9+.-]*:\/\//i.test(template) || /\bwww\./i.test(template)) out.push('the prompt template holds a web address');
   return out;
 }
@@ -203,17 +229,20 @@ export function validateCandidate(
   opts: { allowedModels?: readonly string[] } = {},
 ): Validation {
   const why: string[] = [];
-  if (!isRecord(candidate)) return { ok: false, why: ['a candidate must be an object'] };
-  if (!exactKeys(candidate, ['promptTemplate', 'thresholds', 'model'], 'a candidate', why)) return { ok: false, why };
-  why.push(...checkTemplate(candidate.promptTemplate));
-  why.push(...checkThresholds(candidate.thresholds));
-  why.push(...checkModel(candidate.model, opts.allowedModels));
+  // Everything below works on one plain copy, so what is checked is exactly what the version is built from.
+  const copy = plainCopy(candidate, 'a candidate', why);
+  if (why.length > 0) return { ok: false, why };
+  if (!isRecord(copy)) return { ok: false, why: ['a candidate must be an object'] };
+  if (!exactKeys(copy, ['promptTemplate', 'thresholds', 'model'], 'a candidate', why)) return { ok: false, why };
+  why.push(...checkTemplate(copy.promptTemplate));
+  why.push(...checkThresholds(copy.thresholds));
+  why.push(...checkModel(copy.model, opts.allowedModels));
   if (why.length > 0) return { ok: false, why };
 
-  // Rebuild from plain copies, so the stored version holds nothing the checks did not look at.
-  const thresholds = candidate.thresholds as Thresholds;
+  // Rebuild field by field, so the stored version holds nothing the checks did not look at.
+  const thresholds = copy.thresholds as Thresholds;
   const version = makeVersion({
-    promptTemplate: candidate.promptTemplate as string,
+    promptTemplate: copy.promptTemplate as string,
     thresholds: {
       weights: {
         security: thresholds.weights.security,
@@ -225,7 +254,7 @@ export function validateCandidate(
       unsureBand: thresholds.unsureBand,
       reenterAfterHours: thresholds.reenterAfterHours,
     },
-    model: candidate.model as string,
+    model: copy.model as string,
   });
   const changed = changedParts(parent.config, version.config);
   if (changed.length === 0) return { ok: false, why: ['the candidate is identical to its parent'] };
