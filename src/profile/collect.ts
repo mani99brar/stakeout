@@ -205,11 +205,13 @@ class Collector {
     if (!listed) throw new Error(`${contractId} is not in SaucerSwap's V2 pool list`);
     // A V3-style pool orders its tokens by address; for Hedera tokens that is by entity number.
     const [token0, token1] = [...venue.tokens].sort((a, b) => Number(a.split('.')[2]) - Number(b.split('.')[2])) as [string, string];
-    const rels = await mirror.accountTokens(contractId);
-    const reserves = [token0, token1].map((tokenId) => {
-      const rel = rels.find((x) => x.token_id === tokenId);
-      return { tokenId, amount: rel ? toBig(rel.balance) : 0n, frozen: rel?.freeze_status === 'FROZEN', kycRevoked: rel?.kyc_status === 'REVOKED', associated: rel !== undefined };
-    });
+    // Each token is asked for by id: a pool account that was sent many other tokens must not have
+    // its own two pushed past the pages read and reported as a balance of zero.
+    const reserves: PoolFacts['reserves'] = [];
+    for (const tokenId of [token0, token1]) {
+      const rel = await mirror.accountToken(contractId, tokenId);
+      reserves.push({ tokenId, amount: rel ? toBig(rel.balance) : 0n, frozen: rel?.freeze_status === 'FROZEN', kycRevoked: rel?.kyc_status === 'REVOKED', associated: rel !== undefined });
+    }
 
     let sqrtPriceX96 = toBig(listed.sqrtRatioX96);
     let tick = listed.tickCurrent;

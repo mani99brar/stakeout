@@ -191,6 +191,16 @@ export class Mirror {
     const page = await this.pages<MirrorTokenRelationship>(`/accounts/${id}/tokens?limit=100`, 'tokens', 5, ttlMs);
     return page.rows;
   }
+  /**
+   * One account's relationship with one token, asked for by the token's id so that a long token
+   * list cannot push it off the pages read. Undefined when the account has no relationship with it.
+   */
+  async accountToken(id: string, tokenId: string, ttlMs?: number): Promise<MirrorTokenRelationship | undefined> {
+    assertId(id);
+    assertId(tokenId);
+    const page = await this.pages<MirrorTokenRelationship>(`/accounts/${id}/tokens?token.id=${tokenId}&limit=2`, 'tokens', 1, ttlMs);
+    return page.rows.find((r) => r.token_id === tokenId);
+  }
   accountTokensUrl(id: string, tokenId?: string): string {
     return `${this.base}/accounts/${id}/tokens${tokenId ? `?token.id=${tokenId}` : ''}`;
   }
@@ -259,9 +269,15 @@ export class Mirror {
     let next: string | null = `${this.base}${path}`;
     for (let i = 0; next && i < maxPages; i++) {
       const body: Record<string, unknown> & { links?: { next?: string | null } } = await this.http.getJson(next, ttlMs === undefined ? {} : { ttlMs });
-      rows.push(...((body[field] as T[] | undefined) ?? []));
+      // An answer without its list was not read; it is not a list of nothing.
+      const page = body[field];
+      if (!Array.isArray(page)) throw new Error(`the mirror node's answer to ${next} has no "${field}" list`);
+      rows.push(...(page as T[]));
       const link: string | null | undefined = body.links?.next;
-      next = link ? new URL(link, this.base).toString() : null;
+      // Later pages must come from the same mirror node, or their rows are not its records.
+      const following: URL | null = link ? new URL(link, this.base) : null;
+      if (following && following.origin !== new URL(this.base).origin) throw new Error(`the mirror node pointed to another host for its next page: ${following.origin}`);
+      next = following ? following.toString() : null;
     }
     return { rows, truncated: next !== null };
   }

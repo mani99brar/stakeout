@@ -88,12 +88,22 @@ export function tokenAdminWatcher(mirror: Mirror, targets: WatchTarget[], opts: 
       case 'TOKENFREEZE':
       case 'TOKENREVOKEKYC': {
         const what = tx.name === 'TOKENFREEZE' ? 'freeze' : 'KYC';
-        if (!pool) return { severity: 'unusual', summary: `The ${what} key of token ${token} was used. The record does not name the account it was used on.` };
-        const rel = (await mirror.accountTokens(pool, 0)).find((r) => r.token_id === token);
-        const locked = tx.name === 'TOKENFREEZE' ? rel?.freeze_status === 'FROZEN' : rel?.kyc_status === 'REVOKED';
-        return locked
-          ? { severity: 'alarm', summary: `The ${what} key of token ${token} was used and the pool account ${pool} of ${where} is now locked for that token: nothing can be withdrawn in it.` }
-          : { severity: 'routine', summary: `The ${what} key of token ${token} was used on another account; the pool account ${pool} is not locked.` };
+        // The record does not name the account, so the watcher reads the state of the accounts
+        // it cares about: true = locked now, false = not locked now, undefined = no relationship found.
+        const lockedNow = async (account: string): Promise<boolean | undefined> => {
+          const rel = await mirror.accountToken(account, token, 0);
+          if (!rel) return undefined;
+          return tx.name === 'TOKENFREEZE' ? rel.freeze_status === 'FROZEN' : rel.kyc_status === 'REVOKED';
+        };
+        for (const mine of own) {
+          if ((await lockedNow(mine)) === true) return { severity: 'alarm', summary: `The ${what} key of token ${token} was used and the agent's own account ${mine} is now locked for that token: it cannot move it.` };
+        }
+        const ownNote = own.size ? ' None of the agent\'s own accounts is locked for it now.' : '';
+        if (!pool) return { severity: 'unusual', summary: `The ${what} key of token ${token} was used. The record does not name the account it was used on.${ownNote}` };
+        const locked = await lockedNow(pool);
+        if (locked === true) return { severity: 'alarm', summary: `The ${what} key of token ${token} was used and the pool account ${pool} of ${where} is now locked for that token: nothing can be withdrawn in it.` };
+        if (locked === undefined) return { severity: 'unusual', summary: `The ${what} key of token ${token} was used. The record does not name the account it was used on, and no relationship between the pool account ${pool} and that token could be read, so whether the pool is locked is unknown.` };
+        return { severity: 'routine', summary: `The ${what} key of token ${token} was used. The record does not name the account it was used on; the pool account ${pool} is not locked for that token now.${ownNote}` };
       }
       case 'TOKENUNFREEZE':
         return { severity: 'routine', summary: `An account was unfrozen for token ${token}.` };
@@ -102,7 +112,8 @@ export function tokenAdminWatcher(mirror: Mirror, targets: WatchTarget[], opts: 
         if (pool && hit.includes(pool)) return { severity: 'alarm', summary: `Token ${token} was wiped from the pool account ${pool} of ${where}.` };
         const mine = hit.find((a) => own.has(a));
         if (mine) return { severity: 'alarm', summary: `Token ${token} was wiped from the agent's own account ${mine}.` };
-        return { severity: 'routine', summary: `Token ${token} was wiped from ${hit.join(', ') || 'another account'}, not from this venue.` };
+        if (hit.length === 0) return { severity: 'unusual', summary: `Token ${token} was wiped, but the record shows no account it was taken from, so who it hit is unknown.` };
+        return { severity: 'routine', summary: `Token ${token} was wiped from ${hit.join(', ')}, not from this venue.` };
       }
       case 'TOKENUPDATE': {
         try {
