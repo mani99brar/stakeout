@@ -35,6 +35,11 @@ describe('the default score: dollars saved against the ghost, less false alarms'
     expect(score([entry('STAY', quiet, false)])).toBe(-2);
     expect(score([entry('LEAVE', quiet, false)])).toBe(-2); // already out: no move, no alarm
   });
+  it('gives no credit for going back in while the leash allows exits only', () => {
+    const locked = entry('RE-ENTER', quiet, false);
+    locked.input.leash = { ...locked.input.leash, exitOnly: true };
+    expect(score([locked])).toBe(-2); // the same as staying out: fixed code would refuse the move
+  });
   it('charges a version for a case it failed to answer', () => {
     expect(score([entry(null, drain)])).toBe(-5);
     expect(score([entry(null, quiet, false)])).toBe(-2 - 5);

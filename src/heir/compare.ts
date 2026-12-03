@@ -57,7 +57,8 @@ function exposureAfter(entry: ScoreEntry): { before: number; after: number } {
       // With no fraction given, the policy's default applies: half comes out.
       return { before, after: before * (1 - (d.fractionBps ?? 5000) / 10_000) };
     case 'RE-ENTER':
-      return { before, after: 1 };
+      // In exit-only mode the leash check refuses every entry, so the word changes nothing.
+      return { before, after: entry.input.leash.exitOnly ? before : 1 };
   }
 }
 
