@@ -3,7 +3,9 @@
 // SWITCHED OFF BY DEFAULT. Reads always work. `execute` refuses unless the adapter was constructed with
 // `enabled: true`. The owner turns it on in three steps: sign a leash whose `allowedVenues` lists
 // "base:aave-v3:USDC", fund the agent's Base address with USDC and a little ETH for fees, then
-// construct the adapter with `enabled: true` and that wallet as `signer`.
+// construct the adapter with `enabled: true` and that wallet as `signer`. The wallet is built only when
+// mainnet is selected (STAKEOUT_NETWORK=mainnet, see provider.ts), and it must be connected through the
+// same provider object the adapter reads from.
 //
 // What it can do with money, and nothing else:
 //   enter  - approve the exact amount of USDC to the Aave pool, then supply it for the signer's own address
@@ -82,6 +84,7 @@ export type RefusalCode =
   | 'no-signer'
   | 'wrong-venue'
   | 'wrong-chain'
+  | 'split-connection'
   | 'deployment-mismatch'
   | 'unsupported-action'
   | 'nothing-to-collect'
@@ -132,7 +135,10 @@ export class ExecutionError extends Error {
 export interface AaveBaseUsdcOptions {
   /** Reads go through this. It must be connected to Base mainnet (or a local fork of it). */
   provider: ChainReader;
-  /** Needed by `execute` only. Its own address is the only address that ever receives. */
+  /**
+   * Needed by `execute` only. Its own address is the only address that ever receives. It must be connected
+   * through the same `provider` object given above, so that what is read and what is sent meet one chain state.
+   */
   signer?: ChainSigner;
   /** The off-switch. Anything but exactly `true` leaves the adapter read-only. Default: false. */
   enabled?: boolean;
@@ -193,16 +199,18 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
 
   // A true private field: set once in the constructor, and not reachable or writable from outside the class.
   readonly #enabled: boolean;
-  private readonly provider: ChainReader;
-  private readonly signer: ChainSigner | undefined;
+  // The connection and the wallet are true private fields as well: nothing outside this class can reach the
+  // wallet, swap it, or call a step of the money path on its own.
+  readonly #provider: ChainReader;
+  readonly #signer: ChainSigner | undefined;
   private readonly confirmTimeoutMs: number;
   private readonly pollMs: number;
-  private verified = false;
-  private queue: Promise<unknown> = Promise.resolve();
+  #verified = false;
+  #queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: AaveBaseUsdcOptions) {
-    this.provider = options.provider;
-    this.signer = options.signer;
+    this.#provider = options.provider;
+    this.#signer = options.signer;
     this.#enabled = options.enabled === true;
     this.confirmTimeoutMs = options.confirmTimeoutMs ?? 120_000;
     this.pollMs = options.pollMs ?? 500;
@@ -265,11 +273,11 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
    * Runs once before the first action; a mismatch refuses the action.
    */
   async verifyDeployment(): Promise<void> {
-    if (this.verified) return;
-    await this.requireBase(this.provider, 'the read provider');
+    if (this.#verified) return;
+    await this.requireBase(this.#provider, 'the read provider');
     const ap = AAVE_V3_BASE.addressesProvider;
     const one = async (to: string, iface: typeof abi.erc20, fn: string, args: unknown[] = []): Promise<unknown> =>
-      iface.decodeFunctionResult(fn, await this.provider.call({ to, data: iface.encodeFunctionData(fn, args) }))[0];
+      iface.decodeFunctionResult(fn, await this.#provider.call({ to, data: iface.encodeFunctionData(fn, args) }))[0];
     const [regPool, regData, regOracle, aTokenOfUsdc, underlying, aTokenPool, symbol, decimals, unit] = await Promise.all([
       one(ap, abi.addressesProvider, 'getPool'),
       one(ap, abi.addressesProvider, 'getPoolDataProvider'),
@@ -295,42 +303,42 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
     if (decimals !== BigInt(USDC_DECIMALS)) wrong.push(`the token has ${String(decimals)} decimals, expected ${USDC_DECIMALS}`);
     if (unit !== ORACLE_UNIT) wrong.push(`the oracle's unit is ${String(unit)}, expected ${ORACLE_UNIT}`);
     if (wrong.length > 0) throw new Refusal('deployment-mismatch', wrong.join('; '));
-    this.verified = true;
+    this.#verified = true;
   }
 
   // ---------- money ----------
 
   /** One action at a time: a second call waits for the first, so an approval is never shared by two supplies. */
   execute(action: Action, callSeq: number): Promise<LendingActionReceipt> {
-    const run = this.queue.then(
-      () => this.run(action, callSeq),
-      () => this.run(action, callSeq),
+    // Copied on arrival: a caller that changes or reuses its object while the action waits its turn cannot
+    // change what is sent.
+    const copy = copyOf(action);
+    const run = this.#queue.then(
+      () => this.#run(copy, callSeq),
+      () => this.#run(copy, callSeq),
     );
-    this.queue = run.catch(() => undefined);
+    this.#queue = run.catch(() => undefined);
     return run;
   }
 
-  private async run(action: Action, callSeq: number): Promise<LendingActionReceipt> {
+  async #run(action: Action, callSeq: number): Promise<LendingActionReceipt> {
     // The off-switch comes first: while it is off nothing below runs, not even a read.
     if (this.#enabled !== true) {
       throw new Refusal('switched-off', 'this venue is built but not enabled; the owner turns it on by listing it in the leash, funding the Base wallet and constructing the adapter with enabled: true');
     }
-    const signer = this.signer;
-    if (!signer) throw new Refusal('no-signer', 'no wallet was given, so the adapter is read-only');
-    if (action === null || typeof action !== 'object') throw new Refusal('bad-action', 'the action is not an object');
+    if (!this.#signer) throw new Refusal('no-signer', 'no wallet was given, so the adapter is read-only');
+    if (action === null || typeof action !== 'object') throw new Refusal('bad-action', 'the action is not an object of plain data');
     if (action.venueId !== VENUE_ID) throw new Refusal('wrong-venue', `the action names ${String(action.venueId)}`);
     if (!Number.isSafeInteger(callSeq) || callSeq < 1) throw new Refusal('bad-action', `callSeq must be a positive whole number, got ${String(callSeq)}`);
 
     switch (action.kind) {
       case 'enter': {
         const amount = checkEnter(action);
-        const me = await this.prepare(signer);
-        return this.enter(signer, me, amount, callSeq);
+        return this.#enter(amount, callSeq);
       }
       case 'exit': {
         const { fractionBps, min } = checkExit(action);
-        const me = await this.prepare(signer);
-        return this.exit(signer, me, fractionBps, min, callSeq);
+        return this.#exit(fractionBps, min, callSeq);
       }
       case 'collect':
         // Interest is not paid out separately: it grows the balance and leaves with it on exit.
@@ -342,15 +350,28 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
     }
   }
 
-  /** Confirms both connections are Base and the addresses are real, then returns the signer's own address. */
-  private async prepare(signer: ChainSigner): Promise<string> {
+  /**
+   * Confirms both connections are Base and the addresses are real, then returns the wallet with its own
+   * address. That address is the only one money is supplied for or withdrawn to, and it is read here, from
+   * the wallet this adapter was built with: no caller passes it in.
+   */
+  async #prepare(): Promise<{ signer: ChainSigner; me: string }> {
+    const signer = this.#signer;
+    if (!signer) throw new Refusal('no-signer', 'no wallet was given, so the adapter is read-only');
     if (!signer.provider) throw new Refusal('no-signer', 'the wallet is not connected to a provider');
     await this.requireBase(signer.provider, 'the wallet');
+    // Reads decide what is sent, so both must see one chain state. Two endpoints can report the same chain id
+    // and still differ (a local fork beside the real network), and the address checks below only vouch for the
+    // connection they ran on. So the wallet must be connected through the very provider this adapter reads from.
+    if (signer.provider !== this.#provider) {
+      throw new Refusal('split-connection', 'the wallet is connected through a different provider than the one the adapter reads from; build the wallet on the same provider object');
+    }
     await this.verifyDeployment();
-    return getAddress(await signer.getAddress());
+    return { signer, me: getAddress(await signer.getAddress()) };
   }
 
-  private async enter(signer: ChainSigner, me: string, amount: bigint, callSeq: number): Promise<LendingActionReceipt> {
+  async #enter(amount: bigint, callSeq: number): Promise<LendingActionReceipt> {
+    const { signer, me } = await this.#prepare();
     const status = await this.readStatus();
     if (!status.active) throw new Refusal('reserve-not-active', 'the USDC reserve is not active');
     if (status.paused) throw new Refusal('reserve-paused', 'the USDC reserve is paused');
@@ -367,7 +388,7 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
     // Step 1: an allowance for exactly this amount, to the pool and to nothing else.
     let approveRc: ChainReceipt;
     try {
-      approveRc = await this.send(signer, 'approve', USDC, abi.erc20.encodeFunctionData('approve', [POOL, amount]), nonce);
+      approveRc = await this.#send(signer, 'approve', USDC, abi.erc20.encodeFunctionData('approve', [POOL, amount]), nonce);
     } catch (err) {
       const f = asStepFailure(err, 'approve');
       throw new ExecutionError(`entering stopped at the approval: ${f.message}`, { step: 'approve', state: f.state, txIds: f.txId ? [f.txId] : [], allowance: f.state === 'unknown' ? 'maybe-open' : 'none' }, { cause: err });
@@ -379,7 +400,7 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
     let supplyRc: ChainReceipt;
     try {
       await this.waitForAllowance(me, amount);
-      supplyRc = await this.send(signer, 'supply', POOL, abi.pool.encodeFunctionData('supply', [USDC, amount, me, 0]), nonce);
+      supplyRc = await this.#send(signer, 'supply', POOL, abi.pool.encodeFunctionData('supply', [USDC, amount, me, 0]), nonce);
     } catch (err) {
       const f = asStepFailure(err, 'supply');
       const txIds = [approveRc.hash, ...(f.txId ? [f.txId] : [])];
@@ -387,7 +408,7 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
       // When the supply's fate is unknown it may still be mined, so its nonce cannot be reused: leave the allowance and say so.
       if (f.state !== 'unknown') {
         try {
-          const revokeRc = await this.send(signer, 'revoke', USDC, abi.erc20.encodeFunctionData('approve', [POOL, 0n]), f.state === 'reverted' ? nonce + 1 : nonce);
+          const revokeRc = await this.#send(signer, 'revoke', USDC, abi.erc20.encodeFunctionData('approve', [POOL, 0n]), f.state === 'reverted' ? nonce + 1 : nonce);
           txIds.push(revokeRc.hash);
           allowance = 'none';
         } catch (revokeErr) {
@@ -411,7 +432,8 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
     return receipt;
   }
 
-  private async exit(signer: ChainSigner, me: string, fractionBps: number, min: bigint, callSeq: number): Promise<LendingActionReceipt> {
+  async #exit(fractionBps: number, min: bigint, callSeq: number): Promise<LendingActionReceipt> {
+    const { signer, me } = await this.#prepare();
     const status = await this.readStatus();
     // A frozen reserve still pays withdrawals, and that is when leaving matters most, so frozen does not stop an exit.
     if (!status.active) throw new Refusal('reserve-not-active', 'the USDC reserve is not active');
@@ -431,7 +453,7 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
     const nonce = await signer.getNonce('pending');
     let rc: ChainReceipt;
     try {
-      rc = await this.send(signer, 'withdraw', POOL, data, nonce);
+      rc = await this.#send(signer, 'withdraw', POOL, data, nonce);
     } catch (err) {
       const f = asStepFailure(err, 'withdraw');
       throw new ExecutionError(`the withdrawal did not go through: ${f.message}. Read the position before trying again.`, { step: 'withdraw', state: f.state, txIds: f.txId ? [f.txId] : [], allowance: 'none' }, { cause: err });
@@ -439,8 +461,10 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
     const steps: { step: StepName; rc: ChainReceipt }[] = [{ step: 'withdraw', rc }];
     const got = sumTransfers(rc, USDC, A_USDC, me);
     const receipt = await this.receipt('exit', callSeq, rc, steps, [{ token: USDC, amount: got }], []);
-    if (got < min || (!all && got !== expected)) {
-      throw new ExecutionError(`the withdrawal returned ${got} USDC units; expected ${all ? `at least ${min}` : expected}`, { step: 'check', state: 'mined', txIds: [rc.hash], allowance: 'none', receipt });
+    // A mined withdrawal always pays something. A receipt that shows no payment (its logs are missing or do not
+    // match) is not passed on as a withdrawal of nothing: the caller is told to read the position instead.
+    if (got === 0n || got < min || (!all && got !== expected)) {
+      throw new ExecutionError(`the withdrawal's receipt shows ${got} USDC units returned; expected ${all ? `at least ${min > 0n ? min : 1n}` : expected}. Read the position before trying again.`, { step: 'check', state: 'mined', txIds: [rc.hash], allowance: 'none', receipt });
     }
     return receipt;
   }
@@ -453,13 +477,13 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
   }
 
   private async latestBlock(): Promise<{ number: number; timestamp: number }> {
-    const block = await this.provider.getBlock('latest');
+    const block = await this.#provider.getBlock('latest');
     if (!block) throw new Error(`${VENUE_ID}: the node returned no latest block`);
     return { number: block.number, timestamp: block.timestamp };
   }
 
   private async callAt(to: string, iface: typeof abi.erc20, fn: string, args: unknown[], block: number | 'latest') {
-    return iface.decodeFunctionResult(fn, await this.provider.call({ to, data: iface.encodeFunctionData(fn, args), blockTag: block }));
+    return iface.decodeFunctionResult(fn, await this.#provider.call({ to, data: iface.encodeFunctionData(fn, args), blockTag: block }));
   }
 
   private async balanceOf(token: string, owner: string, block: number | 'latest'): Promise<bigint> {
@@ -501,14 +525,15 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
 
   /**
    * Public endpoints answer from several nodes; one may not have seen the approval's block yet. Waits until a
-   * read shows the allowance. Nothing has been sent for the supply at this point, so a failure here is "not-sent".
+   * read shows exactly the allowance just approved: a different figure, larger ones included, is not this
+   * approval. Nothing has been sent for the supply at this point, so a failure here is "not-sent".
    */
   private async waitForAllowance(owner: string, amount: bigint): Promise<void> {
     let last: unknown = new Error('the approval was mined but the allowance never showed up in a read');
     for (let i = 0; i < READ_RETRIES; i++) {
       try {
         const allowance = (await this.callAt(USDC, abi.erc20, 'allowance', [owner, POOL], 'latest'))[0] as bigint;
-        if (allowance >= amount) return;
+        if (allowance === amount) return;
       } catch (err) {
         last = err;
       }
@@ -518,7 +543,7 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
   }
 
   /** Sends one transaction with a fixed nonce and waits for it. Throws a StepFailure that says how far it got. */
-  private async send(signer: ChainSigner, step: StepName, to: string, data: string, nonce: number): Promise<ChainReceipt> {
+  async #send(signer: ChainSigner, step: StepName, to: string, data: string, nonce: number): Promise<ChainReceipt> {
     let tx: Awaited<ReturnType<ChainSigner['sendTransaction']>>;
     try {
       tx = await signer.sendTransaction({ to, data, nonce });
@@ -544,10 +569,10 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
    */
   private async feeOf(rc: ChainReceipt): Promise<{ fee: bigint; l1Included: boolean }> {
     const l2 = rc.gasUsed * rc.gasPrice;
-    if (!this.provider.send) return { fee: l2, l1Included: false };
+    if (!this.#provider.send) return { fee: l2, l1Included: false };
     for (let i = 0; i < 3; i++) {
       try {
-        const raw = (await this.provider.send('eth_getTransactionReceipt', [rc.hash])) as { l1Fee?: unknown } | null;
+        const raw = (await this.#provider.send('eth_getTransactionReceipt', [rc.hash])) as { l1Fee?: unknown } | null;
         if (raw && typeof raw.l1Fee === 'string' && /^0x[0-9a-fA-F]+$/.test(raw.l1Fee)) return { fee: l2 + BigInt(raw.l1Fee), l1Included: true };
         if (raw) break; // the receipt is there and has no L1 fee field: this node does not report one
       } catch {
@@ -562,7 +587,7 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
   private async minedAt(blockNumber: number): Promise<string> {
     for (let i = 0; i < READ_RETRIES; i++) {
       try {
-        const block = await this.provider.getBlock(blockNumber);
+        const block = await this.#provider.getBlock(blockNumber);
         if (block) return new Date(block.timestamp * 1000).toISOString();
       } catch {
         // try again below
@@ -632,6 +657,15 @@ function checkEnter(action: Extract<Action, { kind: 'enter' }>): bigint {
 function checkExit(action: Extract<Action, { kind: 'exit' }>): { fractionBps: number; min: bigint } {
   if (!isFractionBps(action.fractionBps)) throw new Refusal('bad-action', `fractionBps must be a whole number from 1 to 10000, got ${String(action.fractionBps)}`);
   return { fractionBps: action.fractionBps, min: minimumUsdc(action.min) };
+}
+
+/** A deep copy of an action. Anything that is not plain data (a function, say) cannot be one and comes back as null. */
+function copyOf(action: Action): Action {
+  try {
+    return structuredClone(action);
+  } catch {
+    return null as unknown as Action;
+  }
 }
 
 /** Adds up what `token` moved from one address to another in a transaction, from its Transfer events. */

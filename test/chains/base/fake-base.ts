@@ -70,6 +70,8 @@ export class FakeBase {
   gasPrice = 5_000_000n;
   /** The extra L1 data fee Base adds to each receipt, or null for a node that reports none. */
   l1Fee: bigint | null = 3_000_000_000n;
+  /** True for a node that hands back receipts without their event logs. The transaction still takes effect. */
+  dropLogs = false;
 
   reserve = {
     active: true,
@@ -146,10 +148,11 @@ export class FakeBase {
     return reader;
   }
 
-  signer(address: string, opts: { chainId?: bigint } = {}): ChainSigner {
+  /** A wallet on this chain. Pass the reader it is connected through; without one it gets a connection of its own. */
+  signer(address: string, opts: { chainId?: bigint; provider?: ChainReader } = {}): ChainSigner {
     const from = lc(address);
     return {
-      provider: { getNetwork: async () => ({ chainId: opts.chainId ?? this.chainId }) },
+      provider: opts.provider ?? { getNetwork: async () => ({ chainId: opts.chainId ?? this.chainId }) },
       getAddress: async () => address,
       getNonce: async () => this.nonces.get(from) ?? 0,
       sendTransaction: async (tx) => this.submit(from, lc(tx.to), tx.data, tx.nonce),
@@ -304,7 +307,8 @@ export class FakeBase {
       return { hash, wait: async () => Promise.reject(rpcError('TIMEOUT', 'wait for transaction timeout')) };
     }
     const ok = apply !== null && fault !== 'revert';
-    const rc: ChainReceipt = { hash, status: ok ? 1 : 0, gasUsed: this.gasUsed, gasPrice: this.gasPrice, blockNumber: this.blockNumber, logs: ok ? apply!() : [] };
+    const logs = ok ? apply!() : [];
+    const rc: ChainReceipt = { hash, status: ok ? 1 : 0, gasUsed: this.gasUsed, gasPrice: this.gasPrice, blockNumber: this.blockNumber, logs: this.dropLogs ? [] : logs };
     this.receipts.set(hash, rc);
     record.outcome = ok ? 'mined' : 'reverted';
     return { hash, wait: async () => (ok ? rc : Promise.reject(Object.assign(rpcError('CALL_EXCEPTION', 'transaction execution reverted'), { receipt: rc }))) };

@@ -14,9 +14,10 @@ const lc = (a: string): string => a.toLowerCase();
 function setup(opts: { enabled?: unknown; funded?: bigint; signer?: boolean; rawReceipts?: boolean } = {}) {
   const chain = new FakeBase();
   chain.fund(ME, opts.funded ?? 1_000n * USD);
+  const reader = chain.reader({ rawReceipts: opts.rawReceipts });
   const adapter = new AaveBaseUsdcAdapter({
-    provider: chain.reader({ rawReceipts: opts.rawReceipts }),
-    signer: opts.signer === false ? undefined : chain.signer(ME),
+    provider: reader,
+    signer: opts.signer === false ? undefined : chain.signer(ME, { provider: reader }),
     enabled: ('enabled' in opts ? opts.enabled : true) as boolean,
     pollMs: 1,
   });
@@ -161,6 +162,7 @@ describe('what it refuses before sending anything', () => {
     ['a collect', { kind: 'collect', venueId: VENUE_ID }, 'nothing-to-collect'],
     ['an unknown kind', { kind: 'borrow', venueId: VENUE_ID }, 'unsupported-action'],
     ['something that is not an action', null, 'bad-action'],
+    ['an action carrying a function', enter(USD, { then: () => undefined }), 'bad-action'],
     ['two tokens given', enter(USD, { give: [{ token: USDC_BASE, amount: USD }, { token: USDC_BASE, amount: USD }] }), 'bad-action'],
     ['nothing given', enter(USD, { give: [] }), 'bad-action'],
     ['a token that is not USDC', enter(USD, { give: [{ token: AAVE_V3_BASE.aUsdc, amount: USD }] }), 'bad-action'],
@@ -201,6 +203,24 @@ describe('what it refuses before sending anything', () => {
     chain.chainId = 1n;
     expect(await refusal(adapter.execute(enter(USD), 1))).toBe('wrong-chain');
     expect(chain.sent).toEqual([]);
+    // The read connection is checked on its own account too, with no wallet in the picture.
+    const readOnly = setup({ signer: false });
+    readOnly.chain.chainId = 1n;
+    expect(await refusal(readOnly.adapter.verifyDeployment())).toBe('wrong-chain');
+  });
+  it('refuses when the wallet and the reads use different connections, even ones that report the same chain', async () => {
+    // A local fork and the real network both answer 8453. Reads from one must never decide what is sent on the other.
+    const [readFrom, sendTo] = [new FakeBase(), new FakeBase()];
+    for (const chain of [readFrom, sendTo]) {
+      chain.fund(ME, 100n * USD);
+      chain.aUsdc.set(lc(ME), 100n * USD);
+    }
+    const adapter = new AaveBaseUsdcAdapter({ provider: readFrom.reader(), signer: sendTo.signer(ME, { provider: sendTo.reader() }), enabled: true, pollMs: 1 });
+    expect(await refusal(adapter.execute(enter(USD), 1))).toBe('split-connection');
+    expect(await refusal(adapter.execute(exit(10_000), 2))).toBe('split-connection');
+    expect(readFrom.sent).toEqual([]);
+    expect(sendTo.sent).toEqual([]);
+    expect(sendTo.suppliedOf(ME)).toBe(100n * USD);
   });
   it('refuses when the wallet is connected to another chain', async () => {
     const chain = new FakeBase();
@@ -315,6 +335,23 @@ describe('entering', () => {
     expect(chain.sent.map((t) => t.kind)).toEqual(['approve', 'supply']);
     expect(err.message).toContain('may still be open');
   });
+  it('does not supply on an allowance that is not exactly the one it approved, and takes it back', async () => {
+    const chain = new FakeBase();
+    chain.fund(ME, 1_000n * USD);
+    const reader = chain.reader();
+    const read = reader.call;
+    // Something else raises the allowance after the approval is mined and before the supply goes out.
+    reader.call = async (tx) => {
+      if (chain.sent.length === 1) chain.allowances.set(`${lc(ME)}>${lc(AAVE_V3_BASE.pool)}`, 100n * USD);
+      return read(tx);
+    };
+    const adapter = new AaveBaseUsdcAdapter({ provider: reader, signer: chain.signer(ME, { provider: reader }), enabled: true, pollMs: 1 });
+    const err = await failure(adapter.execute(enter(10n * USD), 1));
+    expect(err.detail).toMatchObject({ step: 'supply', state: 'not-sent', allowance: 'none' });
+    expect(chain.sent.map((t) => [t.kind, t.args[1]])).toEqual([['approve', 10n * USD], ['approve', 0n]]);
+    expect(chain.allowanceOf(ME, AAVE_V3_BASE.pool)).toBe(0n);
+    expect(chain.suppliedOf(ME)).toBe(0n);
+  });
   it('stops at a failed approval without supplying', async () => {
     const { chain, adapter } = setup();
     chain.failNext('approve', 'revert');
@@ -330,6 +367,21 @@ describe('entering', () => {
     expect([a.callSeq, b.callSeq]).toEqual([1, 2]);
     expect(chain.suppliedOf(ME)).toBe(30n * USD);
     expect(chain.allowanceOf(ME, AAVE_V3_BASE.pool)).toBe(0n);
+  });
+  it('sends what the action said when it was handed over, even if the caller changes the object afterwards', async () => {
+    const { chain, adapter } = setup();
+    const give = [{ token: USDC_BASE, amount: 10n * USD }];
+    const first = adapter.execute({ kind: 'enter', venueId: VENUE_ID, give, min: [] }, 1);
+    give[0]!.amount = 900n * USD; // the caller reuses its object for something bigger before the first has run
+    await first;
+    expect(chain.sent.map((t) => t.args[1])).toEqual([10n * USD, 10n * USD]);
+    expect(chain.suppliedOf(ME)).toBe(10n * USD);
+
+    const leave = { kind: 'exit', venueId: VENUE_ID, fractionBps: 2_500, min: [] } satisfies Action;
+    const second = adapter.execute(leave, 2);
+    leave.fractionBps = 10_000;
+    await second;
+    expect(chain.suppliedOf(ME)).toBe(7_500_000n);
   });
   it('keeps working after an action that failed', async () => {
     const { chain, adapter } = setup();
@@ -411,6 +463,14 @@ describe('exiting', () => {
     const receipt = await adapter.execute(exit(5_000, { min: [{ token: USDC_BASE, amount: 50n * USD }] }), 3);
     expect(receipt.received).toEqual([{ token: USDC_BASE, amount: 50n * USD }]);
   });
+  it('does not report a full exit as done when its receipt shows nothing paid', async () => {
+    const { chain, adapter } = await entered();
+    chain.dropLogs = true; // the withdrawal is mined, but the node's receipt carries no events
+    const err = await failure(adapter.execute(exit(10_000), 2));
+    expect(err.detail).toMatchObject({ step: 'check', state: 'mined', txIds: [chain.sent[0]!.hash] });
+    expect(err.detail.receipt?.received).toEqual([{ token: USDC_BASE, amount: 0n }]);
+    expect(err.message).toContain('Read the position');
+  });
   it('reports a withdrawal the node rejects without claiming money moved', async () => {
     const { chain, adapter } = await entered();
     chain.failNext('withdraw', 'reject');
@@ -460,6 +520,16 @@ describe('where the money can go', () => {
       if (tx.kind === 'approve') expect(tx.args[0]).toBe(AAVE_V3_BASE.pool);
     }
     expect([...chain.allowances.keys()]).toEqual([`${lc(ME)}>${lc(AAVE_V3_BASE.pool)}`]);
+  });
+  it('keeps the wallet and every step of the money path out of reach of whoever holds the adapter', async () => {
+    // A caller that could reach a step directly could run it while the adapter is off, or hand it an address.
+    const { chain, adapter } = setup({ enabled: false });
+    const open = adapter as unknown as Record<string, unknown>;
+    for (const name of ['signer', 'provider', 'run', 'prepare', 'enter', 'exit', 'send', 'verified', 'queue']) {
+      expect(open[name], name).toBeUndefined();
+    }
+    expect(JSON.stringify(adapter)).not.toContain(ME);
+    expect(chain.sent).toEqual([]);
   });
   it('reading someone else\'s position does not let an action touch it', async () => {
     const { chain, adapter } = setup();

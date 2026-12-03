@@ -1,9 +1,13 @@
 // Runs the adapter against the real contracts on a local Anvil fork of Base. Nothing here reaches the real
 // network except reads made by Anvil to build the fork. Run with: STAKEOUT_LIVE=1 npx vitest run test/chains/base
 //
+// No key is used and nothing is signed. The fork answers with Base's own chain id, so a signed transaction
+// would also be valid on the real network. The test wallet is therefore an address nobody holds a key for,
+// and Anvil is told to accept unsigned transactions from it.
+//
 // The fork endpoint is the first that works of STAKEOUT_BASE_FORK_RPC and the free public ones below.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { AbiCoder, Interface, type JsonRpcProvider, Wallet, keccak256, toBeHex } from 'ethers';
+import { AbiCoder, Interface, type JsonRpcProvider, JsonRpcSigner, getAddress, keccak256, toBeHex, toUtf8Bytes } from 'ethers';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AaveBaseUsdcAdapter, Refusal } from '../../../src/chains/base/aave-usdc.js';
 import { AAVE_V3_BASE, BASE, USDC_BASE, VENUE_ID } from '../../../src/chains/base/addresses.js';
@@ -14,9 +18,10 @@ const PORT = Number(process.env.STAKEOUT_ANVIL_PORT ?? 8600); // this part's loc
 const LOCAL = `http://127.0.0.1:${PORT}`;
 const ENDPOINTS = [process.env.STAKEOUT_BASE_FORK_RPC, ...BASE.rpc].filter((u): u is string => !!u);
 
-// Anvil's published test keys (accounts 1 and 2 of its default mnemonic). They are public and hold nothing real.
-const ME_KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
-const OTHER = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC';
+// Two addresses made from the hash of a label. Nobody holds a key for either.
+const keyless = (label: string): string => getAddress('0x' + keccak256(toUtf8Bytes(label)).slice(-40));
+const ME = keyless('stakeout fork test: the wallet');
+const OTHER = keyless('stakeout fork test: someone else');
 // Aave's pool configurator and the governance executor that administers it, from the same address book
 // as the pool. Used here only to freeze and pause the reserve on the fork.
 const CONFIGURATOR = '0x5731a04B1E775f0fdd454Bf70f3335886e9A96be';
@@ -38,7 +43,7 @@ const poolAbi = new Interface(['function withdraw(address,uint256,address) retur
 let anvil: ChildProcess | undefined;
 let forkedFrom = '';
 let provider: JsonRpcProvider;
-let me: Wallet;
+let me: JsonRpcSigner;
 let on: AaveBaseUsdcAdapter;
 let off: AaveBaseUsdcAdapter;
 
@@ -59,6 +64,8 @@ async function startFork(url: string): Promise<boolean> {
   for (let i = 0; i < 80 && !exited; i++) {
     await sleep(250);
     try {
+      // Only a local Anvil will do: another server on this port is never treated as the fork.
+      if (!String(await rpc('web3_clientVersion')).toLowerCase().startsWith('anvil')) continue;
       if ((await rpc('eth_chainId')) !== '0x2105') continue;
       const symbol = (await rpc('eth_call', [{ to: USDC_BASE, data: erc20.encodeFunctionData('symbol') }, 'latest'])) as string;
       if (erc20.decodeFunctionResult('symbol', symbol)[0] === 'USDC') {
@@ -120,9 +127,10 @@ beforeAll(async () => {
   if (!anvil) throw new Error(`no endpoint gave a working fork of Base on port ${PORT} (tried ${ENDPOINTS.map((u) => new URL(u).host).join(', ')}); check that anvil is installed and the port is free`);
   provider = baseProvider(LOCAL);
   provider.pollingInterval = 100;
-  me = new Wallet(ME_KEY, provider);
-  // Anvil's published accounts carry delegated code on the real chain. Clear it on the fork so they behave as plain wallets.
-  for (const a of [me.address, OTHER]) {
+  // The fork sends for this address without a signature; the adapter sees an ordinary wallet on its own provider.
+  await rpc('anvil_impersonateAccount', [ME]);
+  me = new JsonRpcSigner(provider, ME);
+  for (const a of [ME, OTHER]) {
     await rpc('anvil_setCode', [a, '0x']);
     await rpc('anvil_setBalance', [a, toBeHex(10n ** 18n)]);
   }
