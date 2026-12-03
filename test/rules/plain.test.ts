@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  floorRule,
+  isLateCallReport,
   LATE_CALL,
   logSlowRule,
   lossStopFires,
@@ -11,7 +13,8 @@ import {
   type MissedPublish,
   type RulesInput,
 } from '../../src/rules/plain.js';
-import type { VenueRef } from '../../src/types.js';
+import { costlyFalseAlarm, isCostlyFalseAlarm } from '../../src/rules/snapback.js';
+import type { Decision, VenueRef } from '../../src/types.js';
 import { HBAR, leash, NETWORK, POOL, position, quote, RECORD, STABLE, USDC, USDT, venue, WHBAR } from './fixtures.js';
 
 describe('range rule', () => {
@@ -293,66 +296,111 @@ describe('loss stop: the HBAR side', () => {
 });
 
 describe('log-slow rule', () => {
-  const missed: MissedPublish = {
+  // The decision behind a call that the model made: a security exit with its public record.
+  const leave: Decision = {
     venueId: POOL,
     word: 'LEAVE',
+    reason: 'The freeze key of a token in the pool was used.',
     kind: 'security',
     evidence: [RECORD],
+    decidedBy: { by: 'model', model: 'test-model', promptHash: 'p' },
+  };
+  const missed = (decision: Decision = leave, change: Partial<MissedPublish> = {}): MissedPublish => ({
+    decision,
     seq: 12,
     deadlineMs: 8000,
     at: '2026-12-04T10:00:08Z',
-  };
+    ...change,
+  });
+  const landed = { consensusAt: '2026-12-04T10:00:19.000000001Z', url: 'https://hashscan.io/testnet/topic/0.0.1/message/12' };
 
-  it('leaves anyway and writes the incident', () => {
-    const { decision, incident } = logSlowRule(missed, position());
-    expect(decision).toMatchObject({ venueId: POOL, word: 'LEAVE', decidedBy: { by: 'rule', rule: 'log-slow' } });
-    expect(decision!.reason).toContain('8000 ms');
-    expect(incident.v).toBe(1);
-    expect(incident.type).toBe('incident');
-    expect(incident.at).toBe('2026-12-04T10:00:08Z');
-    expect(incident.what.startsWith(LATE_CALL)).toBe(true);
-    expect(incident.what).toContain('LEAVE call #12');
-    expect(incident.what).toContain('before a call was public');
+  it('lets a missed LEAVE go ahead exactly as it was decided, and writes the incident', () => {
+    const out = logSlowRule(missed());
+    expect(out.outcome).toBe('exit');
+    // Unchanged: the word, the label, the evidence and who decided. The slow log is not the decider.
+    expect(out.decision).toEqual(leave);
+    expect(out.decision).not.toBe(leave);
+    expect(out.incident).toMatchObject({ v: 1, type: 'incident', at: '2026-12-04T10:00:08Z' });
+    expect(out.incident!.what.startsWith(`${LATE_CALL}:`)).toBe(true);
+    expect(out.incident!.what).toContain('LEAVE call #12');
+    expect(out.incident!.what).toContain('8000 ms');
+    expect(isLateCallReport(out.incident!)).toBe(true);
+    expect(isLateCallReport({ what: 'a watcher was down for ten minutes' })).toBe(false);
+  });
+
+  it('lets a missed PARTIAL go ahead as the same PARTIAL, with its share: it never grows into a full exit', () => {
+    const half: Decision = { ...leave, word: 'PARTIAL', fractionBps: 5000, kind: 'allocation', reason: 'A market is open: half comes out.' };
+    const out = logSlowRule(missed(half));
+    expect(out.outcome).toBe('exit');
+    expect(out.decision).toEqual(half);
+    expect(out.incident!.what).toContain('PARTIAL call #12');
+  });
+
+  it('keeps the exit of a plain rule labelled as that rule', () => {
+    const stop: Decision = { ...leave, kind: 'price', evidence: [], decidedBy: { by: 'rule', rule: 'loss-stop' } };
+    expect(logSlowRule(missed(stop)).decision).toEqual(stop);
+    // An exit that had no public record still has none, and is still labelled as it was.
+    const bare: Decision = { ...leave, evidence: [] };
+    expect(logSlowRule(missed(bare)).decision).toEqual(bare);
+  });
+
+  it('says retry for a missed STAY: nothing moves, never LEAVE, and there is nothing to report', () => {
+    const stay: Decision = { ...leave, word: 'STAY', kind: 'allocation', evidence: [], reason: 'Nothing unusual.' };
+    const out = logSlowRule(missed(stay));
+    expect(out).toMatchObject({ outcome: 'retry', decision: null, incident: null });
+    expect(out.outcome === 'retry' && out.why).toContain('STAY call #12');
+    expect(out.outcome === 'retry' && out.why).toContain('nothing moves');
+  });
+
+  it('says retry for a missed RE-ENTER: it never enters and never leaves', () => {
+    const back: Decision = { ...leave, word: 'RE-ENTER', kind: 'allocation', reason: 'The cause is resolved.' };
+    expect(logSlowRule(missed(back))).toMatchObject({ outcome: 'retry', decision: null, incident: null });
+  });
+
+  it('treats a publish error whose message did land late as the same case, for every word', () => {
+    const late = logSlowRule(missed(leave, { landed }), [RECORD]);
+    expect(late.outcome).toBe('exit');
+    expect(late.decision).toEqual(leave);
+    expect(late.incident!.what.startsWith(`${LATE_CALL}:`)).toBe(true);
+    expect(late.incident!.what).toContain('it reached the log late, at 2026-12-04T10:00:19.000000001Z');
+    // The incident links the late call beside whatever evidence it was handed.
+    expect(late.incident!.evidence).toEqual([RECORD, { what: expect.stringContaining('late'), url: landed.url, at: landed.consensusAt }]);
+    for (const word of ['STAY', 'RE-ENTER'] as const) {
+      expect(logSlowRule(missed({ ...leave, word, kind: 'allocation' }, { landed }))).toMatchObject({ outcome: 'retry', decision: null, incident: null });
+    }
   });
 
   it('reports the missed deadline without claiming an exit that has no receipt yet', () => {
-    expect(logSlowRule(missed, position()).incident.what).not.toMatch(/\bleft\b/);
-    expect(logSlowRule(missed, position()).incident.what).toContain('receipt');
-    expect(logSlowRule(missed).incident.what).not.toContain('had no money');
+    const what = logSlowRule(missed()).incident!.what;
+    expect(what).not.toMatch(/\bleft\b/);
+    expect(what).toContain('receipts');
   });
 
-  it('keeps a security exit labelled security only with its public records', () => {
-    expect(logSlowRule(missed, position()).decision).toMatchObject({ kind: 'security', evidence: [RECORD] });
-    expect(logSlowRule({ ...missed, evidence: [] }, position()).decision).toMatchObject({ kind: 'allocation', evidence: [] });
-    // Evidence with no link anyone can open is not a public record.
-    for (const url of ['', 'x']) {
-      const unlinked = logSlowRule({ ...missed, evidence: [{ what: 'alarm', url }] }, position()).decision;
-      expect(unlinked).toMatchObject({ kind: 'allocation', evidence: [] });
+  it('never causes an exit by itself: across every word, an exit comes out only where an exit went in', () => {
+    for (const word of ['STAY', 'PARTIAL', 'LEAVE', 'RE-ENTER'] as const) {
+      const out = logSlowRule(missed({ ...leave, word, ...(word === 'PARTIAL' ? { fractionBps: 2500 } : {}) }));
+      expect(out.outcome).toBe(word === 'LEAVE' || word === 'PARTIAL' ? 'exit' : 'retry');
+      if (out.outcome === 'exit') expect(out.decision.word).toBe(word);
     }
   });
 
-  it('keeps a price exit labelled price', () => {
-    expect(logSlowRule({ ...missed, kind: 'price', word: 'PARTIAL' }, position()).decision).toMatchObject({ word: 'LEAVE', kind: 'price' });
+  it('is never a costly false alarm for being late: the test sees the decision behind the exit and nothing else', () => {
+    const costly = { savedUsd: -50, maxCostUsd: 5 };
+    // With a public record behind it, the exit is no false alarm, on time or late.
+    const backed = logSlowRule(missed()).decision!;
+    expect(isCostlyFalseAlarm({ call: leave, ...costly })).toBe(false);
+    expect(isCostlyFalseAlarm({ call: backed, ...costly })).toBe(false);
+    expect(costlyFalseAlarm(leash(), { call: backed, ...costly })).toEqual(leash());
+    // Without one, it is judged exactly as the same exit published on time: lateness adds and removes nothing.
+    const bare: Decision = { ...leave, evidence: [] };
+    const bareLate = logSlowRule(missed(bare, { landed })).decision!;
+    expect(isCostlyFalseAlarm({ call: bareLate, ...costly })).toBe(isCostlyFalseAlarm({ call: bare, ...costly }));
+    expect(isCostlyFalseAlarm({ call: bareLate, savedUsd: -4, maxCostUsd: 5 })).toBe(false);
   });
 
-  it('leaves on a missed STAY too, and never calls that a security or price exit', () => {
-    const { decision } = logSlowRule({ ...missed, word: 'STAY', kind: 'security' }, position());
-    expect(decision).toMatchObject({ word: 'LEAVE', kind: 'allocation', evidence: [], decidedBy: { by: 'rule', rule: 'log-slow' } });
-  });
-
-  it('never enters on a missed RE-ENTER: with no money in the venue nothing moves', () => {
-    for (const pos of [undefined, position({ open: false })]) {
-      const { decision, incident } = logSlowRule({ ...missed, word: 'RE-ENTER', kind: 'allocation' }, pos);
-      expect(decision).toBeNull();
-      expect(incident.what.startsWith(LATE_CALL)).toBe(true);
-      expect(incident.what).toContain('ordered no move');
-    }
-  });
-
-  it('carries evidence for the incident when given, and refuses a mismatched position', () => {
-    expect(logSlowRule(missed, position(), [RECORD]).incident.evidence).toEqual([RECORD]);
-    expect(() => logSlowRule(missed, position({ venueId: STABLE }))).toThrow();
-    expect(() => logSlowRule({ ...missed, deadlineMs: Number.NaN }, position())).toThrow();
+  it('refuses a deadline or a word it cannot read', () => {
+    expect(() => logSlowRule(missed(leave, { deadlineMs: Number.NaN }))).toThrow();
+    expect(() => logSlowRule(missed({ ...leave, word: 'HOLD' as Decision['word'] }))).toThrow();
   });
 });
 
@@ -441,6 +489,18 @@ describe('model unavailable: the rules alone', () => {
       expect(rulesOnly(stopInput({ bookUsd: 500, profiles: [profile(Number.NaN)] })).decisions[0]).toMatchObject({ word: 'LEAVE' });
       const bare = rulesOnly(stopInput({ bookUsd: 500, profiles: [{ ...profile(45), factors: [] }] })).decisions[0];
       expect(bare).toMatchObject({ word: 'LEAVE', kind: 'allocation', evidence: [], decidedBy: { by: 'rule', rule: 'leash' } });
+    });
+
+    it('issues the same exit by itself, for a round in which the model did answer', () => {
+      const d = floorRule({ position: position(), profile: profile(45), securityFloor: 60 });
+      expect(d).toMatchObject({ venueId: POOL, word: 'LEAVE', kind: 'security', evidence: [RECORD], decidedBy: { by: 'rule', rule: 'leash' } });
+      expect(d!.reason).toContain('under the leash\'s floor of 60');
+      expect(d!.reason).not.toContain('model');
+      expect(floorRule({ position: position(), profile: profile(60), securityFloor: 60 })).toBeNull();
+      expect(floorRule({ position: position({ open: false }), profile: profile(45), securityFloor: 60 })).toBeNull();
+      expect(floorRule({ position: position(), profile: profile(Number.NaN), securityFloor: 60 })).toMatchObject({ word: 'LEAVE' });
+      expect(() => floorRule({ position: position(), profile: profile(45, [RECORD], STABLE), securityFloor: 60 })).toThrow();
+      expect(() => floorRule({ position: position(), profile: profile(45), securityFloor: Number.NaN })).toThrow();
     });
 
     it('lets the range rule and the loss stop speak first', () => {
