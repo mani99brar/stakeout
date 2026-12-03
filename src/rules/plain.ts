@@ -1,0 +1,265 @@
+// The plain rules. They are fixed code, not judgement: each decision they return is labelled
+// `decidedBy.by = 'rule'` with the rule's name, so a reader of the public log can always tell a rule
+// from the model. They are pure functions: no network, no clock, no keys.
+//
+//   range              price left a position's range: pull the liquidity
+//   loss-stop          the book is at or under its start less the leash's stop: leave everything and
+//                      sell the moving side for USDC in slices, each with a minimum out
+//   log-slow           a call missed its publish deadline: leave anyway, and report the late call
+//   model-unavailable  the model did not answer: this round runs on the rules above alone
+import { tickInRange } from '../score/clmath.js';
+import type { Call, DecidedBy, Decision, Evidence, Leash, LogMessage, PositionState, TokenAmount, VenueState, Word } from '../types.js';
+import { planStopSale, sumByToken, type PoolQuote, type SwapAction } from './sale.js';
+
+export type RuleName = Extract<DecidedBy, { by: 'rule' }>['rule'];
+export type IncidentMessage = Extract<LogMessage, { type: 'incident' }>;
+
+const byRule = (rule: RuleName): DecidedBy => ({ by: 'rule', rule });
+
+// ---------- range ----------
+
+export interface RangeInput {
+  position: PositionState;
+  venue?: VenueState; // the pool's state now; without it the position's own inRange flag is used
+  evidence?: Evidence[]; // the public record of the pool's price, to go on the call
+}
+
+/** Price left the position's range: LEAVE. Returns null while the position is in range, closed or empty. */
+export function rangeRule({ position, venue, evidence = [] }: RangeInput): Decision | null {
+  const range = position.range;
+  if (!position.open || !range || range.liquidity === 0n) return null;
+  if (venue && venue.venueId !== position.venueId) {
+    throw new Error(`venue state is for ${venue.venueId}, the position is in ${position.venueId}`);
+  }
+  const tick = venue?.pool?.tick;
+  const inside = tick === undefined ? range.inRange : tickInRange(tick, range.tickLower, range.tickUpper);
+  if (inside) return null;
+  const where = tick === undefined ? 'the price is' : `the pool is at tick ${tick}, which is`;
+  return {
+    venueId: position.venueId,
+    word: 'LEAVE',
+    reason:
+      `Plain rule (range): ${where} outside the position's range of ${range.tickLower} up to ${range.tickUpper}. ` +
+      'The position earns no fees there, so the liquidity is pulled. This is a price move, not a security alarm.',
+    kind: 'price',
+    evidence,
+    decidedBy: byRule('range'),
+  };
+}
+
+// ---------- loss stop ----------
+
+const MICRO_USD = 1_000_000;
+const PCT_STEPS = 100; // the stop is read to a hundredth of a percent
+
+function microUsd(name: string, usd: number): bigint {
+  if (!Number.isFinite(usd)) throw new Error(`${name} is not a number: ${usd}`);
+  return BigInt(Math.round(usd * MICRO_USD));
+}
+
+function stopSteps(pct: number): bigint {
+  if (!Number.isFinite(pct) || pct <= 0 || pct >= 100) throw new Error(`loss stop must be above 0 and below 100 percent: ${pct}`);
+  return BigInt(Math.round(pct * PCT_STEPS));
+}
+
+/** The dollar value at which the stop fires: the start less `pct` percent. */
+export function lossStopFloorUsd(startUsd: number, pct: number): number {
+  const floorMicroTimes = microUsd('startUsd', startUsd) * (BigInt(100 * PCT_STEPS) - stopSteps(pct));
+  return Number(floorMicroTimes) / (100 * PCT_STEPS) / MICRO_USD;
+}
+
+/**
+ * True when the book is at or under its start less `pct` percent. `pct` null means the owner switched
+ * the stop off. The comparison runs in whole millionths of a dollar, so "at" is exact: a book of exactly
+ * $465 fires a 7% stop on a $500 start, which the float product 500 * (1 - 0.07) = 464.99999999999994
+ * would miss.
+ */
+export function lossStopFires(startUsd: number, bookUsd: number, pct: number | null): boolean {
+  if (pct === null) return false;
+  const start = microUsd('startUsd', startUsd);
+  if (start <= 0n) throw new Error(`the book's starting value must be above zero: ${startUsd}`);
+  const book = microUsd('bookUsd', bookUsd);
+  return book * BigInt(100 * PCT_STEPS) <= start * (BigInt(100 * PCT_STEPS) - stopSteps(pct));
+}
+
+export interface StopInput {
+  leash: Pick<Leash, 'lossStopPct'>;
+  startUsd: number; // the book's dollar value when the stop was last armed
+  bookUsd: number; // the book's dollar value now
+  positions: PositionState[];
+  usdc: string; // the dollar token the moving side is sold for
+  dollarTokens: string[]; // every token that counts as a dollar and is not sold (USDC is always one)
+  pools: PoolQuote[]; // pools the sale may use, with their current prices
+  idle?: TokenAmount[]; // book tokens outside any position that the stop should also sell; leave gas money out
+  slices?: number;
+  slippageBps?: number;
+  evidence?: Evidence[];
+}
+
+export interface StopOutcome {
+  floorUsd: number;
+  decisions: Decision[]; // one LEAVE per open position
+  // The sale, sized from what the positions hold now. Plan again with planStopSale once the exits have
+  // paid out and the real amounts are known.
+  sale: SwapAction[];
+  unsold: TokenAmount[]; // moving tokens no listed pool pairs with USDC
+}
+
+function movingTokens(input: StopInput): TokenAmount[] {
+  const steady = new Set([input.usdc, ...input.dollarTokens]);
+  const all = [
+    ...input.positions.filter((p) => p.open).flatMap((p) => [...p.holdings, ...p.unclaimed]),
+    ...(input.idle ?? []),
+  ];
+  return sumByToken(all).filter((t) => !steady.has(t.token) && t.amount > 0n);
+}
+
+function planSales(input: StopInput): Pick<StopOutcome, 'sale' | 'unsold'> {
+  const sale: SwapAction[] = [];
+  const unsold: TokenAmount[] = [];
+  for (const sell of movingTokens(input)) {
+    const pool = input.pools.find((p) => [p.token0, p.token1].includes(sell.token) && [p.token0, p.token1].includes(input.usdc));
+    if (!pool) {
+      unsold.push(sell);
+      continue;
+    }
+    sale.push(...planStopSale({ sell, forToken: input.usdc, pool, slices: input.slices, slippageBps: input.slippageBps }));
+  }
+  return { sale, unsold };
+}
+
+/** The loss stop. Returns null while the book is above the stop, or the stop is off. */
+export function lossStopRule(input: StopInput): StopOutcome | null {
+  const pct = input.leash.lossStopPct;
+  if (!lossStopFires(input.startUsd, input.bookUsd, pct) || pct === null) return null;
+  const floorUsd = lossStopFloorUsd(input.startUsd, pct);
+  const reason =
+    `Plain rule (loss stop): the book is worth $${input.bookUsd.toFixed(2)}, at or under the stop of $${floorUsd.toFixed(2)} ` +
+    `(its start of $${input.startUsd.toFixed(2)} less ${pct}%). Leaving, selling the moving side for USDC in slices, ` +
+    'and staying out until the owner re-arms. This is a price rule, not a security alarm.';
+  const decisions: Decision[] = input.positions
+    .filter((p) => p.open)
+    .map((p) => ({
+      venueId: p.venueId,
+      word: 'LEAVE' as const,
+      reason,
+      kind: 'price' as const,
+      evidence: input.evidence ?? [],
+      decidedBy: byRule('loss-stop'),
+    }));
+  return { floorUsd, decisions, ...planSales(input) };
+}
+
+// ---------- log slow ----------
+
+export const LATE_CALL = 'late-call'; // every late-call incident starts with this word
+
+export interface MissedPublish {
+  venueId: string;
+  word: Word; // what the call said
+  kind: Call['kind'];
+  evidence: Evidence[];
+  seq?: number;
+  deadlineMs: number; // how long the publish was given
+  at: string; // when the deadline passed
+}
+
+export interface LogSlowOutcome {
+  decision: Decision | null; // LEAVE where money is in the venue; null where there is none to move
+  incident: IncidentMessage; // to publish as soon as the log answers again
+}
+
+const isExit = (word: Word): boolean => word === 'LEAVE' || word === 'PARTIAL';
+
+/**
+ * A call missed its publish deadline. The agent cannot say what it is doing, so wherever it has money
+ * it leaves anyway, and it reports the late call on the log itself. A missed RE-ENTER never enters.
+ *
+ * The exit keeps the label of the call it replaces only where that call was itself an exit: a security
+ * exit stays one only if it carries its public records. Every other case is labelled an allocation move,
+ * so a log outage is never dressed up as a security or a price alarm.
+ */
+export function logSlowRule(missed: MissedPublish, position?: PositionState, incidentEvidence: Evidence[] = []): LogSlowOutcome {
+  if (position && position.venueId !== missed.venueId) {
+    throw new Error(`position is in ${position.venueId}, the missed call was for ${missed.venueId}`);
+  }
+  if (!Number.isFinite(missed.deadlineMs) || missed.deadlineMs < 0) throw new Error(`bad deadline: ${missed.deadlineMs}`);
+  const moves = position?.open === true;
+  const keepsLabel = isExit(missed.word) && (missed.kind !== 'security' || missed.evidence.length > 0);
+  const name = `${missed.word} call${missed.seq === undefined ? '' : ` #${missed.seq}`} for ${missed.venueId}`;
+  const decision: Decision | null = moves
+    ? {
+        venueId: missed.venueId,
+        word: 'LEAVE',
+        reason:
+          `Plain rule (log slow): the ${name} did not reach the public log within ${missed.deadlineMs} ms. ` +
+          'Leaving anyway; the late call is reported on the log as an incident.',
+        kind: keepsLabel ? missed.kind : 'allocation',
+        evidence: keepsLabel ? missed.evidence : [],
+        decidedBy: byRule('log-slow'),
+      }
+    : null;
+  const incident: IncidentMessage = {
+    v: 1,
+    type: 'incident',
+    what:
+      `${LATE_CALL}: the ${name} did not reach the public log within ${missed.deadlineMs} ms. ` +
+      (moves
+        ? 'The agent left the venue before a call was public, under its log-slow rule, and reports that here itself.'
+        : 'The agent had no money in the venue, so nothing moved.'),
+    at: missed.at,
+    evidence: incidentEvidence,
+  };
+  return { decision, incident };
+}
+
+// ---------- the rules together, and the model-unavailable round ----------
+
+export interface RulesInput extends StopInput {
+  venues: VenueState[];
+  rangeEvidence?: Record<string, Evidence[]>; // by venue id
+}
+
+export interface RulesOutcome {
+  stopFired: boolean;
+  decisions: Decision[];
+  sale: SwapAction[];
+  unsold: TokenAmount[];
+}
+
+/** Runs the loss stop, then the range rule, and returns only what fired. The loss stop outranks the range rule. */
+export function plainRules(input: RulesInput): RulesOutcome {
+  const stop = lossStopRule(input);
+  if (stop) return { stopFired: true, decisions: stop.decisions, sale: stop.sale, unsold: stop.unsold };
+  const decisions: Decision[] = [];
+  for (const position of input.positions) {
+    const venue = input.venues.find((v) => v.venueId === position.venueId);
+    const decision = rangeRule({ position, venue, evidence: input.rangeEvidence?.[position.venueId] });
+    if (decision) decisions.push(decision);
+  }
+  return { stopFired: false, decisions, sale: [], unsold: [] };
+}
+
+/**
+ * The model did not answer: the round runs on the plain rules alone. Every open position gets a decision.
+ * Where no rule fires it is STAY, labelled `model-unavailable` so the log shows no model looked at it.
+ * The rules never enter or re-enter a venue.
+ */
+export function rulesOnly(input: RulesInput): RulesOutcome {
+  const fired = plainRules(input);
+  const decided = new Set(fired.decisions.map((d) => d.venueId));
+  const stays: Decision[] = input.positions
+    .filter((p) => p.open && !decided.has(p.venueId))
+    .map((p) => ({
+      venueId: p.venueId,
+      word: 'STAY' as const,
+      reason:
+        'The model did not answer, so this round ran on the plain rules alone. No rule fired: ' +
+        (p.range ? "the price is inside the position's range" : 'the position has no range to leave') +
+        (input.leash.lossStopPct === null ? ' and the loss stop is switched off.' : ' and the book is above the loss stop.'),
+      kind: 'allocation' as const,
+      evidence: [],
+      decidedBy: byRule('model-unavailable'),
+    }));
+  return { ...fired, decisions: [...fired.decisions, ...stays] };
+}
