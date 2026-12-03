@@ -50,6 +50,15 @@ describe('an alarm', () => {
     await h.round();
     expect(h.position().open).toBe(false);
 
+    // One hour later the model already wants back in: the wait in the thresholds (six hours) holds it.
+    h.advance(3_600_000);
+    h.drill('B', [{ id: 'early', severity: 'unusual', summary: 'USDC was unfrozen in the pool account', evidence: [{ what: 'The unfreeze transaction', url: CLEARED }] }]);
+    h.model({ word: 'RE-ENTER', kind: 'security', reason: 'The freeze was lifted on the record.', evidence: [CLEARED] });
+    const early = await h.round();
+    expect(early.moved).toEqual([]);
+    expect(h.position().open).toBe(false);
+    expect(early.notes.join('\n')).toContain('less than 6 hours ago');
+
     // Seven hours later the freeze is lifted on the record.
     h.advance(7 * 3_600_000);
     h.drill('B', [{ id: 'unfreeze', severity: 'unusual', summary: 'USDC was unfrozen in the pool account', evidence: [{ what: 'The unfreeze transaction', url: CLEARED }] }]);

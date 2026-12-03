@@ -542,6 +542,13 @@ export class Agent {
       return;
     }
     if (decision.word === 'RE-ENTER') {
+      // The policy's wait: no going back in sooner than the live version's thresholds say after a security exit.
+      const left = [...this.record.calls].reverse().find((c) => c.call.venueId === decision.venueId && c.call.kind === 'security' && (c.call.word === 'LEAVE' || c.call.word === 'PARTIAL'));
+      const waitMs = judgement.thresholds.reenterAfterHours * 3_600_000;
+      if (left && Date.parse(s.at) - Date.parse(left.ref.consensusAt) < waitMs) {
+        this.note(`the model said RE-ENTER for ${decision.venueId}, but call #${left.call.seq} took money out on a security reason less than ${judgement.thresholds.reenterAfterHours} hours ago; nothing moves`);
+        return;
+      }
       const target = allocation.targets.find((t) => t.venueId === decision.venueId);
       if (!target || target.changeUsd < parts.tune.minMoveUsd) {
         this.note(`the model said RE-ENTER for ${decision.venueId}, but the allocator has no room there (${target?.why ?? 'no target'}); nothing moves`);
@@ -776,17 +783,26 @@ export class Agent {
     if (!target || !ref || !(target.changeUsd > 0)) return [];
     const { usdc, whbar } = NETWORKS[this.parts.network].tokens;
     const give: TokenAmount[] = [];
-    let left = target.changeUsd;
+    const gap = target.changeUsd;
     const idleUsd = Number(s.idleUsdc) / 1e6;
-    const fromUsdc = Math.min(left, idleUsd);
-    if (ref.tokens.includes(usdc) && fromUsdc >= 0.01) {
+    const hbarUsd = ref.tokens.includes(whbar) ? (Number(s.bookHbar) / TINYBAR) * s.hbarUsd : 0;
+    const hasUsdc = ref.tokens.includes(usdc);
+    // A pool of USDC and HBAR takes both. When the book holds both, each pays about half, so that no swap
+    // (and no swap fee) is needed; what one side cannot cover, the other does.
+    const half = gap / 2;
+    const hbarShare = hasUsdc ? Math.min(half, hbarUsd) : Math.min(gap, hbarUsd);
+    let fromUsdc = hasUsdc ? Math.min(gap - hbarShare, idleUsd) : 0;
+    // When the book's HBAR nearly covers its half, the same value goes in on both sides and the last few
+    // cents wait, rather than paying for a swap to place them.
+    if (hasUsdc && hbarShare < half && hbarShare >= 0.8 * half) fromUsdc = Math.min(fromUsdc, hbarShare);
+    const fromHbar = Math.min(gap - fromUsdc, hbarUsd);
+    if (fromUsdc >= 0.01) {
       // Never a fraction of a cent above what is held.
       const amount = usdcAmount(this.parts.network, fromUsdc).amount;
       give.push({ token: usdc, amount: amount > s.idleUsdc ? s.idleUsdc : amount });
-      left -= fromUsdc;
     }
-    if (ref.tokens.includes(whbar) && left > 0.005 && s.bookHbar > 0n) {
-      const wanted = BigInt(Math.floor((left / s.hbarUsd) * TINYBAR));
+    if (fromHbar > 0.005 && s.bookHbar > 0n) {
+      const wanted = BigInt(Math.floor((fromHbar / s.hbarUsd) * TINYBAR));
       give.push({ token: NATIVE, amount: wanted > s.bookHbar ? s.bookHbar : wanted });
     }
     return give.filter((g) => g.amount > 0n);
