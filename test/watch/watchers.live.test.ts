@@ -36,6 +36,15 @@ describe('watchers on real mainnet records', () => {
     expect(out.filter((s) => s.severity === 'alarm')).toEqual([]);
   }, WAIT);
 
+  it('reads the real USDC key rotation of 29 Aug 2024 as a key change with no fewer signers', async () => {
+    const target = await targetOf('0.0.3964804');
+    const out = await tokenAdminWatcher(readers.mirror, [target]).poll({ since: '2024-08-29T18:00:00Z', until: '2024-08-29T18:10:00Z' });
+    expect(out).toHaveLength(1);
+    expect(out[0]!.id).toBe('token-admin:1724954703.071334003:hedera:saucerswap-v2:0.0.3964804');
+    expect(out[0]!.severity).toBe('unusual');
+    expect(out[0]!.summary).toContain('admin: 2-of-3 keys -> 2-of-4 keys');
+  }, WAIT);
+
   it('calls routine unwrap wipes routine', async () => {
     // 3 Dec 2026, 20:10-20:20 UTC: two wipes of HTS-WBTC, both from other accounts (unwraps).
     const target = await targetOf('0.0.10092996');
