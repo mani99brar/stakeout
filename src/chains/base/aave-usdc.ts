@@ -3,7 +3,9 @@
 // SWITCHED OFF BY DEFAULT. Reads always work. `execute` refuses unless the adapter was constructed with
 // `enabled: true`. The owner turns it on in three steps: sign a leash whose `allowedVenues` lists
 // "base:aave-v3:USDC", fund the agent's Base address with USDC and a little ETH for fees, then
-// construct the adapter with `enabled: true` and that wallet as `signer`.
+// construct the adapter with `enabled: true` and that wallet as `signer`. The wallet is built only when
+// mainnet is selected (STAKEOUT_NETWORK=mainnet, see provider.ts), and it must be connected through the
+// same provider object the adapter reads from.
 //
 // What it can do with money, and nothing else:
 //   enter  - approve the exact amount of USDC to the Aave pool, then supply it for the signer's own address
