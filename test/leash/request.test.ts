@@ -108,6 +108,18 @@ describe('a leash request', () => {
     expect(() => buildLeashRequest(leash(), wish({ maxTotalUsd: 900, promise: { kind: 'drawdown-under-pct', pct: 0, withinHours: 72 } }), { now: AT })).toThrow(LeashRequestError);
   });
 
+  it('never has a challenge period shorter than four hours, and a longer one gets its own id', () => {
+    const w = wish({ maxTotalUsd: 900 });
+    expect(() => buildLeashRequest(leash(), w, { now: AT, challengeHours: 1 / 3600 })).toThrow(/cannot be shorter/);
+    expect(() => buildLeashRequest(leash(), w, { now: AT, challengeHours: 3.99 })).toThrow(LeashRequestError);
+    expect(() => buildLeashRequest(leash(), w, { now: AT, challengeHours: Number.NaN })).toThrow(LeashRequestError);
+    expect(() => buildLeashRequest(leash(), w, { now: AT, challengeHours: Infinity })).toThrow(LeashRequestError);
+    const standard = buildLeashRequest(leash(), w, { now: AT });
+    const longer = buildLeashRequest(leash(), w, { now: AT, challengeHours: 8 });
+    expect(longer.challengeEndsAt).toBe('2026-12-04T18:00:00.000Z');
+    expect(longer.id).not.toBe(standard.id);
+  });
+
   it('gives the same id for the same request and another id for another', () => {
     const a = buildLeashRequest(leash(), wish({ maxTotalUsd: 900 }), { now: AT });
     const b = buildLeashRequest(leash(), wish({ maxTotalUsd: 900 }), { now: AT });
@@ -162,6 +174,20 @@ describe('the promise', () => {
     expect(parsePromise('promise/v1 kind=no-loss-stop within-hours=-5')).toBeNull();
     expect(parsePromise('promise/v1 kind=trust-me within-hours=5')).toBeNull();
     expect(parsePromise('promise/v1 kind=no-loss-stop within-hours=5 within-hours=500')).toBeNull();
+  });
+
+  it('is refused when a number in it would be written as zero, so every promise posted can be read back', () => {
+    expect(() => renderPromise({ kind: 'no-loss-stop', withinHours: 0.0000004 })).toThrow(LeashRequestError);
+    expect(() => renderPromise({ kind: 'fees-at-least-usd', usd: 0.0000001, withinHours: 24 })).toThrow(LeashRequestError);
+    const fine: LeashPromise = { kind: 'no-loss-stop', withinHours: 0.5 };
+    expect(parsePromise(renderPromise(fine))).toEqual(fine);
+  });
+
+  it('is not read back when its plain words say something else than its coded part', () => {
+    const honest = renderPromise({ kind: 'drawdown-under-pct', pct: 4, withinHours: 72 });
+    expect(parsePromise(honest)).not.toBeNull();
+    expect(parsePromise(honest.replace('will not fall 4%', 'will not fall 40%'))).toBeNull();
+    expect(parsePromise(honest.split(' | ')[0] + ' | I promise nothing at all.')).toBeNull();
   });
 
   it('no loss stop: broken the moment it fires, kept when the window ends without it', () => {

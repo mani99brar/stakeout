@@ -18,7 +18,12 @@ export type LeashPromise =
   | { kind: 'fees-at-least-usd'; usd: number; withinHours: number } // fees earned reach this much
   | { kind: 'data-spend-at-most-usd-per-day'; usd: number; withinHours: number }; // no day's spend on paid data passes this
 
-/** What public records show since the request came into force. */
+/**
+ * What public records show for the promise's own window: from the moment the request came into force until
+ * the window ended, or until now while it is still running. Whoever fills this in must leave out everything
+ * after the window's end. A loss stop that fires later does not break the promise, and fees earned later do
+ * not keep it; checkPromise cannot tell early from late in a total, so it trusts these numbers to stop there.
+ */
 export interface PromiseFacts {
   hoursSinceInForce: number;
   lossStopFired: boolean;
@@ -31,12 +36,19 @@ const PROMISE_TAG = 'promise/v1';
 const MAX_WINDOW_HOURS = 24 * 90;
 const n = (x: number): string => String(+x.toFixed(6));
 
+// Numbers are judged as they will be written (six decimals), so a promise that passes here reads back the same.
+const written = (x: number): number => (typeof x === 'number' && Number.isFinite(x) ? Number(n(x)) : NaN);
+
 function promiseProblem(p: LeashPromise): string | undefined {
-  if (!(p.withinHours > 0) || !(p.withinHours <= MAX_WINDOW_HOURS)) return 'the promise needs a window between 0 and ' + MAX_WINDOW_HOURS + ' hours';
+  const hours = written(p.withinHours);
+  if (!(hours > 0) || !(hours <= MAX_WINDOW_HOURS)) return 'the promise needs a window between 0 and ' + MAX_WINDOW_HOURS + ' hours';
   if (p.kind === 'no-loss-stop') return undefined;
-  if (p.kind === 'drawdown-under-pct') return p.pct > 0 && p.pct <= 100 ? undefined : 'the drawdown promise needs a percent above 0 and at most 100';
+  if (p.kind === 'drawdown-under-pct') {
+    const pct = written(p.pct);
+    return pct > 0 && pct <= 100 ? undefined : 'the drawdown promise needs a percent above 0 and at most 100';
+  }
   if (p.kind === 'fees-at-least-usd' || p.kind === 'data-spend-at-most-usd-per-day') {
-    return p.usd > 0 && Number.isFinite(p.usd) ? undefined : 'the promise needs a dollar amount above 0';
+    return written(p.usd) > 0 ? undefined : 'the promise needs a dollar amount above 0';
   }
   return 'the promise is of an unknown kind';
 }
@@ -60,8 +72,12 @@ export function renderPromise(p: LeashPromise): string {
   }
 }
 
-/** Reads a rendered promise back. Returns null for anything that is not one. */
+/**
+ * Reads a rendered promise back. Returns null for anything that is not one, and for a line whose plain words
+ * are not exactly the ones renderPromise writes for its coded part: people and code must read the same promise.
+ */
 export function parsePromise(text: string): LeashPromise | null {
+  if (typeof text !== 'string') return null;
   const head = text.split(' | ')[0] ?? '';
   const parts = head.trim().split(/\s+/);
   if (parts[0] !== PROMISE_TAG) return null;
@@ -90,7 +106,8 @@ export function parsePromise(text: string): LeashPromise | null {
     default:
       return null;
   }
-  return promiseProblem(p) ? null : p;
+  if (promiseProblem(p)) return null;
+  return renderPromise(p) === text.trim() ? p : null;
 }
 
 /**
@@ -175,8 +192,12 @@ export function describeLeashChange(from: Leash, to: Leash): string[] {
 export function buildLeashRequest(current: Leash, wish: LeashWish, opts: { now: string; challengeHours?: number }): Proposal {
   const at = Date.parse(opts.now);
   if (!Number.isFinite(at)) throw new LeashRequestError('the time of the request is not a date');
+  // The period may be longer than the standard one, never shorter. Ending it early is the owner's public
+  // bypass message on the log, not something a request can ask for itself.
   const hours = opts.challengeHours ?? CHALLENGE_HOURS;
-  if (!(hours > 0)) throw new LeashRequestError('the challenge period must be longer than nothing');
+  if (!Number.isFinite(hours) || hours < CHALLENGE_HOURS) {
+    throw new LeashRequestError('the challenge period cannot be shorter than ' + CHALLENGE_HOURS + ' hours');
+  }
   const why = (wish.why ?? '').trim();
   if (!why || why.length > MAX_WHY) throw new LeashRequestError('the request needs a reason of at most ' + MAX_WHY + ' characters');
   const promise = renderPromise(wish.promise);
@@ -226,6 +247,8 @@ export function buildLeashRequest(current: Leash, wish: LeashWish, opts: { now: 
 
   const body: Proposal['body'] = { kind: 'leash', leash, why, ...(costUsdPerDay === undefined ? {} : { costUsdPerDay }) };
   const atIso = new Date(at).toISOString();
-  const id = 'leash-v' + leash.version + '-' + createHash('sha256').update(stable({ at: atIso, body, promise })).digest('hex').slice(0, 12);
-  return { id, kind: 'leash', at: atIso, challengeEndsAt: new Date(at + hours * 3_600_000).toISOString(), promise, body };
+  const challengeEndsAt = new Date(at + hours * 3_600_000).toISOString();
+  // The deadline is part of the fingerprint: two requests that differ only in when they come into force are two requests.
+  const id = 'leash-v' + leash.version + '-' + createHash('sha256').update(stable({ at: atIso, body, challengeEndsAt, promise })).digest('hex').slice(0, 12);
+  return { id, kind: 'leash', at: atIso, challengeEndsAt, promise, body };
 }
