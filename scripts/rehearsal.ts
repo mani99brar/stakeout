@@ -17,7 +17,8 @@
 //
 // A run that stops can be started again: finished steps are kept in <data>/journal.json and skipped.
 // Nothing is retried blindly: a step that failed is reported and the run stops there.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Agent, describe, type RoundReport } from '../src/app/agent.js';
@@ -54,7 +55,7 @@ setDefault('STAKEOUT_FEATURES', 'market');
 setDefault('STAKEOUT_FEE_RESERVE_HBAR', '2');
 setDefault('STAKEOUT_MIN_MOVE_USD', '1.5');
 setDefault('STAKEOUT_HOURLY_MS', String(20 * 60_000));
-setDefault('STAKEOUT_MARKET_WINDOW_SEC', '300');
+setDefault('STAKEOUT_MARKET_WINDOW_SEC', '600');
 setDefault('STAKEOUT_MARKET_CHALLENGE_SEC', '3600');
 setDefault('STAKEOUT_MARKET_COST_USD', '0.01');
 setDefault('STAKEOUT_MAX_REWARD_USD', '0.05');
@@ -101,6 +102,7 @@ interface Journal {
   startedAt: string;
   startBalances: Record<string, string>;
   done: Record<string, { at: string; out?: unknown }>;
+  started: Record<string, string>; // a step that began and did not finish: looked at by hand before it runs again
   txs: { step: string; what: string; id: string; url: string }[];
   rounds: { step: string; at: string; said: string[]; moved: string[]; modelCalls: number; notes: string[] }[];
   modelCalls: number;
@@ -109,8 +111,17 @@ mkdirSync(dataDir, { recursive: true });
 const journalFile = join(dataDir, 'journal.json');
 const journal: Journal = existsSync(journalFile)
   ? (JSON.parse(readFileSync(journalFile, 'utf8')) as Journal)
-  : { startedAt: new Date().toISOString(), startBalances: {}, done: {}, txs: [], rounds: [], modelCalls: 0 };
+  : { startedAt: new Date().toISOString(), startBalances: {}, done: {}, started: {}, txs: [], rounds: [], modelCalls: 0 };
 const save = (): void => writeFileSync(journalFile, JSON.stringify(journal, null, 2) + '\n');
+journal.started ??= {};
+for (const [flag, finish] of [['--clear', false], ['--done', true]] as const) {
+  const i = process.argv.indexOf(flag);
+  const name = i >= 0 ? process.argv[i + 1] : undefined;
+  if (!name) continue;
+  delete journal.started[name];
+  if (finish) journal.done[name] = { at: new Date().toISOString() };
+  save();
+}
 const txUrl = (id: string): string => `${cfg.hashscan}/transaction/${id}`;
 const noteTx = (step: string, what: string, id: string): void => {
   journal.txs.push({ step, what, id, url: txUrl(id) });
@@ -168,7 +179,7 @@ for (const [what, who, cost] of EXPECTED) console.log(`  ${cost.toFixed(2).padSt
 console.log(`  ${total.toFixed(2).padStart(5)} HBAR  in all, against a limit of ${hbar(BUDGET_TINYBAR)}`);
 const tiny = (n: number): bigint => BigInt(Math.round(n * 1e8));
 const after = { agent: before.agent + tiny(TOP_UP.fromOwner + TOP_UP.fromSecondBettor), owner: before.owner - tiny(TOP_UP.fromOwner), bettor1: before.bettor1, bettor2: before.bettor2 - tiny(TOP_UP.fromSecondBettor) };
-const topUpDone = journal.done['fund'] !== undefined;
+const topUpDone = journal.done['fund-from-bettor'] !== undefined;
 let fits = total * 1e8 <= Number(BUDGET_TINYBAR);
 for (const role of Object.keys(signers) as (keyof typeof signers)[]) {
   const have = topUpDone ? before[role] : after[role];
@@ -189,17 +200,29 @@ if (planOnly) {
 }
 save();
 
-/** Runs a step once. A finished step is skipped on a later run. */
-async function step<T>(name: string, run: () => Promise<T>): Promise<T> {
+/**
+ * Runs a step once. A finished step is skipped on a later run. A step that sends a transaction is marked
+ * as started before it sends: if the run dies inside it, the next run refuses to send it again until a
+ * person has looked at the chain and passed --clear <step> (it did not land) or --done <step> (it did).
+ */
+async function step<T>(name: string, run: () => Promise<T>, opts: { sends?: boolean } = {}): Promise<T> {
   const had = journal.done[name];
   if (had) {
     say(`STEP ${name}: already done at ${had.at}`);
     return had.out as T;
   }
+  if (opts.sends && journal.started[name]) {
+    throw new Error(`step "${name}" began at ${journal.started[name]} and did not finish. Look at the accounts on HashScan, then run again with --clear ${name} if nothing landed, or --done ${name} if it did.`);
+  }
   const spent = await spentSoFar();
   if (spent > BUDGET_TINYBAR) throw new Error(`${hbar(spent)} spent, past the limit of ${hbar(BUDGET_TINYBAR)}: stopping before "${name}"`);
   say(`STEP ${name} (spent so far ${hbar(spent)}, model calls ${journal.modelCalls})`);
+  if (opts.sends) {
+    journal.started[name] = new Date().toISOString();
+    save();
+  }
   const out = await run();
+  delete journal.started[name];
   journal.done[name] = { at: new Date().toISOString(), ...(out === undefined ? {} : { out }) };
   save();
   return out;
@@ -208,13 +231,15 @@ async function step<T>(name: string, run: () => Promise<T>): Promise<T> {
 const tsx = (script: string, args: string[], env: Record<string, string> = {}): string =>
   execFileSync('npx', ['tsx', script, ...args], { encoding: 'utf8', env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'] });
 
+// The same, without stopping this process: the shop served from here must keep answering while its buyer runs.
+const tsxAsync = async (script: string, args: string[], env: Record<string, string> = {}): Promise<string> =>
+  (await promisify(execFile)('npx', ['tsx', script, ...args], { encoding: 'utf8', env: { ...process.env, ...env }, timeout: 180_000 })).stdout;
+
 // ---------- setting up: money, topics, the judgement, the market ----------
 
-await step('fund', async () => {
-  // HBAR for the agent's fees, moved with the funding script. The names are keyring entry names.
-  console.log(tsx('scripts/testnet-fund.ts', [KEY_NAMES.owner, `${KEY_NAMES.agent}=${TOP_UP.fromOwner}`]));
-  console.log(tsx('scripts/testnet-fund.ts', [bettorKeys[1]!, `${KEY_NAMES.agent}=${TOP_UP.fromSecondBettor}`]));
-});
+// HBAR for the agent's fees, moved with the funding script, one transfer a step. The names are keyring entry names.
+await step('fund-from-owner', async () => void console.log(tsx('scripts/testnet-fund.ts', [KEY_NAMES.owner, `${KEY_NAMES.agent}=${TOP_UP.fromOwner}`])), { sends: true });
+await step('fund-from-bettor', async () => void console.log(tsx('scripts/testnet-fund.ts', [bettorKeys[1]!, `${KEY_NAMES.agent}=${TOP_UP.fromSecondBettor}`])), { sends: true });
 
 const topics = await step('topics', async () => {
   const record = readTopicRecord('testnet', dataDir) ?? (await createTopics(signers.agent, dataDir));
@@ -249,7 +274,7 @@ const marketId = await step('market', async () => {
   const tx = /deploy tx\s+(0x[0-9a-f]{64})/.exec(out)?.[1];
   if (tx) noteTx('market', `market contract ${id} deployed`, tx);
   return id;
-});
+}, { sends: true });
 process.env.STAKEOUT_MARKET_CONTRACT = marketId;
 process.env.STAKEOUT_OWNER_ACCOUNT = ids.owner;
 process.env.STAKEOUT_ARBITRATOR_ACCOUNT = ids.owner;
@@ -384,7 +409,13 @@ try {
         evidence: [{ what: 'The pool account on HashScan', url: poolLink }],
       },
     ];
-    for (const claim of claims) {
+    // A run that stopped after the question went out picks it up from the log instead of asking again.
+    await agent.start();
+    const open = agent.market.openForBrain()[0];
+    if (open) return open;
+    const attempt = Date.now().toString(36);
+    for (const base of claims) {
+      const claim = { ...base, id: `${base.id}-${attempt}` };
       drill('rehearsal: an unconfirmed claim the model cannot settle from the record', [claim]);
       const report = await round('unsure');
       const asked = report.said.flatMap((m) => (m.type === 'question' ? [m.question] : []))[0];
@@ -400,12 +431,25 @@ try {
   if (question) {
     const key = questionKey(question);
     // ---------- 6. two bets, from two outside accounts ----------
-    await step('bets', async () => {
+    const reader = marketReader(signers.bettor1.evm.provider!, marketAddress);
+    const stillOpen = async (): Promise<boolean> => {
+      const head = await signers.bettor1.evm.provider!.getBlock('latest');
+      const left = Date.parse(question.closesAt) / 1000 - (head?.timestamp ?? Date.now() / 1000);
+      if (left < 30) say(`betting closes in ${Math.floor(left)} s: too late for a bet, so none is sent (with no bets the rule forces nothing)`);
+      return left >= 30;
+    };
+    await step('bet-no', async () => {
+      if (!(await stillOpen())) return 'not sent: too close to the close';
       const no = await sendMarketCall(signers.bettor1.evm, marketAddress, 'bet', [key, false], tinybarToWei(BET.no));
-      noteTx('bets', `${ids.bettor1} bets ${hbar(BET.no)} on NO`, no.hash);
+      noteTx('bet-no', `${ids.bettor1} bets ${hbar(BET.no)} on NO`, no.hash);
+      return no.hash;
+    }, { sends: true });
+    await step('bet-yes', async () => {
+      if (!(await stillOpen())) return 'not sent: too close to the close';
       const yes = await sendMarketCall(signers.bettor2.evm, marketAddress, 'bet', [key, true], tinybarToWei(BET.yes));
-      noteTx('bets', `${ids.bettor2} bets ${hbar(BET.yes)} on YES`, yes.hash);
-    });
+      noteTx('bet-yes', `${ids.bettor2} bets ${hbar(BET.yes)} on YES`, yes.hash);
+      return yes.hash;
+    }, { sends: true });
 
     // ---------- 7. the close: the stated rule, then the answer proposed from the record ----------
     await step('close', async () => {
@@ -427,24 +471,25 @@ try {
     await step('owner-ends-market-wait', async () => {
       const tx = await sendMarketCall(signers.owner.evm, marketAddress, 'bypass', [key]);
       noteTx('owner-ends-market-wait', 'the owner ends the challenge period of the answer on the market contract', tx.hash);
-    });
+    }, { sends: true });
     await step('settle', async () => {
       drill('rehearsal: the market is settled');
       await sleep(8_000);
       await round('settle');
     });
-    await step('claims', async () => {
-      const reader = marketReader(signers.bettor1.evm.provider!, marketAddress);
-      for (const role of ['bettor1', 'bettor2'] as const) {
+    for (const role of ['bettor1', 'bettor2'] as const) {
+      await step(`claim-${role}`, async () => {
+        // The contract counts in tinybars.
         const owed = (await reader.getFunction('claimable').staticCall(key, signers[role].evmAddress)) as bigint;
         if (owed === 0n) {
-          say(`${ids[role]} has nothing to claim (it bet on the losing side)`);
-          continue;
+          say(`${ids[role]} has nothing to claim (it bet on the losing side, or did not bet)`);
+          return 'nothing owed';
         }
         const tx = await sendMarketCall(signers[role].evm, marketAddress, 'claim', [key]);
-        noteTx('claims', `${ids[role]} claims ${hbar(owed / 10_000_000_000n)}`, tx.hash);
-      }
-    });
+        noteTx(`claim-${role}`, `${ids[role]} claims ${hbar(owed)}`, tx.hash);
+        return tx.hash;
+      }, { sends: true });
+    }
   }
 
   // ---------- 9. an alarm: LEAVE ----------
@@ -458,7 +503,9 @@ try {
       },
     ]);
     const report = await round('alarm');
-    if (!saidCall(report, 'LEAVE')) throw new Error('the alarm did not lead to LEAVE; stopping to look');
+    const stillIn = report.moved.length === 0 && (await agent.venues.adapter(venueId)?.readPosition(ids.agent))?.open === true;
+    if (!saidCall(report, 'LEAVE') && stillIn) throw new Error('the alarm did not lead to LEAVE while money was still in the pool; stopping to look');
+    return { leave: saidCall(report, 'LEAVE') };
   });
 
   // ---------- 10. the cause is cleared on the record: RE-ENTER ----------
@@ -471,8 +518,15 @@ try {
         evidence: [{ what: 'The pool account on HashScan', url: poolLink }],
       },
     ]);
-    const report = await round('re-enter');
-    if (!saidCall(report, 'RE-ENTER')) say('the model did not send the money back in this round; the story goes on from where the money is');
+    let report = await round('re-enter');
+    if (!saidCall(report, 'RE-ENTER')) {
+      // One more try, an "hour" later, and no more than one.
+      say('the model did not send the money back in; asking once more at the next hourly check');
+      agent.state.lastModelAt = undefined;
+      drill('rehearsal: the cause of the alarm stays cleared on the record');
+      report = await round('re-enter');
+    }
+    if (!saidCall(report, 'RE-ENTER')) say('the model did not send the money back in; the story goes on from where the money is');
     return { reentered: report.moved.some((r) => r.action === 'enter') };
   });
 
@@ -516,17 +570,18 @@ try {
     const sales: string[] = [];
     try {
       for (const [who, keyName] of [['an outside wallet', bettorKeys[0]!], ['a team wallet', bettorKeys[1]!]] as const) {
-        const out = tsx('scripts/shop-buy.ts', ['--seller', ids.agent, '--shop', `http://127.0.0.1:${port}`, '--venue', venueId], { STAKEOUT_AGENT_KEY: keyName });
+        const out = await tsxAsync('scripts/shop-buy.ts', ['--seller', ids.agent, '--shop', `http://127.0.0.1:${port}`, '--venue', venueId], { STAKEOUT_AGENT_KEY: keyName });
         console.log(out);
         sales.push(`${who}: ${out.split('\n').filter((l) => /hashscan|paid|tx/i.test(l)).join(' | ')}`);
       }
     } finally {
+      await shop.idle();
       await served.stop();
     }
     const booked = parts.books!.all().filter((l) => l.counterparty === ids.bettor1 || l.counterparty === ids.bettor2);
     for (const l of booked) if (l.txId) noteTx('shop', `shop sale booked as ${l.side}/${l.source} from ${l.counterparty}`, l.txId.replace('@', '-').replace(/\.(\d+)$/, '-$1'));
     return { sales, booked: booked.map((l) => `${l.counterparty}: ${l.side}/${l.source}`) };
-  });
+  }, { sends: true });
 
   // ---------- 14. an heir on a short ghost run, ended by the owner ----------
   const runId = await step('ghost-start', async () => {

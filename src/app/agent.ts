@@ -522,12 +522,12 @@ export class Agent {
     this.note(`asking the model (${why})`);
     let mode: 'screen' | 'review' = 'screen';
     let decision: BrainDecision = await brain.screen(input);
-    this.report.modelCalls += 1;
     if (decision.needsDeepReview) {
       mode = 'review';
       decision = await brain.review(input);
-      this.report.modelCalls += 1;
     }
+    // Every start of the model's CLI counts, a second try inside one check included.
+    this.report.modelCalls += traces.reduce((n, t) => n + Math.max(1, t.attempts), 0);
     for (const t of traces) await this.upkeep.bookModelCall(s, t);
     this.state.lastModelAt = s.at;
     this.state.lastModelPrint = print;
@@ -976,12 +976,14 @@ export class Agent {
   /** The question a round's model call may open, as the brain and the market both read it. */
   questionFrom(s: Situation, decision: BrainDecision, seq: number): Question | null {
     if (!decision.ask || !decision.askPlan?.worthAsking) return null;
-    const closes = Math.floor((Date.parse(s.at) + this.parts.tune.marketWindowMs) / 1000) * 1000;
+    // The window runs from now, not from the start of the round: reading, grading and the model took time.
+    const opens = this.parts.now();
+    const closes = Math.floor((opens.getTime() + this.parts.tune.marketWindowMs) / 1000) * 1000;
     return {
       id: `q${seq}-${s.at.slice(0, 19).replace(/[-:T]/g, '')}`,
       venueId: decision.venueId,
       text: decision.ask.text,
-      opensAt: s.at,
+      opensAt: opens.toISOString(),
       closesAt: new Date(closes).toISOString(),
       settlesBy: decision.ask.settlesBy,
       holdingCall: 'PARTIAL',
