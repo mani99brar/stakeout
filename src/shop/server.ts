@@ -198,6 +198,8 @@ export function createShop(deps: ShopDeps): Shop {
       }
       settled.delete(header);
       const { sale } = entry;
+      // A paid answer belongs to the request that paid for it; no cache in between may hand it on.
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
         ...build(res, now().toISOString()),
         payment: { transaction: sale.txId, payer: sale.payer ?? null, network: caip, url: txUrl(network, sale.txId) },

@@ -122,6 +122,8 @@ describe('paid routes', () => {
     });
     expect(body.evidence).toHaveLength(1);
     expect(res.headers.get('payment-response')).toBeTruthy();
+    // The payment layer adds "private"; the shop adds "no-store" itself.
+    expect(res.headers.get('cache-control')).toBe('no-store, private');
 
     expect(r.ledger.balances.get(SELLER)).toBe(PRICE.amount);
     expect(r.ledger.balances.get(r.buyer.accountId)).toBe(1_000_000_000n - PRICE.amount);
