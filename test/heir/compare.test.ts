@@ -134,6 +134,21 @@ describe('comparing two versions over a run', () => {
     expect(c.proposal).toBeNull();
   });
 
+  it('never puts forward a candidate that left a case unanswered, even when its score is higher', async () => {
+    const log = new FakeLog();
+    const clock = clockAt(START);
+    const failing = new FakeBrain(candidate, () => {
+      throw new Error('down');
+    });
+    const run = new GhostRun({ runId: 'run-10', live: live.config, candidate, candidateBrain: failing, log, now: clock.now, durationMs: 1000 });
+    // The live version raises a false alarm (-8). Saying nothing costs less (-5), and must still not win.
+    await run.observe(inputAt(START), liveDecision('LEAVE'), 'screen');
+    clock.advance(1000);
+    const c = await compareVersions({ run, outcomes: async () => quiet, now: clock.now });
+    expect(c).toMatchObject({ scoreFrom: -8, scoreTo: -5, better: false, proposal: null });
+    expect(c.unanswered).toEqual([{ id: 'live:1', why: 'no answer: down' }]);
+  });
+
   it('uses the scorer it is handed', async () => {
     const { run, source, clock } = await runOf(['STAY'], ['LEAVE'], [drain]);
     clock.advance(60_000);
@@ -216,5 +231,7 @@ describe('whose judgement is compared', () => {
     const c = await oneCase(liveDecision('STAY'), { word: 'LEAVE', decidedBy: { by: 'rule', rule: 'model-unavailable' } });
     expect(c.scored).toEqual(['live:1']);
     expect(c.scoreTo).toBe(-5); // not the 199 a LEAVE would have earned
+    expect(c.unanswered).toEqual([{ id: 'live:1', why: 'it fell back to a plain rule (model-unavailable)' }]);
+    expect(c.proposal).toBeNull();
   });
 });

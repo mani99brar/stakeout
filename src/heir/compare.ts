@@ -91,9 +91,10 @@ export interface Comparison {
   scored: string[]; // ids of the cases both scores cover, in order
   leftOut: { id: string; why: string }[]; // cases that could not be scored, each with the reason
   pending: string[]; // those among them left out only because their outcome is not known yet
+  unanswered: { id: string; why: string }[]; // scored cases the candidate gave no judgement of its own on
   scoreFrom: number; // the live version
   scoreTo: number; // the candidate
-  better: boolean; // the candidate scored strictly higher
+  better: boolean; // the candidate answered every scored case itself and scored strictly higher
   handover: Handover;
   proposal: Proposal | null; // present only when the candidate is better
 }
@@ -110,6 +111,8 @@ export interface CompareOptions {
 
 /**
  * Scores both versions over the run and, if the candidate is strictly better, drafts the handover proposal.
+ * A candidate that left any scored case unanswered is never put forward, whatever the scores say: on a case
+ * where acting cost money, saying nothing can outscore a wrong answer, and silence must not win a trial.
  *
  * A case counts only if both answers are on the public log, the live version's own answer is known (not a
  * plain rule's) and its outcome is known. A case the candidate failed to answer still counts, against the candidate. The trial's
@@ -126,6 +129,7 @@ export async function compareVersions(opts: CompareOptions): Promise<Comparison>
   const counted: TrialCase[] = [];
   const leftOut: Comparison['leftOut'] = [];
   const pending: string[] = [];
+  const unanswered: Comparison['unanswered'] = [];
   for (const c of run.cases()) {
     if (c.unpublished !== undefined) {
       leftOut.push({ id: c.id, why: c.unpublished });
@@ -153,13 +157,18 @@ export async function compareVersions(opts: CompareOptions): Promise<Comparison>
     from.push({ caseId: c.id, input: c.input, decision: c.live, outcome });
     // A candidate that fell back to a rule gave no judgement of its own; that counts as no answer, so a
     // version cannot duck a hard case by failing to answer it.
-    to.push({ caseId: c.id, input: c.input, decision: c.candidate?.decidedBy.by === 'model' ? c.candidate : null, outcome });
+    const own = c.candidate?.decidedBy.by === 'model' ? c.candidate : null;
+    if (own === null) {
+      const rule = c.candidate?.decidedBy.by === 'rule' ? c.candidate.decidedBy.rule : null;
+      unanswered.push({ id: c.id, why: rule !== null ? `it fell back to a plain rule (${rule})` : (c.candidateFault ?? 'no answer recorded') });
+    }
+    to.push({ caseId: c.id, input: c.input, decision: own, outcome });
   }
 
   const scoreFrom = await scorer(from);
   const scoreTo = await scorer(to);
   if (!Number.isFinite(scoreFrom) || !Number.isFinite(scoreTo)) throw new Error('the scorer returned something that is not a number');
-  const better = counted.length > 0 && scoreTo > scoreFrom;
+  const better = counted.length > 0 && unanswered.length === 0 && scoreTo > scoreFrom;
 
   const handover: Handover = {
     at: now.toISOString(),
@@ -183,7 +192,7 @@ export async function compareVersions(opts: CompareOptions): Promise<Comparison>
       }
     : null;
 
-  return { runId: run.runId, scored: counted.map((c) => c.id), leftOut, pending, scoreFrom, scoreTo, better, handover, proposal };
+  return { runId: run.runId, scored: counted.map((c) => c.id), leftOut, pending, unanswered, scoreFrom, scoreTo, better, handover, proposal };
 }
 
 /** Posts the proposal, which opens its challenge period. Returns null when there is nothing to propose. */
