@@ -6,7 +6,8 @@ pragma solidity 0.8.28;
 ///
 /// How one question runs:
 ///   1. The agent opens it and pays a reward into the winners' pot.
-///   2. Anyone except the agent bets YES or NO until `closesAt`.
+///   2. Anyone except the agent bets YES or NO until `closesAt`. Each bet is at least the
+///      question's smallest bet and at most its largest; the agent sets both when it opens.
 ///   3. After `closesAt` the agent proposes an answer: YES, NO or VOID.
 ///   4. A challenge period runs. Anyone may challenge the proposal while it runs.
 ///      - Unchallenged: once the period ends, anyone may finalize the proposed answer.
@@ -25,6 +26,14 @@ pragma solidity 0.8.28;
 ///     bets at all): every bet is refunded and the reward returns to the agent. There is
 ///     no winner to pay, and the losers' money is not kept.
 ///   - The answer is VOID: every bet is refunded and the reward returns to the agent.
+///
+/// What the reward does not buy. The reward goes to whoever is on the winning side, whatever
+/// they knew. A bettor alone in a market cannot lose: right, they take the whole reward;
+/// wrong, nobody won and they are refunded. One account that bets on both sides of an
+/// otherwise empty market always wins and tells the agent nothing. The smallest bet does not
+/// change this for a bettor who stays alone. It sets what such a bettor must lock up until the
+/// question settles, and so what they lose as soon as someone better informed bets against
+/// them. The agent should set it, and the reward, with that in mind.
 ///
 /// Stalled questions. If the agent proposes nothing for `ANSWER_WINDOW` after betting closes,
 /// or the arbitrator rules nothing for `RULING_WINDOW` after a challenge, anyone may call
@@ -101,13 +110,22 @@ contract UnsureMarket {
     address public immutable owner;
 
     mapping(bytes32 questionId => Question) public questions;
+    /// @notice The least one bet on a question may be. Set when the question opens and never changed.
+    mapping(bytes32 questionId => uint256) public minBetOf;
     mapping(bytes32 questionId => mapping(address account => uint256)) public yesStake;
     mapping(bytes32 questionId => mapping(address account => uint256)) public noStake;
     mapping(bytes32 questionId => mapping(address account => bool)) public claimed;
 
     uint256 private _lock = 1;
 
-    event Opened(bytes32 indexed questionId, uint64 closesAt, uint64 challengePeriod, uint256 maxBet, uint256 reward);
+    event Opened(
+        bytes32 indexed questionId,
+        uint64 closesAt,
+        uint64 challengePeriod,
+        uint256 minBet,
+        uint256 maxBet,
+        uint256 reward
+    );
     event BetPlaced(
         bytes32 indexed questionId, address indexed bettor, bool yes, uint256 amount, uint256 yesPot, uint256 noPot
     );
@@ -130,6 +148,7 @@ contract UnsureMarket {
     error BadCloseTime();
     error BadChallengePeriod();
     error BadMaxBet();
+    error BadMinBet();
     error AgentCannotBet();
     error BettingClosed();
     error BettingStillOpen();
@@ -171,8 +190,9 @@ contract UnsureMarket {
     /// @param questionId Chosen by the agent; each id can be used once.
     /// @param closesAt Unix time when betting ends. It cannot be changed afterwards.
     /// @param challengePeriod Seconds a proposed answer can be challenged.
+    /// @param minBet The least one bet may be: at least 1 and at most `maxBet`. It cannot be changed afterwards.
     /// @param maxBet The most one bet may be.
-    function open(bytes32 questionId, uint64 closesAt, uint64 challengePeriod, uint256 maxBet)
+    function open(bytes32 questionId, uint64 closesAt, uint64 challengePeriod, uint256 minBet, uint256 maxBet)
         external
         payable
         onlyAgent
@@ -183,25 +203,27 @@ contract UnsureMarket {
         if (closesAt <= block.timestamp || closesAt > block.timestamp + MAX_WINDOW) revert BadCloseTime();
         if (challengePeriod == 0 || challengePeriod > MAX_WINDOW) revert BadChallengePeriod();
         if (maxBet == 0) revert BadMaxBet();
+        if (minBet == 0 || minBet > maxBet) revert BadMinBet();
 
         q.closesAt = closesAt;
         q.challengePeriod = challengePeriod;
         q.phase = Phase.OPEN;
+        minBetOf[questionId] = minBet;
         q.maxBet = maxBet;
         q.reward = msg.value;
-        emit Opened(questionId, closesAt, challengePeriod, maxBet, msg.value);
+        emit Opened(questionId, closesAt, challengePeriod, minBet, maxBet, msg.value);
     }
 
     // ---------- anyone but the agent bets ----------
 
     /// @notice Bets the value sent on YES (`yes` = true) or NO. An account may bet more than once and on both sides.
-    /// @dev The cap is per bet, not per account: it limits one transaction, not one bettor.
+    /// @dev Both limits are per bet, not per account: they bound one transaction, not one bettor.
     function bet(bytes32 questionId, bool yes) external payable nonReentrant {
         Question storage q = questions[questionId];
         if (q.phase != Phase.OPEN) revert WrongPhase(q.phase);
         if (block.timestamp >= q.closesAt) revert BettingClosed();
         if (msg.sender == agent) revert AgentCannotBet();
-        if (msg.value == 0 || msg.value > q.maxBet) revert BadAmount();
+        if (msg.value < minBetOf[questionId] || msg.value > q.maxBet) revert BadAmount();
 
         if (yes) {
             q.yesPot += msg.value;

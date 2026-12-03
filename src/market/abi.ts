@@ -10,6 +10,7 @@ export const MARKET_ABI = [
   'function agent() view returns (address)',
   'function arbitrator() view returns (address)',
   'function owner() view returns (address)',
+  'function minBetOf(bytes32 questionId) view returns (uint256)',
   'function questions(bytes32 questionId) view returns (uint64 closesAt, uint64 challengePeriod, uint64 challengeEndsAt, uint64 challengedAt, uint8 phase, uint8 answer, bool refunded, uint256 maxBet, uint256 reward, uint256 yesPot, uint256 noPot, uint256 paidOut)',
   'function yesStake(bytes32 questionId, address account) view returns (uint256)',
   'function noStake(bytes32 questionId, address account) view returns (uint256)',
@@ -18,7 +19,7 @@ export const MARKET_ABI = [
   'function impliedYesBps(bytes32 questionId) view returns (uint256)',
   'function claimable(bytes32 questionId, address account) view returns (uint256)',
 
-  'function open(bytes32 questionId, uint64 closesAt, uint64 challengePeriod, uint256 maxBet) payable',
+  'function open(bytes32 questionId, uint64 closesAt, uint64 challengePeriod, uint256 minBet, uint256 maxBet) payable',
   'function bet(bytes32 questionId, bool yes) payable',
   'function proposeAnswer(bytes32 questionId, uint8 answer)',
   'function challenge(bytes32 questionId)',
@@ -28,7 +29,7 @@ export const MARKET_ABI = [
   'function expire(bytes32 questionId)',
   'function claim(bytes32 questionId)',
 
-  'event Opened(bytes32 indexed questionId, uint64 closesAt, uint64 challengePeriod, uint256 maxBet, uint256 reward)',
+  'event Opened(bytes32 indexed questionId, uint64 closesAt, uint64 challengePeriod, uint256 minBet, uint256 maxBet, uint256 reward)',
   'event BetPlaced(bytes32 indexed questionId, address indexed bettor, bool yes, uint256 amount, uint256 yesPot, uint256 noPot)',
   'event AnswerProposed(bytes32 indexed questionId, uint8 answer, uint64 challengeEndsAt)',
   'event Challenged(bytes32 indexed questionId, address indexed challenger)',
@@ -49,6 +50,7 @@ export const MARKET_ABI = [
   'error BadCloseTime()',
   'error BadChallengePeriod()',
   'error BadMaxBet()',
+  'error BadMinBet()',
   'error AgentCannotBet()',
   'error BettingClosed()',
   'error BettingStillOpen()',

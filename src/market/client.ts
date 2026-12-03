@@ -6,8 +6,8 @@
 //
 // Units. Every amount is a bigint in tinybars (1 HBAR = 100,000,000). The one exception is the value
 // attached to a transaction on the JSON-RPC wire, which Hedera's relay expects in weibars (18 decimals).
-// This file converts once, in `open`, and nowhere else: the `maxBet` argument and every pot read back
-// are tinybars.
+// This file converts once, in `open`, and nowhere else: the `minBet` and `maxBet` arguments and every
+// pot read back are tinybars.
 import { keccak256, toUtf8Bytes } from 'ethers';
 import { tinybarToWei } from '../config.js';
 import type { Evidence, Proposal, Question } from '../types.js';
@@ -33,7 +33,8 @@ export interface OnChainQuestion {
    * winners were paid, and the reward with them, also when only the winning side was bet on.
    */
   refunded: boolean;
-  maxBet: bigint;
+  minBet: bigint; // the least one bet may be
+  maxBet: bigint; // the most one bet may be
   reward: bigint;
   yesPot: bigint;
   noPot: bigint;
@@ -55,11 +56,12 @@ export interface MarketPort {
   /** The question as it stood at the end of block `atBlock`, or in the node's latest state when none is given. */
   question(questionId: string, atBlock?: bigint): Promise<OnChainQuestion>;
   claimable(questionId: string, account: string): Promise<bigint>;
-  /** `valueWei` is the reward on the wire (weibars); `maxBet` is tinybars. */
+  /** `valueWei` is the reward on the wire (weibars); `minBet` and `maxBet` are tinybars. */
   open(args: {
     questionId: string;
     closesAt: bigint;
     challengePeriod: bigint;
+    minBet: bigint;
     maxBet: bigint;
     valueWei: bigint;
   }): Promise<TxRef>;
@@ -71,6 +73,12 @@ export interface MarketPort {
 /** What the agent sets when it opens a market, beyond the Question itself. */
 export interface MarketTerms {
   rewardTinybar: bigint; // what the agent adds to the winners' pot
+  /**
+   * The least one bet may be, from 1 tinybar up to `maxBetTinybar`. A bettor alone in a market cannot
+   * lose and may take the whole reward, so this is what such a bettor must at least lock up, and
+   * what one bet must put behind a YES share that forces the agent out.
+   */
+  minBetTinybar: bigint;
   maxBetTinybar: bigint; // the most one bet may be
   challengePeriodSec: number; // how long the proposed answer can be challenged
   hbarUsd: number; // the HBAR price, used only to check the reward against what the answer is worth
@@ -138,8 +146,9 @@ function ruleThreshold(question: Question): { pct: number; scaled: bigint } {
  * agent to stay or to enter; with `no-force` the agent decides by its own judgement.
  *
  * Nothing but the published question and the closing pots goes in, so no caller can soften the rule
- * after the fact. The rule binds on any pot above zero: a single tinybar on YES in an otherwise empty
- * market forces a leave.
+ * after the fact. The rule binds on any pot above zero: a single bet on YES in an otherwise empty
+ * market forces a leave. The smallest bet the market accepts (`MarketTerms.minBetTinybar`) is all
+ * that bet has to be.
  */
 export function marketVerdict(question: Question, pots: MarketPots): MarketVerdict {
   const { pct: threshold, scaled } = ruleThreshold(question);
@@ -233,6 +242,10 @@ export function createMarketClient(port: MarketPort, contract: { contractId: str
         );
       }
       if (terms.maxBetTinybar <= 0n) throw new Error('the largest bet must be above zero');
+      if (terms.minBetTinybar <= 0n) throw new Error('the smallest bet must be above zero');
+      if (terms.minBetTinybar > terms.maxBetTinybar) {
+        throw new Error(`the smallest bet (${terms.minBetTinybar} tinybars) cannot be above the largest (${terms.maxBetTinybar})`);
+      }
       if (!Number.isInteger(terms.challengePeriodSec) || terms.challengePeriodSec < 1) {
         throw new Error('the challenge period must be a whole number of seconds, at least 1');
       }
@@ -252,7 +265,8 @@ export function createMarketClient(port: MarketPort, contract: { contractId: str
         questionId: id,
         closesAt,
         challengePeriod: BigInt(terms.challengePeriodSec),
-        maxBet: terms.maxBetTinybar, // tinybars: compared with msg.value inside the EVM
+        minBet: terms.minBetTinybar, // tinybars, like the cap: both are compared with msg.value inside the EVM
+        maxBet: terms.maxBetTinybar,
         valueWei: tinybarToWei(terms.rewardTinybar), // weibars: the wire's unit for value
       });
       return {

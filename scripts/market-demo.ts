@@ -29,6 +29,7 @@ const FUND_EACH = 1n * HBAR;
 const BET_YES = (3n * HBAR) / 10n;
 const BET_NO = (2n * HBAR) / 10n;
 const REWARD = HBAR / 10n;
+const MIN_BET = HBAR / 10n;
 const MAX_BET = HBAR / 2n;
 const voidRun = process.argv.includes('--void');
 const BETTING_SEC = Number(process.env.STAKEOUT_MARKET_DEMO_BETTING_SEC ?? (voidRun ? 45 : 150));
@@ -104,7 +105,7 @@ try {
   const probeCloses = (await port.chainTime()) + 600n;
   await marketContract(agent.evm, address)
     .getFunction('open')
-    .staticCall(hexlify(randomBytes(32)), probeCloses, BigInt(CHALLENGE_SEC), MAX_BET, { value: tinybarToWei(REWARD) });
+    .staticCall(hexlify(randomBytes(32)), probeCloses, BigInt(CHALLENGE_SEC), MIN_BET, MAX_BET, { value: tinybarToWei(REWARD) });
   console.log('preflight  an open call from the agent would succeed');
 
   if (!voidRun) step('Two throwaway bettors, 1 HBAR each');
@@ -146,7 +147,13 @@ try {
     rewardUsd: 0.005, // the 0.1 HBAR reward at the $0.05 used below
   };
   // The live testnet price is not needed for a rehearsal; $0.05 is close to the network's own rate.
-  const opened = await client.open(draft, { rewardTinybar: REWARD, maxBetTinybar: MAX_BET, challengePeriodSec: CHALLENGE_SEC, hbarUsd: 0.05 });
+  const opened = await client.open(draft, {
+    rewardTinybar: REWARD,
+    minBetTinybar: MIN_BET,
+    maxBetTinybar: MAX_BET,
+    challengePeriodSec: CHALLENGE_SEC,
+    hbarUsd: 0.05,
+  });
   const question = opened.question;
   const key = questionKey(question);
   evmTxs.push({ label: 'agent opens the question', hash: opened.tx.hash });

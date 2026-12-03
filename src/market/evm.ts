@@ -180,6 +180,7 @@ export function ethersMarketPort(wallet: Wallet, address: string): MarketPort {
     async question(questionId, atBlock): Promise<OnChainQuestion> {
       // With a block given, the relay answers from the state at the end of that block.
       const at = atBlock === undefined ? [] : [{ blockTag: atBlock }];
+      const minBet = await read<bigint>('minBetOf', questionId, ...at);
       const q = await read<{
         closesAt: bigint;
         challengePeriod: bigint;
@@ -202,6 +203,7 @@ export function ethersMarketPort(wallet: Wallet, address: string): MarketPort {
         phase: phaseFromCode(q.phase),
         answer: answerFromCode(q.answer),
         refunded: q.refunded,
+        minBet,
         maxBet: q.maxBet,
         reward: q.reward,
         yesPot: q.yesPot,
@@ -214,8 +216,8 @@ export function ethersMarketPort(wallet: Wallet, address: string): MarketPort {
       return read<bigint>('claimable', questionId, account);
     },
 
-    async open({ questionId, closesAt, challengePeriod, maxBet, valueWei }) {
-      const receipt = await sendMarketCall(wallet, address, 'open', [questionId, closesAt, challengePeriod, maxBet], valueWei);
+    async open({ questionId, closesAt, challengePeriod, minBet, maxBet, valueWei }) {
+      const receipt = await sendMarketCall(wallet, address, 'open', [questionId, closesAt, challengePeriod, minBet, maxBet], valueWei);
       return { hash: receipt.hash };
     },
 

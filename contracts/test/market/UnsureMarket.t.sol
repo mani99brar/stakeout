@@ -91,12 +91,21 @@ contract UnsureMarketTest is Test {
     uint256 constant HBAR = 1e8;
     uint64 constant BETTING = 1 hours;
     uint64 constant PERIOD = 4 hours;
+    // The smallest bet most tests allow is one tinybar, so that rounding and tiny bets can be shown.
+    uint256 constant MIN_BET = 1;
     uint256 constant MAX_BET = 100 * HBAR;
     uint256 constant REWARD = 10 * HBAR;
 
     uint64 closesAt;
 
-    event Opened(bytes32 indexed questionId, uint64 closesAt, uint64 challengePeriod, uint256 maxBet, uint256 reward);
+    event Opened(
+        bytes32 indexed questionId,
+        uint64 closesAt,
+        uint64 challengePeriod,
+        uint256 minBet,
+        uint256 maxBet,
+        uint256 reward
+    );
     event BetPlaced(
         bytes32 indexed questionId, address indexed bettor, bool yes, uint256 amount, uint256 yesPot, uint256 noPot
     );
@@ -125,7 +134,7 @@ contract UnsureMarketTest is Test {
 
     function _open(bytes32 id) internal {
         vm.prank(agent);
-        market.open{value: REWARD}(id, closesAt, PERIOD, MAX_BET);
+        market.open{value: REWARD}(id, closesAt, PERIOD, MIN_BET, MAX_BET);
     }
 
     function _bet(bytes32 id, address who, bool yes, uint256 amount) internal {
@@ -203,7 +212,7 @@ contract UnsureMarketTest is Test {
 
     function test_lifecycle_winners_split_the_losing_pot_and_the_reward() public {
         vm.expectEmit(address(market));
-        emit Opened(Q, closesAt, PERIOD, MAX_BET, REWARD);
+        emit Opened(Q, closesAt, PERIOD, MIN_BET, MAX_BET, REWARD);
         _open(Q);
         assertEq(address(market).balance, REWARD);
 
@@ -295,14 +304,14 @@ contract UnsureMarketTest is Test {
     function test_open_only_by_the_agent() public {
         vm.expectRevert(UnsureMarket.NotAgent.selector);
         vm.prank(owner);
-        market.open{value: REWARD}(Q, closesAt, PERIOD, MAX_BET);
+        market.open{value: REWARD}(Q, closesAt, PERIOD, MIN_BET, MAX_BET);
     }
 
     function test_open_refuses_a_used_id() public {
         _open(Q);
         vm.expectRevert(UnsureMarket.QuestionExists.selector);
         vm.prank(agent);
-        market.open{value: REWARD}(Q, closesAt, PERIOD, MAX_BET);
+        market.open{value: REWARD}(Q, closesAt, PERIOD, MIN_BET, MAX_BET);
     }
 
     function test_open_refuses_a_used_id_even_after_it_settled() public {
@@ -310,15 +319,15 @@ contract UnsureMarketTest is Test {
         _settleUnchallenged(Q, UnsureMarket.Answer.VOID);
         vm.expectRevert(UnsureMarket.QuestionExists.selector);
         vm.prank(agent);
-        market.open{value: REWARD}(Q, uint64(block.timestamp) + 1, PERIOD, MAX_BET);
+        market.open{value: REWARD}(Q, uint64(block.timestamp) + 1, PERIOD, MIN_BET, MAX_BET);
     }
 
     function test_open_refuses_a_close_time_that_is_not_in_the_future() public {
         vm.startPrank(agent);
         vm.expectRevert(UnsureMarket.BadCloseTime.selector);
-        market.open(Q, uint64(block.timestamp), PERIOD, MAX_BET);
+        market.open(Q, uint64(block.timestamp), PERIOD, MIN_BET, MAX_BET);
         vm.expectRevert(UnsureMarket.BadCloseTime.selector);
-        market.open(Q, uint64(block.timestamp) - 1, PERIOD, MAX_BET);
+        market.open(Q, uint64(block.timestamp) - 1, PERIOD, MIN_BET, MAX_BET);
         vm.stopPrank();
     }
 
@@ -326,8 +335,8 @@ contract UnsureMarketTest is Test {
         uint64 limit = uint64(block.timestamp) + market.MAX_WINDOW();
         vm.startPrank(agent);
         vm.expectRevert(UnsureMarket.BadCloseTime.selector);
-        market.open(Q, limit + 1, PERIOD, MAX_BET);
-        market.open(Q, limit, PERIOD, MAX_BET); // the limit itself is allowed
+        market.open(Q, limit + 1, PERIOD, MIN_BET, MAX_BET);
+        market.open(Q, limit, PERIOD, MIN_BET, MAX_BET); // the limit itself is allowed
         vm.stopPrank();
     }
 
@@ -335,22 +344,36 @@ contract UnsureMarketTest is Test {
         uint64 limit = market.MAX_WINDOW();
         vm.startPrank(agent);
         vm.expectRevert(UnsureMarket.BadChallengePeriod.selector);
-        market.open(Q, closesAt, 0, MAX_BET);
+        market.open(Q, closesAt, 0, MIN_BET, MAX_BET);
         vm.expectRevert(UnsureMarket.BadChallengePeriod.selector);
-        market.open(Q, closesAt, limit + 1, MAX_BET);
-        market.open(Q, closesAt, limit, MAX_BET);
+        market.open(Q, closesAt, limit + 1, MIN_BET, MAX_BET);
+        market.open(Q, closesAt, limit, MIN_BET, MAX_BET);
         vm.stopPrank();
     }
 
     function test_open_refuses_a_zero_max_bet() public {
         vm.expectRevert(UnsureMarket.BadMaxBet.selector);
         vm.prank(agent);
-        market.open(Q, closesAt, PERIOD, 0);
+        market.open(Q, closesAt, PERIOD, MIN_BET, 0);
+    }
+
+    function test_open_refuses_a_smallest_bet_of_zero_or_above_the_largest() public {
+        vm.startPrank(agent);
+        vm.expectRevert(UnsureMarket.BadMinBet.selector);
+        market.open(Q, closesAt, PERIOD, 0, MAX_BET);
+        vm.expectRevert(UnsureMarket.BadMinBet.selector);
+        market.open(Q, closesAt, PERIOD, MAX_BET + 1, MAX_BET);
+        market.open(Q, closesAt, PERIOD, MAX_BET, MAX_BET); // one fixed bet size is allowed
+        vm.stopPrank();
+        (,,,,,,, uint256 maxBet,,,,) = market.questions(Q);
+        assertEq(market.minBetOf(Q), MAX_BET);
+        assertEq(maxBet, MAX_BET);
+        assertEq(market.minBetOf(Q2), 0, "an unknown question has no limits");
     }
 
     function test_open_without_a_reward_is_allowed() public {
         vm.prank(agent);
-        market.open(Q, closesAt, PERIOD, MAX_BET);
+        market.open(Q, closesAt, PERIOD, MIN_BET, MAX_BET);
         (,, uint256 reward) = market.pots(Q);
         assertEq(reward, 0);
     }
@@ -379,6 +402,34 @@ contract UnsureMarketTest is Test {
         market.bet{value: MAX_BET + 1}(Q, false);
         market.bet{value: MAX_BET}(Q, false); // the cap itself is allowed
         vm.stopPrank();
+    }
+
+    function test_bet_refuses_less_than_the_smallest_bet_the_question_set() public {
+        vm.prank(agent);
+        market.open{value: REWARD}(Q, closesAt, PERIOD, HBAR, MAX_BET);
+        vm.startPrank(alice);
+        vm.expectRevert(UnsureMarket.BadAmount.selector);
+        market.bet{value: 0}(Q, true);
+        vm.expectRevert(UnsureMarket.BadAmount.selector);
+        market.bet{value: 1}(Q, true);
+        vm.expectRevert(UnsureMarket.BadAmount.selector);
+        market.bet{value: HBAR - 1}(Q, false);
+        market.bet{value: HBAR}(Q, false); // the smallest bet itself is allowed
+        vm.stopPrank();
+        (uint256 yesPot, uint256 noPot,) = market.pots(Q);
+        assertEq(yesPot, 0);
+        assertEq(noPot, HBAR);
+    }
+
+    function test_the_smallest_bet_of_one_question_does_not_bind_another() public {
+        vm.startPrank(agent);
+        market.open{value: REWARD}(Q, closesAt, PERIOD, HBAR, MAX_BET);
+        market.open{value: REWARD}(Q2, closesAt, PERIOD, 1, MAX_BET);
+        vm.stopPrank();
+        vm.expectRevert(UnsureMarket.BadAmount.selector);
+        vm.prank(alice);
+        market.bet{value: 1}(Q, true);
+        _bet(Q2, alice, true, 1);
     }
 
     function test_bet_is_accepted_until_the_last_second_and_refused_at_close() public {
@@ -431,7 +482,7 @@ contract UnsureMarketTest is Test {
         vm.expectRevert(_wrongPhase(UnsureMarket.Phase.NONE));
         market.proposeAnswer(Q, UnsureMarket.Answer.YES);
 
-        market.open(Q, closesAt, PERIOD, MAX_BET);
+        market.open(Q, closesAt, PERIOD, MIN_BET, MAX_BET);
         vm.warp(closesAt);
         vm.expectRevert(UnsureMarket.BadAnswer.selector);
         market.proposeAnswer(Q, UnsureMarket.Answer.NONE);
@@ -747,7 +798,7 @@ contract UnsureMarketTest is Test {
 
     function test_only_the_winning_side_bet_and_no_reward_pays_the_bets_back_and_nothing_more() public {
         vm.prank(agent);
-        market.open(Q, closesAt, PERIOD, MAX_BET);
+        market.open(Q, closesAt, PERIOD, MIN_BET, MAX_BET);
         _bet(Q, alice, true, 30 * HBAR);
         _bet(Q, bob, true, 10 * HBAR);
         _settleUnchallenged(Q, UnsureMarket.Answer.YES);
@@ -760,7 +811,7 @@ contract UnsureMarketTest is Test {
     function test_a_reward_that_does_not_divide_leaves_its_remainder_in_the_contract() public {
         // A reward of 10 tinybars among three equal bettors: 3 each, and 1 tinybar nobody is owed.
         vm.prank(agent);
-        market.open{value: 10}(Q, closesAt, PERIOD, MAX_BET);
+        market.open{value: 10}(Q, closesAt, PERIOD, MIN_BET, MAX_BET);
         _bet(Q, alice, true, HBAR);
         _bet(Q, bob, true, HBAR);
         _bet(Q, carol, true, HBAR);
@@ -904,6 +955,33 @@ contract UnsureMarketTest is Test {
         assertEq(_claim(Q2, agent), REWARD);
     }
 
+    /// A smallest bet does not stop a bettor who stays alone: it only sets what they must lock up.
+    function test_a_smallest_bet_does_not_stop_a_lone_account_on_both_sides() public {
+        vm.prank(agent);
+        market.open{value: REWARD}(Q, closesAt, PERIOD, 5 * HBAR, MAX_BET);
+        _bet(Q, stranger, true, 5 * HBAR);
+        _bet(Q, stranger, false, 5 * HBAR);
+        _settleUnchallenged(Q, UnsureMarket.Answer.NO);
+        assertEq(_claim(Q, stranger), 10 * HBAR + REWARD);
+    }
+
+    /// What it does change: once a better-informed bettor puts more than the reward on the right
+    /// side, the account on both sides gets back less than it put in.
+    function test_with_a_smallest_bet_an_account_on_both_sides_loses_to_an_informed_bettor() public {
+        vm.prank(agent);
+        market.open{value: REWARD}(Q, closesAt, PERIOD, 5 * HBAR, MAX_BET);
+        _bet(Q, stranger, true, 5 * HBAR);
+        _bet(Q, stranger, false, 5 * HBAR);
+        _bet(Q, alice, true, 45 * HBAR);
+        _settleUnchallenged(Q, UnsureMarket.Answer.YES);
+
+        // YES pot 50, NO pot 5, reward 10. The stranger's tenth of the YES pot earns 1.5 on top of 5.
+        assertEq(_claim(Q, stranger), 65 * HBAR / 10);
+        assertLt(uint256(65 * HBAR / 10), 10 * HBAR, "less than the 10 HBAR it put in");
+        assertEq(_claim(Q, alice), 45 * HBAR + (15 * HBAR * 9) / 10);
+        assertEq(address(market).balance, 0);
+    }
+
     /// With a real bettor on the winning side, a tiny bet beside it earns a tiny share.
     function test_a_tiny_bet_beside_a_real_one_earns_next_to_nothing() public {
         _open(Q);
@@ -926,7 +1004,7 @@ contract UnsureMarketTest is Test {
 
     function test_a_refunded_question_without_a_reward_owes_the_agent_nothing() public {
         vm.prank(agent);
-        market.open(Q, closesAt, PERIOD, MAX_BET);
+        market.open(Q, closesAt, PERIOD, MIN_BET, MAX_BET);
         _bet(Q, alice, true, HBAR);
         _settleUnchallenged(Q, UnsureMarket.Answer.VOID);
         vm.expectRevert(UnsureMarket.NothingToClaim.selector);
@@ -1036,7 +1114,7 @@ contract UnsureMarketTest is Test {
         market.bet{value: HBAR}(Q, true);
         vm.expectRevert(UnsureMarket.QuestionExists.selector);
         vm.prank(agent);
-        market.open{value: REWARD}(Q, uint64(block.timestamp) + 1, PERIOD, MAX_BET);
+        market.open{value: REWARD}(Q, uint64(block.timestamp) + 1, PERIOD, MIN_BET, MAX_BET);
     }
 
     function test_expire_refused_for_unknown_proposed_and_final_questions() public {
@@ -1239,7 +1317,7 @@ contract UnsureMarketTest is Test {
         uint256 maxBet = 1_000_000 * HBAR;
         vm.deal(agent, uint256(reward));
         vm.prank(agent);
-        market.open{value: reward}(Q, closesAt, PERIOD, maxBet);
+        market.open{value: reward}(Q, closesAt, PERIOD, MIN_BET, maxBet);
 
         address[] memory bettors = new address[](n);
         Tally memory t = Tally(new uint256[](n), new uint256[](n), 0, 0, reward, answer);
@@ -1311,7 +1389,7 @@ contract UnsureMarketTest is Test {
         uint256 maxBet = 1_000_000 * HBAR;
         vm.deal(agent, uint256(reward));
         vm.prank(agent);
-        market.open{value: reward}(Q, closesAt, PERIOD, maxBet);
+        market.open{value: reward}(Q, closesAt, PERIOD, MIN_BET, maxBet);
 
         address[] memory bettors = new address[](n);
         uint256[] memory stakes = new uint256[](n);
@@ -1350,7 +1428,7 @@ contract UnsureMarketTest is Test {
         vm.deal(alice, yesAmount);
         vm.deal(bob, noAmount);
         vm.prank(agent);
-        market.open{value: reward}(Q, closesAt, PERIOD, type(uint256).max);
+        market.open{value: reward}(Q, closesAt, PERIOD, MIN_BET, type(uint256).max);
         _bet(Q, alice, true, yesAmount);
         _bet(Q, bob, false, noAmount);
         _settleUnchallenged(Q, yesWins ? UnsureMarket.Answer.YES : UnsureMarket.Answer.NO);

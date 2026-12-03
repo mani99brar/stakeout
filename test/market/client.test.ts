@@ -38,6 +38,7 @@ const question = (over: Partial<Question> = {}): Question => ({
 
 const terms = (over: Partial<MarketTerms> = {}): MarketTerms => ({
   rewardTinybar: 50n * HBAR,
+  minBetTinybar: HBAR / 10n,
   maxBetTinybar: 100n * HBAR,
   challengePeriodSec: 4 * 3600,
   hbarUsd: 0.1,
@@ -77,7 +78,7 @@ describe('market client', () => {
   });
 
   describe('open', () => {
-    it('sends the reward as weibars on the wire and the bet cap as tinybars', async () => {
+    it('sends the reward as weibars on the wire and the bet limits as tinybars', async () => {
       const { question: opened, tx } = await client.open(question(), terms());
 
       expect(tx.hash).toMatch(/^0x/);
@@ -85,10 +86,11 @@ describe('market client', () => {
       expect(call.fn).toBe('open');
       expect(call.from).toBe(AGENT);
       expect(call.valueWei).toBe(50n * HBAR * WEI_PER_TINYBAR);
-      expect(call.args).toEqual([questionKey(question()), T0 + 3600n, 14_400n, 100n * HBAR]);
+      expect(call.args).toEqual([questionKey(question()), T0 + 3600n, 14_400n, HBAR / 10n, 100n * HBAR]);
 
       const state = await client.state(opened);
       expect(state.reward).toBe(50n * HBAR); // the contract holds tinybars
+      expect(state.minBet).toBe(HBAR / 10n);
       expect(state.maxBet).toBe(100n * HBAR);
       expect(state.phase).toBe('open');
     });
@@ -131,6 +133,9 @@ describe('market client', () => {
 
     it('refuses bad terms before sending anything', async () => {
       await expect(client.open(question(), terms({ maxBetTinybar: 0n }))).rejects.toThrow(/largest bet/);
+      await expect(client.open(question(), terms({ minBetTinybar: 0n }))).rejects.toThrow(/smallest bet must be above zero/);
+      await expect(client.open(question(), terms({ minBetTinybar: -1n }))).rejects.toThrow(/smallest bet must be above zero/);
+      await expect(client.open(question(), terms({ minBetTinybar: 100n * HBAR + 1n }))).rejects.toThrow(/cannot be above the largest/);
       await expect(client.open(question(), terms({ challengePeriodSec: 0 }))).rejects.toThrow(/challenge period/);
       await expect(client.open(question(), terms({ challengePeriodSec: 1.5 }))).rejects.toThrow(/challenge period/);
       await expect(client.open(question(), terms({ rewardTinybar: -1n }))).rejects.toThrow(/negative/);
@@ -430,10 +435,21 @@ describe('the fake refuses what the contract refuses', () => {
     market.now = T0;
   });
 
-  const open = (): void => market.open(AGENT, id, T0 + 100n, 50n, 10n * HBAR, 5n * HBAR * WEI_PER_TINYBAR);
+  const MIN = HBAR / 10n;
+  const open = (): void => market.open(AGENT, id, T0 + 100n, 50n, MIN, 10n * HBAR, 5n * HBAR * WEI_PER_TINYBAR);
 
   it('a value finer than one tinybar', () => {
-    expect(() => market.open(AGENT, id, T0 + 100n, 50n, 10n * HBAR, 1n)).toThrow(/1 tinybar/);
+    expect(() => market.open(AGENT, id, T0 + 100n, 50n, MIN, 10n * HBAR, 1n)).toThrow(/1 tinybar/);
+  });
+
+  it('a smallest bet of zero or above the largest, and a bet below the smallest', () => {
+    expect(() => market.open(AGENT, id, T0 + 100n, 50n, 0n, 10n * HBAR, 0n)).toThrow('BadMinBet');
+    expect(() => market.open(AGENT, id, T0 + 100n, 50n, 10n * HBAR + 1n, 10n * HBAR, 0n)).toThrow('BadMinBet');
+    expect(() => market.open(AGENT, id, T0 + 100n, 50n, MIN, 0n, 0n)).toThrow('BadMaxBet');
+    open();
+    expect(() => market.bet(ALICE, id, true, 1n * WEI_PER_TINYBAR)).toThrow('BadAmount');
+    expect(() => market.bet(ALICE, id, true, (MIN - 1n) * WEI_PER_TINYBAR)).toThrow('BadAmount');
+    market.bet(ALICE, id, true, MIN * WEI_PER_TINYBAR); // the smallest bet itself is allowed
   });
 
   it('a bet cap passed in weibars lets no realistic bet through the wrong way round', () => {
@@ -445,7 +461,7 @@ describe('the fake refuses what the contract refuses', () => {
   });
 
   it('anyone but the agent opening or proposing', () => {
-    expect(() => market.open(ALICE, id, T0 + 100n, 50n, HBAR, 0n)).toThrow('NotAgent');
+    expect(() => market.open(ALICE, id, T0 + 100n, 50n, MIN, HBAR, 0n)).toThrow('NotAgent');
     open();
     market.now = T0 + 100n;
     expect(() => market.proposeAnswer(OWNER, id, 1)).toThrow('NotAgent');
@@ -505,7 +521,7 @@ describe('the fake refuses what the contract refuses', () => {
   });
 
   it('paying out more than was paid in when a share does not divide', () => {
-    market.open(AGENT, id, T0 + 100n, 50n, 10n * HBAR, 10n * WEI_PER_TINYBAR); // a reward of 10 tinybars
+    market.open(AGENT, id, T0 + 100n, 50n, MIN, 10n * HBAR, 10n * WEI_PER_TINYBAR); // a reward of 10 tinybars
     for (const who of [ALICE, BOB, OWNER]) market.bet(who, id, false, HBAR * WEI_PER_TINYBAR);
     market.now = T0 + 100n;
     market.proposeAnswer(AGENT, id, 2);
