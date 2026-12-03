@@ -102,7 +102,9 @@ export interface StopOutcome {
   // The sale, sized from what the positions hold now. Plan again with planStopSale once the exits have
   // paid out and the real amounts are known.
   sale: SwapAction[];
-  unsold: TokenAmount[]; // moving tokens no listed pool pairs with USDC
+  // Moving tokens with no planned sale: no listed pool pairs them with USDC, or the sale could not be
+  // planned from the pool read or the settings given. Not empty means the stop has not finished.
+  unsold: TokenAmount[];
 }
 
 function movingTokens(input: StopInput): TokenAmount[] {
@@ -123,7 +125,13 @@ function planSales(input: StopInput): Pick<StopOutcome, 'sale' | 'unsold'> {
       unsold.push(sell);
       continue;
     }
-    sale.push(...planStopSale({ sell, forToken: input.usdc, pool, slices: input.slices, slippageBps: input.slippageBps }));
+    // A sale that cannot be planned (a pool read with no price, a setting the planner refuses) must not
+    // stop the exits from being ordered. The token is reported as unsold and the withdrawals go ahead.
+    try {
+      sale.push(...planStopSale({ sell, forToken: input.usdc, pool, slices: input.slices, slippageBps: input.slippageBps }));
+    } catch {
+      unsold.push(sell);
+    }
   }
   return { sale, unsold };
 }

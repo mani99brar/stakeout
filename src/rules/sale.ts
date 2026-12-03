@@ -17,6 +17,9 @@ export interface PoolQuote {
 
 const Q192 = 1n << 192n;
 
+/** The most slices one sale may be cut into. A larger count is refused rather than planned. */
+export const MAX_STOP_SALE_SLICES = 100;
+
 /** What `amountIn` of one pool token is worth in the other at the pool's current price, before fee and price impact. */
 export function spotOut(pool: PoolQuote, tokenIn: string, amountIn: bigint): bigint {
   if (amountIn < 0n) throw new Error(`amount must not be negative: ${amountIn}`);
@@ -59,7 +62,9 @@ export function planStopSale(input: SaleInput): SwapAction[] {
   const { sell, forToken, pool } = input;
   const slices = input.slices ?? LIMITS.stopSaleSlices;
   const slippageBps = input.slippageBps ?? LIMITS.slippageBps;
-  if (!Number.isInteger(slices) || slices < 1) throw new Error(`slices must be a whole number of 1 or more: ${slices}`);
+  if (!Number.isInteger(slices) || slices < 1 || slices > MAX_STOP_SALE_SLICES) {
+    throw new Error(`slices must be a whole number from 1 to ${MAX_STOP_SALE_SLICES}: ${slices}`);
+  }
   if (sell.amount < 0n) throw new Error(`cannot sell a negative amount: ${sell.amount}`);
   if (sell.token === forToken) throw new Error(`nothing to sell: ${sell.token} is already the target token`);
   const pair = [pool.token0, pool.token1];

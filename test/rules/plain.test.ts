@@ -144,6 +144,23 @@ describe('loss stop: what it orders', () => {
     expect(out.unsold).toEqual([]);
   });
 
+  it('still orders every exit when a sale cannot be planned, and reports that sale as unsold', () => {
+    const whbar = { token: WHBAR, amount: 100_000_000_003n };
+    // A pool read that came back with no price.
+    const noPrice = lossStopRule(stopInput({ pools: [{ ...quote, sqrtPriceX96: 0n }] }))!;
+    expect(noPrice.decisions.map((d) => [d.venueId, d.word])).toEqual([[POOL, 'LEAVE']]);
+    expect(noPrice.sale).toEqual([]);
+    expect(noPrice.unsold).toEqual([whbar]);
+    // A setting the sale refuses.
+    for (const change of [{ slices: 1_000_000_000 }, { slices: 0 }, { slippageBps: 10_000 }, { pools: [{ ...quote, feePips: -1 }] }]) {
+      const out = plainRules(stopInput(change));
+      expect(out.stopFired).toBe(true);
+      expect(out.decisions.map((d) => [d.venueId, d.word])).toEqual([[POOL, 'LEAVE']]);
+      expect(out.sale).toEqual([]);
+      expect(out.unsold).toEqual([whbar]);
+    }
+  });
+
   it('never sells a dollar token', () => {
     const stable = position({
       venueId: STABLE,

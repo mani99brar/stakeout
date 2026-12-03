@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { minOut, planStopSale, spotOut, sumByToken } from '../../src/rules/sale.js';
+import { MAX_STOP_SALE_SLICES, minOut, planStopSale, spotOut, sumByToken } from '../../src/rules/sale.js';
 import { POOL, quote, USDC, USDT, WHBAR } from './fixtures.js';
 
 // The fixture pool stands at raw price 2500 WHBAR-units per USDC-unit: 25 WHBAR per USDC, HBAR at $0.04.
@@ -84,6 +84,8 @@ describe('the stop sale plan', () => {
     expect(() => planStopSale({ sell: { token: USDC, amount: 5n }, forToken: USDC, pool: quote })).toThrow();
     expect(() => planStopSale({ sell: { token: WHBAR, amount: -5n }, forToken: USDC, pool: quote })).toThrow();
     expect(() => planStopSale({ sell: { token: WHBAR, amount: 5n }, forToken: USDC, pool: quote, slices: 0 })).toThrow();
+    expect(() => planStopSale({ sell: { token: WHBAR, amount: 10n ** 12n }, forToken: USDC, pool: quote, slices: MAX_STOP_SALE_SLICES + 1 })).toThrow();
+    expect(planStopSale({ sell: { token: WHBAR, amount: 10n ** 12n }, forToken: USDC, pool: quote, slices: MAX_STOP_SALE_SLICES })).toHaveLength(MAX_STOP_SALE_SLICES);
   });
 });
 
