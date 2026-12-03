@@ -90,6 +90,7 @@ export interface Comparison {
   runId: string;
   scored: string[]; // ids of the cases both scores cover, in order
   leftOut: { id: string; why: string }[]; // cases that could not be scored, each with the reason
+  pending: string[]; // those among them left out only because their outcome is not known yet
   scoreFrom: number; // the live version
   scoreTo: number; // the candidate
   better: boolean; // the candidate scored strictly higher
@@ -124,6 +125,7 @@ export async function compareVersions(opts: CompareOptions): Promise<Comparison>
   const to: ScoreEntry[] = [];
   const counted: TrialCase[] = [];
   const leftOut: Comparison['leftOut'] = [];
+  const pending: string[] = [];
   for (const c of run.cases()) {
     if (c.unpublished !== undefined) {
       leftOut.push({ id: c.id, why: c.unpublished });
@@ -141,6 +143,7 @@ export async function compareVersions(opts: CompareOptions): Promise<Comparison>
     const outcome = await opts.outcomes(c);
     if (outcome === null) {
       leftOut.push({ id: c.id, why: 'the outcome is not known yet' });
+      pending.push(c.id);
       continue;
     }
     for (const n of [outcome.inPnlUsd, outcome.outPnlUsd, outcome.moveCostUsd]) {
@@ -180,7 +183,7 @@ export async function compareVersions(opts: CompareOptions): Promise<Comparison>
       }
     : null;
 
-  return { runId: run.runId, scored: counted.map((c) => c.id), leftOut, scoreFrom, scoreTo, better, handover, proposal };
+  return { runId: run.runId, scored: counted.map((c) => c.id), leftOut, pending, scoreFrom, scoreTo, better, handover, proposal };
 }
 
 /** Posts the proposal, which opens its challenge period. Returns null when there is nothing to propose. */

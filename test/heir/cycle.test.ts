@@ -126,6 +126,32 @@ describe('a whole heir cycle', () => {
     expect(await cycle.tick()).toMatchObject({ did: 'proposed' });
   });
 
+  it('waits a while for outcomes that are not in yet, then compares on what it has', async () => {
+    let known = false;
+    const cycle = new HeirCycle({ ...deps, outcomes: async () => (known ? drain : null), settleMs: 2 * HOUR });
+    await cycle.begin(candidate.hash, { replayPolicy: 'policy text' });
+    await cycle.saw(inputAt('2026-12-04T01:00:00Z'), liveDecision('STAY'), 'screen');
+    clock.advance(6 * HOUR);
+    // Without the wait, the replays alone would decide this trial.
+    expect(await cycle.tick()).toEqual({ phase: 'ghost', did: 'settling', pending: ['live:1'], until: '2026-12-04T08:00:00.000Z' });
+    expect(log.all().some((m) => m.type === 'proposal')).toBe(false);
+    clock.advance(HOUR);
+    known = true;
+    const settled = await cycle.tick();
+    expect(settled).toMatchObject({ did: 'proposed', comparison: { pending: [] } });
+    expect(settled.did === 'proposed' && settled.comparison.scored).toContain('live:1');
+  });
+
+  it('stops waiting for outcomes after the settling time', async () => {
+    const cycle = new HeirCycle({ ...deps, outcomes: async () => null, settleMs: HOUR });
+    await cycle.begin(candidate.hash);
+    await cycle.saw(inputAt('2026-12-04T01:00:00Z'), liveDecision('STAY'), 'screen');
+    clock.advance(6 * HOUR);
+    expect(await cycle.tick()).toMatchObject({ did: 'settling' });
+    clock.advance(HOUR);
+    expect(await cycle.tick()).toMatchObject({ phase: 'idle', did: 'dropped', comparison: { scored: [], pending: ['live:1'] } });
+  });
+
   it('mixes the replays in at the start when asked', async () => {
     const cycle = new HeirCycle(deps);
     const run = await cycle.begin(candidate.hash, { replayPolicy: 'policy text' });

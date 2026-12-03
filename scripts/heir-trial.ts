@@ -10,7 +10,7 @@
 //
 // Usage: tsx scripts/heir-trial.ts [--store data/heir-write/brains] [--effort low|medium|high] [--assume-in-force]
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { resolve, sep } from 'node:path';
 import { askClaude } from '../src/heir/claude.js';
 import { compareVersions, publishProposal } from '../src/heir/compare.js';
 import { GhostRun } from '../src/heir/ghost.js';
@@ -26,7 +26,11 @@ function arg(name: string): string | undefined {
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
 const effort = (arg('effort') ?? 'medium') as 'low' | 'medium' | 'high';
-const store = new BrainStore(resolve(arg('store') ?? 'data/heir-write/brains'));
+const storeRoot = resolve(arg('store') ?? 'data/heir-write/brains');
+const assumeInForce = process.argv.includes('--assume-in-force');
+// Skipping the challenge period is for a scratch store only. The real store changes through the real process.
+if (assumeInForce && !storeRoot.startsWith(resolve('data') + sep)) throw new Error('--assume-in-force works only on a store under data/');
+const store = new BrainStore(storeRoot);
 
 const live = store.active();
 const candidates = store
@@ -96,7 +100,6 @@ if (!comparison.proposal) {
 } else {
   console.log(`\nThe candidate scored better. Proposal ${comparison.proposal.id}, challenge period ends ${comparison.proposal.challengeEndsAt}:`);
   await publishProposal(comparison, log);
-  const assume = process.argv.includes('--assume-in-force');
-  const result = await takeOver({ proposal: comparison.proposal, stateOf: async () => (assume ? 'in-force' : 'waiting'), store, log });
+  const result = await takeOver({ proposal: comparison.proposal, stateOf: async () => (assumeInForce ? 'in-force' : 'waiting'), store, log });
   console.log(result.switched ? `switched: the scratch store now points at ${result.active.hash}` : `not switched: ${result.why}`);
 }

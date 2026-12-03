@@ -28,6 +28,12 @@ export interface CycleDeps {
   ownerAccount?: string; // 0.0.N; when given, the owner's public bypass can end a ghost run early
   scorer?: Scorer;
   ghostMs?: number;
+  /**
+   * How long after the run ends the cycle waits for outcomes that are not known yet, before it compares on
+   * the cases it has. Default one hour. Without this wait, a run whose outcomes arrive late would be decided
+   * by its replays alone, or dropped for want of cases.
+   */
+  settleMs?: number;
   challengeMs?: number;
   now?: () => Date;
 }
@@ -37,6 +43,7 @@ export type Phase = 'idle' | 'ghost' | 'proposed';
 export type TickResult =
   | { phase: 'idle'; did: 'nothing' }
   | { phase: 'ghost'; did: 'waiting'; endsAt: string }
+  | { phase: 'ghost'; did: 'settling'; pending: string[]; until: string } // the run is over; some outcomes are not in yet
   | { phase: 'idle'; did: 'dropped'; comparison: Comparison } // the candidate did not score better
   | { phase: 'proposed'; did: 'proposed'; comparison: Comparison }
   | { phase: 'proposed'; did: 'waiting'; proposalId: string }
@@ -154,6 +161,10 @@ export class HeirCycle {
         challengeMs: this.deps.challengeMs,
         now,
       });
+      const settleUntil = run.endsAt.getTime() + (this.deps.settleMs ?? 60 * 60_000);
+      if (comparison.pending.length > 0 && (now ?? (() => new Date()))().getTime() < settleUntil) {
+        return { phase: 'ghost', did: 'settling', pending: comparison.pending, until: new Date(settleUntil).toISOString() };
+      }
       if (comparison.proposal === null) {
         this.reset();
         return { phase: 'idle', did: 'dropped', comparison };

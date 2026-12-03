@@ -7,6 +7,9 @@
 //   Real, with a public source: the signals (what happened, when, to which account) and the prices.
 //   Not real: the position. The agent held no money in 2023 or in July 2026. Each case gives it a
 //     what-if position of about $500, the size of its first leash.
+//   Also made up for the replay, to give a version the same kind of input it gets live: each venue's grade,
+//     scores and risk notes, its total value locked (round figures of the right order, not readings), and the
+//     hour given to the press report of 11 Jul 2026 (the day is from the report, the hour is not).
 //   Estimated: the outcomes. Each says what that position would have been worth 24 hours later if it stayed
 //     and if it left, worked out from the recorded prices. The working is in `basis`. They are estimates for
 //     ranking two versions against each other, not accounting figures.
