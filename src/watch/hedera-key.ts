@@ -157,15 +157,21 @@ export function sameKey(a: KeyShape, b: KeyShape): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** How many separate signers must agree to use the key; 0 for no key, Infinity never happens. */
+/**
+ * The fewest separate signers that can use the key; 0 for no key. Nested keys are followed: a
+ * list needs every member, a threshold key needs its cheapest `threshold` members, so a 1-of-1
+ * wrapped around a 3-of-5 still counts as three.
+ */
 export function signersNeeded(k: KeyShape): number {
   switch (k.kind) {
     case 'none':
       return 0;
-    case 'threshold':
-      return Math.max(1, k.threshold);
+    case 'threshold': {
+      const cheapest = k.keys.map(signersNeeded).sort((a, b) => a - b).slice(0, Math.max(1, k.threshold));
+      return Math.max(1, cheapest.reduce((a, b) => a + b, 0));
+    }
     case 'list':
-      return Math.max(1, k.keys.length);
+      return Math.max(1, k.keys.map(signersNeeded).reduce((a, b) => a + b, 0));
     default:
       return 1;
   }

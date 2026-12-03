@@ -38,4 +38,16 @@ describe('decodeMirrorKey', () => {
     expect(sameKey(decodeMirrorKey(KEYS.twoOfFour), decodeMirrorKey(KEYS.twoOfFour))).toBe(true);
     expect(sameKey(decodeMirrorKey(KEYS.twoOfFour), decodeMirrorKey(KEYS.threeOfFive))).toBe(false);
   });
+
+  it('counts signers through nested keys', () => {
+    const threeOfFive = decodeMirrorKey(KEYS.threeOfFive);
+    const single = decodeMirrorKey(KEYS.single);
+    // A 1-of-1 wrapped around a 3-of-5 still needs three signers; replacing it with one key is weaker.
+    expect(signersNeeded({ kind: 'threshold', threshold: 1, keys: [threeOfFive] })).toBe(3);
+    expect(signersNeeded({ kind: 'list', keys: [threeOfFive] })).toBe(3);
+    expect(signersNeeded({ kind: 'list', keys: [threeOfFive, single] })).toBe(4);
+    // 1-of-2 where one side is a single key: the single key is the cheapest way in.
+    expect(signersNeeded({ kind: 'threshold', threshold: 1, keys: [threeOfFive, single] })).toBe(1);
+    expect(signersNeeded(single)).toBe(1);
+  });
 });
