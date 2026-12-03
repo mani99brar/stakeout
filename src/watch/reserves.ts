@@ -81,7 +81,8 @@ export function reservesWatcher(mirror: Mirror, targets: WatchTarget[], opts: Re
         if (amount <= backed) continue;
         const unexplained = amount - backed;
         if (unexplained * 10_000n <= amount * tolerance) continue;
-        const nothing = e.events === 0;
+        // Judged per token: an event that paid out only the other token is nothing behind this one.
+        const nothing = backed === 0n;
         out.push({
           id: `${name}:${pool}:${root}:${tokenId}`,
           at: tsToIso(root),
@@ -89,7 +90,7 @@ export function reservesWatcher(mirror: Mirror, targets: WatchTarget[], opts: Re
           venueId: target.venue.id,
           severity: nothing ? 'alarm' : 'unusual',
           summary: nothing
-            ? `${amount} of token ${tokenId} (smallest unit) left the pool account ${pool} of ${target.venue.name} in a transaction where the pool emitted no swap, collect or flash event: the reserves fell with nothing behind them.`
+            ? `${amount} of token ${tokenId} (smallest unit) left the pool account ${pool} of ${target.venue.name} in a transaction where no swap, collect or flash event of the pool accounts for any of that token: the reserves fell with nothing behind them.`
             : `${amount} of token ${tokenId} (smallest unit) left the pool account ${pool}, but the pool's own events in that transaction account for only ${backed}.`,
           evidence: [
             mirror.txEvidence(`The transaction that moved the tokens out of ${pool}`, root),

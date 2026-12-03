@@ -285,6 +285,18 @@ describe('reserves watcher', () => {
     expect(s.summary).toContain('account for only 100000000');
   });
 
+  it('raises an alarm for a token with nothing behind it, even if the other token had an event', async () => {
+    const parent = T(55);
+    // A swap pays out USDT0 and takes USDC in; in the same call USDC also leaves with no event for it.
+    const { mirror } = setup(
+      [child(T(55, '000000002'), parent, USDT0, -399_000_000), child(T(55, '000000003'), parent, USDC, -250_000_000_000)],
+      [log(parent, POOL_EVENTS.swap, [400_000_000n, -399_000_000n])],
+    );
+    const s = only(await reservesWatcher(mirror, [target]).poll(window));
+    expect(s.id).toBe(`pool-reserves:${POOL}:${parent}:${USDC}`);
+    expect(s.severity).toBe('alarm');
+  });
+
   it('adds up several payouts in one transaction and allows rounding dust', async () => {
     const parent = T(60);
     const { mirror } = setup(
@@ -341,6 +353,21 @@ describe('contract watcher', () => {
     const { mirror } = mirrorOf([txs('CONTRACTDELETEINSTANCE', [txRecord('CONTRACTDELETEINSTANCE', T(5), POOL)]), txs('CONTRACTUPDATEINSTANCE', [txRecord('CONTRACTUPDATEINSTANCE', T(6), SAFE), txRecord('CONTRACTUPDATEINSTANCE', T(7), '0.0.1')]), noSlot, noLogs]);
     const out = await contractWatcher(mirror, [target]).poll(window);
     expect(out.map((s) => s.severity).sort()).toEqual(['alarm', 'unusual']);
+  });
+
+  it('says so when there were more records or events than it read', async () => {
+    const more = `/api/v1/contracts/${SAFE}/results/logs?timestamp=gt:${T(120)}`;
+    const { mirror } = mirrorOf([
+      when(['/api/v1/transactions', 'transactiontype=CONTRACTUPDATEINSTANCE&'], { transactions: [txRecord('CONTRACTUPDATEINSTANCE', T(1), '0.0.5')], links: { next: '/api/v1/transactions?transactiontype=CONTRACTUPDATEINSTANCE&timestamp=gt:1' } }),
+      noTxs,
+      noSlot,
+      when([`/contracts/${SAFE}/results/logs`], { logs: [{ contract_id: SAFE, timestamp: T(120), index: 0, topics: [keccak('Transfer(address,address,uint256)')], data: '0x' }], links: { next: more } }),
+    ]);
+    const out = await contractWatcher(mirror, [target]).poll(window);
+    expect(out.map((s) => [s.id, s.severity])).toEqual([
+      [`contract-change:unread:CONTRACTUPDATEINSTANCE:${T(1)}`, 'unusual'],
+      [`contract-change:unread:${SAFE}:${T(120)}:${venue.id}`, 'unusual'],
+    ]);
   });
 });
 

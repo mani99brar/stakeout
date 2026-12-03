@@ -45,6 +45,18 @@ export function contractWatcher(mirror: Mirror, targets: WatchTarget[]): Watcher
             });
           }
         }
+        // More records than one poll reads: say which ones were not checked, never pass over them.
+        const last = page.rows[page.rows.length - 1];
+        if (page.truncated && last) {
+          out.push({
+            id: `${name}:unread:${type}:${last.consensus_timestamp}`,
+            at: tsToIso(last.consensus_timestamp),
+            watcher: name,
+            severity: 'unusual',
+            summary: `More ${type} records exist after ${tsToIso(last.consensus_timestamp)} than one poll reads; the later ones were not checked this time.`,
+            evidence: [mirror.txEvidence(`The last ${type} record read`, last.consensus_timestamp)],
+          });
+        }
       }
 
       for (const [contractId, holders] of byContract) {
@@ -80,6 +92,20 @@ export function contractWatcher(mirror: Mirror, targets: WatchTarget[]): Watcher
               severity: known.severity,
               summary: `Contract ${contractId}, which ${target.venue.name} depends on: ${known.what}.`,
               evidence: [mirror.txEvidence(`The transaction in which ${contractId} emitted the event`, log.timestamp), { what: `Contract ${contractId} on the explorer`, url: mirror.contractUrl(contractId) }],
+            });
+          }
+        }
+        const lastLog = logs.rows[logs.rows.length - 1];
+        if (logs.truncated && lastLog) {
+          for (const target of holders) {
+            out.push({
+              id: `${name}:unread:${contractId}:${lastLog.timestamp}:${target.venue.id}`,
+              at: tsToIso(lastLog.timestamp),
+              watcher: name,
+              venueId: target.venue.id,
+              severity: 'unusual',
+              summary: `Contract ${contractId}, which ${target.venue.name} depends on, emitted more events in this window than one poll reads; those after ${tsToIso(lastLog.timestamp)} were not checked this time.`,
+              evidence: [{ what: `Contract ${contractId} on the explorer`, url: mirror.contractUrl(contractId) }],
             });
           }
         }
