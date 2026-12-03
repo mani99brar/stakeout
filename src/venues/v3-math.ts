@@ -147,6 +147,60 @@ export function mintOutcome(
   return { liquidity, ...amountsForLiquidity(sqrtPriceX96, sqrtLower, sqrtUpper, liquidity, true) };
 }
 
+/**
+ * Sizes a mint from what is offered. A side marked `inFull` is offered whole (HBAR, which travels as the
+ * call's value and whose unused part is refunded). Any other side is tightened to exactly what the mint will
+ * pull, so its allowance is exact and nothing stays approved afterwards.
+ */
+export function sizeMint(
+  sqrtPriceX96: bigint,
+  sqrtLower: bigint,
+  sqrtUpper: bigint,
+  give: readonly [bigint, bigint],
+  inFull: readonly [boolean, boolean],
+): { desired: [bigint, bigint]; liquidity: bigint; amount0: bigint; amount1: bigint } {
+  const desired: [bigint, bigint] = [give[0], give[1]];
+  let out = mintOutcome(sqrtPriceX96, sqrtLower, sqrtUpper, desired[0], desired[1]);
+  for (let round = 0; round < 6; round++) {
+    const tight: [bigint, bigint] = [inFull[0] ? desired[0] : out.amount0, inFull[1] ? desired[1] : out.amount1];
+    if (tight[0] === desired[0] && tight[1] === desired[1]) break;
+    desired[0] = tight[0];
+    desired[1] = tight[1];
+    out = mintOutcome(sqrtPriceX96, sqrtLower, sqrtUpper, desired[0], desired[1]);
+  }
+  return { desired, ...out };
+}
+
+const least = (values: bigint[]): bigint => values.reduce((x, y) => (y < x ? y : x));
+
+/** The least a mint of `desired` still takes of each token if the price moves `slippageBps` either way first. */
+export function mintMinimums(
+  sqrtPriceX96: bigint,
+  sqrtLower: bigint,
+  sqrtUpper: bigint,
+  desired: readonly [bigint, bigint],
+  slippageBps: number,
+): [bigint, bigint] {
+  const cases = [0, slippageBps, -slippageBps].map((move) =>
+    mintOutcome(sqrtPriceAfterMove(sqrtPriceX96, move), sqrtLower, sqrtUpper, desired[0], desired[1]),
+  );
+  return [least(cases.map((c) => c.amount0)), least(cases.map((c) => c.amount1))];
+}
+
+/** The least `liquidity` still pays out of each token if the price moves `slippageBps` either way first. */
+export function exitMinimums(
+  sqrtPriceX96: bigint,
+  sqrtLower: bigint,
+  sqrtUpper: bigint,
+  liquidity: bigint,
+  slippageBps: number,
+): [bigint, bigint] {
+  const cases = [0, slippageBps, -slippageBps].map((move) =>
+    amountsForLiquidity(sqrtPriceAfterMove(sqrtPriceX96, move), sqrtLower, sqrtUpper, liquidity, false),
+  );
+  return [least(cases.map((c) => c.amount0)), least(cases.map((c) => c.amount1))];
+}
+
 /** Integer square root, rounded down. */
 export function isqrt(value: bigint): bigint {
   if (value < 0n) throw new Error('square root of a negative number');

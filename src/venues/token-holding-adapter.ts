@@ -2,6 +2,7 @@
 // SaucerSwap V2 pool, exiting sells it back the same way, and the position is simply the wallet balance,
 // valued at that pool's price.
 import { LIMITS, NETWORKS } from '../config.js';
+import type { PoolQuote } from '../rules/sale.js';
 import type { Action, PositionState, TokenAmount, VenueAdapter, VenueRef, VenueState } from '../types.js';
 import { erc20Abi } from './abis.js';
 import { Runner, swapThroughPool, type PoolActionReceipt, type RunnerOptions } from './exec.js';
@@ -91,6 +92,11 @@ export class TokenHoldingAdapter implements VenueAdapter {
   private async balanceOf(address: string): Promise<bigint> {
     const raw = await this.chain.call({ to: this.token.address, data: erc20Abi.encodeFunctionData('balanceOf', [address]) });
     return BigInt(erc20Abi.decodeFunctionResult('balanceOf', raw)[0]);
+  }
+
+  /** The price and fee of the pool this token is bought and sold through, for the planner. Trades planned from it go through this venue. */
+  poolQuote(): Promise<PoolQuote> {
+    return this.pool.quote(this.ref.id);
   }
 
   /** Builds a buy: give an amount of the money token, with a minimum of the held token from the venue's quoter. */

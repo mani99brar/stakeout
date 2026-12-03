@@ -2,6 +2,7 @@
 // Both adapters stand on this: the liquidity adapter and the token-holding adapter that trades through a pool.
 import { getAddress, solidityPacked } from 'ethers';
 import { NETWORKS, longZero, type NetworkConfig } from '../config.js';
+import type { PoolQuote } from '../rules/sale.js';
 import type { VenueState } from '../types.js';
 import { erc20Abi, poolAbi, quoterAbi } from './abis.js';
 import type { ChainReader } from './ports.js';
@@ -181,6 +182,15 @@ export class SaucerV2Pool {
         feePips: this.feePips,
       },
     };
+  }
+
+  /**
+   * The pool's price and fee in the shape the planner and the loss stop's sale take, under a venue's id.
+   * Tokens carry the names actions and holdings use: 'HBAR' for the wrapped-HBAR side, the token id otherwise.
+   */
+  async quote(venueId: string): Promise<PoolQuote> {
+    const { sqrtPriceX96 } = await this.slot();
+    return { venueId, token0: this.tokens[0].label, token1: this.tokens[1].label, sqrtPriceX96, feePips: this.feePips };
   }
 
   /** The single-hop route through this pool, in the packed form the router and the quoter take. */

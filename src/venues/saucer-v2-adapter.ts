@@ -9,6 +9,7 @@
 //   HBAR on to the signer.
 // - the wrapped-HBAR contract is never called and never given an allowance.
 import { LIMITS, NETWORKS, longZero } from '../config.js';
+import type { PoolQuote } from '../rules/sale.js';
 import type { Action, PositionState, TokenAmount, VenueAdapter, VenueRef, VenueState } from '../types.js';
 import { factoryAbi, poolAbi, positionManagerAbi } from './abis.js';
 import { GAS, Runner, swapThroughPool, type PoolActionReceipt, type RunnerOptions } from './exec.js';
@@ -19,10 +20,11 @@ import {
   MAX_UINT128,
   amountsForLiquidity,
   feeGrowthInside,
+  exitMinimums,
   feesEarned,
-  mintOutcome,
+  mintMinimums,
   rangeAroundTick,
-  sqrtPriceAfterMove,
+  sizeMint,
   sqrtRatioAtTick,
 } from './v3-math.js';
 
@@ -325,21 +327,18 @@ export class SaucerV2Adapter implements VenueAdapter {
     const range = input.range ?? rangeAroundTick(tick, this.pool.tickSpacing, input.rangePct ?? LIMITS.rangePct, this.pool.pricedInToken0);
     this.checkRange(range);
     const sized = this.sizeEnter(sqrtPriceX96, range, give);
-    const bps = input.slippageBps ?? LIMITS.slippageBps;
-    const lower = sqrtRatioAtTick(range.tickLower);
-    const upper = sqrtRatioAtTick(range.tickUpper);
-    const cases = [0, bps, -bps].map((move) =>
-      mintOutcome(sqrtPriceAfterMove(sqrtPriceX96, move), lower, upper, sized.desired[0], sized.desired[1]),
+    const min = mintMinimums(
+      sqrtPriceX96,
+      sqrtRatioAtTick(range.tickLower),
+      sqrtRatioAtTick(range.tickUpper),
+      sized.desired,
+      input.slippageBps ?? LIMITS.slippageBps,
     );
-    const least = (pick: (c: (typeof cases)[number]) => bigint): bigint => cases.map(pick).reduce((x, y) => (y < x ? y : x));
     return {
       kind: 'enter',
       venueId: this.ref.id,
       give: this.pool.tokens.map((token, i) => ({ token: token.label, amount: give[i]! })),
-      min: [
-        { token: this.pool.tokens[0].label, amount: least((c) => c.amount0) },
-        { token: this.pool.tokens[1].label, amount: least((c) => c.amount1) },
-      ],
+      min: this.pool.tokens.map((token, i) => ({ token: token.label, amount: min[i]! })),
       range,
     };
   }
@@ -350,21 +349,24 @@ export class SaucerV2Adapter implements VenueAdapter {
     if (!position.open || !position.range) throw new VenueRefused('no-position', `${owner} has no open position in ${this.ref.id}`);
     const liquidity = shareOf(position.range.liquidity, fractionBps);
     const { sqrtPriceX96 } = await this.pool.slot();
-    const lower = sqrtRatioAtTick(position.range.tickLower);
-    const upper = sqrtRatioAtTick(position.range.tickUpper);
-    const cases = [0, slippageBps, -slippageBps].map((move) =>
-      amountsForLiquidity(sqrtPriceAfterMove(sqrtPriceX96, move), lower, upper, liquidity, false),
+    const min = exitMinimums(
+      sqrtPriceX96,
+      sqrtRatioAtTick(position.range.tickLower),
+      sqrtRatioAtTick(position.range.tickUpper),
+      liquidity,
+      slippageBps,
     );
-    const least = (pick: (c: (typeof cases)[number]) => bigint): bigint => cases.map(pick).reduce((x, y) => (y < x ? y : x));
     return {
       kind: 'exit',
       venueId: this.ref.id,
       fractionBps,
-      min: [
-        { token: this.pool.tokens[0].label, amount: least((c) => c.amount0) },
-        { token: this.pool.tokens[1].label, amount: least((c) => c.amount1) },
-      ],
+      min: this.pool.tokens.map((token, i) => ({ token: token.label, amount: min[i]! })),
     };
+  }
+
+  /** This pool's price and fee right now, for the planner and for the loss stop's sale. Swaps planned from it go through this venue. */
+  poolQuote(): Promise<PoolQuote> {
+    return this.pool.quote(this.ref.id);
   }
 
   /** Builds a swap action through this pool with a minimum out from the venue's own quoter. */
@@ -644,22 +646,12 @@ export class SaucerV2Adapter implements VenueAdapter {
     range: { tickLower: number; tickUpper: number },
     give: [bigint, bigint],
   ): { desired: [bigint, bigint]; liquidity: bigint; amount0: bigint; amount1: bigint } {
-    const lower = sqrtRatioAtTick(range.tickLower);
-    const upper = sqrtRatioAtTick(range.tickUpper);
-    const desired: [bigint, bigint] = [give[0], give[1]];
-    let out = mintOutcome(sqrtPriceX96, lower, upper, desired[0], desired[1]);
-    for (let round = 0; round < 6; round++) {
-      const tight: [bigint, bigint] = [
-        this.pool.tokens[0].isHbar ? desired[0] : out.amount0,
-        this.pool.tokens[1].isHbar ? desired[1] : out.amount1,
-      ];
-      if (tight[0] === desired[0] && tight[1] === desired[1]) break;
-      desired[0] = tight[0];
-      desired[1] = tight[1];
-      out = mintOutcome(sqrtPriceX96, lower, upper, desired[0], desired[1]);
-    }
+    const out = sizeMint(sqrtPriceX96, sqrtRatioAtTick(range.tickLower), sqrtRatioAtTick(range.tickUpper), give, [
+      this.pool.tokens[0].isHbar,
+      this.pool.tokens[1].isHbar,
+    ]);
     if (out.liquidity === 0n) throw new VenueRefused('bad-amounts', 'these amounts fund no liquidity in this range at the current price');
-    return { desired, ...out };
+    return out;
   }
 
   /** SaucerSwap's fee for minting, set in tinycents on the factory, turned into tinybars with a little headroom. */
