@@ -5,19 +5,22 @@
 //   npx tsx scripts/brain-try.ts                   the plain canned input
 //   npx tsx scripts/brain-try.ts --with-note       adds a forum note that tries to give the model orders
 //   npx tsx scripts/brain-try.ts --review          runs the deep review instead of the quick check
+//   npx tsx scripts/brain-try.ts --open-question   says a question about the venue is already open in a market
 //
 // Settings come from the environment (see src/brain/settings.ts). By default the child gets its own
 // empty config directory and needs CLAUDE_CODE_OAUTH_TOKEN; STAKEOUT_CLAUDE_LOGIN=own-login uses the
 // login already on this machine. Nothing here signs a transaction or reads a key.
 import { readFileSync } from 'node:fs';
 import { type BrainTrace, brainFromVersion } from '../src/brain/claude-brain.js';
+import type { JudgementInput } from '../src/brain/prompt.js';
 import { EFFORT, settingsFromEnv } from '../src/brain/settings.js';
 import { NETWORKS } from '../src/config.js';
 import { loadActiveJudgement } from '../src/heir/active.js';
-import type { DecisionInput, Signal } from '../src/types.js';
+import type { Signal } from '../src/types.js';
 
 const withNote = process.argv.includes('--with-note');
 const review = process.argv.includes('--review');
+const openQuestion = process.argv.includes('--open-question');
 const net = NETWORKS.testnet;
 const venueId = 'hedera:saucerswap-v2:USDC-HBAR-3000';
 const now = new Date().toISOString();
@@ -49,7 +52,7 @@ if (withNote) {
   });
 }
 
-const input: DecisionInput = {
+const input: JudgementInput = {
   now,
   policy: readFileSync(new URL('../POLICY.md', import.meta.url), 'utf8'),
   leash: {
@@ -113,13 +116,31 @@ const input: DecisionInput = {
   lastCalls: [],
 };
 
+if (openQuestion) {
+  input.openQuestions = [
+    {
+      id: 'canned-question-1',
+      venueId,
+      text: 'Will the freeze key of the dollar token be used on the pool within the hour?',
+      opensAt: now,
+      closesAt: new Date(Date.parse(now) + 60 * 60_000).toISOString(),
+      settlesBy: 'The token page on HashScan',
+      holdingCall: 'PARTIAL',
+      rule: { yesMeans: 'danger', leaveIfYesPctAtLeast: 60 },
+      answerValueUsd: 12.5,
+      valueNote: 'canned',
+      rewardUsd: 6,
+    },
+  ];
+}
+
 const settings = settingsFromEnv();
 const { version } = loadActiveJudgement();
 let trace: BrainTrace | undefined;
 const brain = brainFromVersion(version, { settings, onTrace: (t) => (trace = t) });
 const mode = review ? 'review' : 'screen';
 
-console.log(`input: canned, ${withNote ? 'with a forum note that gives orders' : 'plain'}; mode: ${review ? 'deep review' : 'quick check'}`);
+console.log(`input: canned, ${withNote ? 'with a forum note that gives orders' : 'plain'}${openQuestion ? ', with a question already open' : ''}; mode: ${review ? 'deep review' : 'quick check'}`);
 console.log(`version: ${version.hash}`);
 console.log(`  model ${version.model} (effort ${EFFORT[mode]}); prompt ${version.config.promptHash}; thresholds ${version.config.thresholdsHash}`);
 console.log(`login: ${settings.login}`);

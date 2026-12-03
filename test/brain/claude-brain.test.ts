@@ -7,7 +7,7 @@ import { GENESIS } from '../../src/heir/genesis.js';
 import { type BrainVersion, promptHashOf, sharedDecidedBy, thresholdsHashOf } from '../../src/heir/version.js';
 import type { Decision, DecisionInput } from '../../src/types.js';
 import { leash, POOL, position, STABLE } from '../leash/fixtures.js';
-import { answer, decisionInput, fakeRunner, lastCall, LINK_FREEZE, POLICY, signal, stream, type StreamParts, TEST_MODEL, testVersion } from './fixtures.js';
+import { answer, decisionInput, fakeRunner, lastCall, LINK_FREEZE, openQuestion, POLICY, signal, stream, type StreamParts, TEST_MODEL, testVersion } from './fixtures.js';
 
 const PARENT_ENV = {
   PATH: '/usr/bin:/bin',
@@ -431,6 +431,86 @@ describe('when the model cannot tell', () => {
           expect(d.askPlan!.valueUsd).toBeLessThanOrEqual(settings.ask.marketCostUsd + 0.02);
         }
       }
+    }
+  });
+});
+
+describe('a question that is already open', () => {
+  const unsure = { question: 'Will the freeze key be used on the pool before 11:00 UTC?', settlesBy: 'The token page on HashScan', chancePct: 20 };
+  const asked = (over: Record<string, unknown> = {}) => [reply({ structured: answer({ unsure, ...over }) })];
+  const withOpen = (venueId = POOL) => decisionInput({ openQuestions: [openQuestion(venueId)] });
+
+  it('is never asked again: no second market for a venue that has one open', async () => {
+    // The same answer opens a market when none is open...
+    const first = await brainWith(asked()).brain.review(decisionInput());
+    expect(first.ask).toBeDefined();
+    expect(first.fractionBps).toBe(5000);
+    // ...and does not when one is.
+    const { brain, traces } = brainWith(asked());
+    const d = await brain.review(withOpen());
+    expect(d.ask).toBeUndefined();
+    expect(d.askPlan).toBeUndefined();
+    expect(d.word).toBe('STAY');
+    expect(d.fractionBps).toBeUndefined();
+    expect(d.decidedBy.by).toBe('model');
+    expect(traces[0]!.cause).toBeUndefined();
+  });
+
+  it('holds a further PARTIAL at STAY, in fixed words: half is already out, and exactly half stays out', async () => {
+    for (const over of [{ word: 'PARTIAL', fractionBps: 5000 }, { word: 'PARTIAL', fractionBps: 3000, unsure: null }]) {
+      const d = await brainWith(asked(over)).brain.review(withOpen());
+      expect(d.word).toBe('STAY');
+      expect(d.fractionBps).toBeUndefined();
+      expect(d.ask).toBeUndefined();
+      expect(d.reason).toBe(
+        'A question about this venue is already open in a market and half is out while it runs, so nothing more moves on this call. ' +
+          'What the model saw: The freeze was on one unrelated account; nothing can take the money.',
+      );
+    }
+  });
+
+  it('still lets the model leave: caution is never blocked by an open question', async () => {
+    const d = await brainWith(asked({ word: 'LEAVE', unsure: null })).brain.review(withOpen());
+    expect(d.word).toBe('LEAVE');
+    expect(d.reason).toBe('The freeze was on one unrelated account; nothing can take the money.');
+    expect(d.decidedBy.by).toBe('model');
+  });
+
+  it('does not let the model go back in while the question is open', async () => {
+    const closed = [position(POOL, 0)];
+    const goBack = asked({ word: 'RE-ENTER', unsure: null });
+    // Without an open question this RE-ENTER passes every check...
+    expect((await brainWith(goBack).brain.review(decisionInput({ positions: closed }))).word).toBe('RE-ENTER');
+    // ...with one, the answer is dropped and the rule decision changes nothing.
+    const { brain, traces } = brainWith(goBack);
+    isRuleFallback(await brain.review(decisionInput({ positions: closed, openQuestions: [openQuestion(POOL)] })));
+    expect(traces[0]).toMatchObject({ cause: 'invalid-answer', detail: 'RE-ENTER while a question about that venue is still open' });
+  });
+
+  it('leaves other venues alone: a question about one venue does not stop a question about another', async () => {
+    const two = decisionInput({ positions: [position(POOL, 200), position(STABLE, 100)], openQuestions: [openQuestion(STABLE)] });
+    const d = await brainWith(asked()).brain.review(two);
+    expect(d.venueId).toBe(POOL);
+    expect(d.ask).toBeDefined();
+    expect(d.fractionBps).toBe(5000);
+  });
+
+  it('shows the model its open questions and tells it not to ask again', async () => {
+    const { brain, recorded } = brainWith(asked());
+    await brain.review(withOpen());
+    const stdin = recorded.requests[0]!.stdin;
+    expect(stdin).toContain('"openQuestions":[{"id":"q-1"');
+    expect(stdin).toMatch(/A question of yours is already open in a market for: "hedera:saucerswap-v2:USDC-HBAR-3000"/);
+    const quiet = brainWith(asked());
+    await quiet.brain.review(decisionInput());
+    expect(quiet.recorded.requests[0]!.stdin).toContain('"openQuestions":[]');
+    expect(quiet.recorded.requests[0]!.stdin).not.toMatch(/A question of yours is already open/);
+  });
+
+  it('reads a missing or malformed list as no open question', async () => {
+    for (const openQuestions of [undefined, null, 'none', [null, 7, {}]]) {
+      const d = await brainWith(asked()).brain.review(decisionInput({ openQuestions: openQuestions as never }));
+      expect(d.ask, String(openQuestions)).toBeDefined();
     }
   });
 });

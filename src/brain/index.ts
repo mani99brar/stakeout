@@ -1,6 +1,6 @@
 export { brainFromVersion, type BrainDecision, type BrainOptions, type BrainTrace, ClaudeBrain } from './claude-brain.js';
 export { type FailureCause, fallbackVenue, ruleDecision } from './fallback.js';
-export { linksInInput, type Mode, renderPrompt, venuesInPlay } from './prompt.js';
+export { type JudgementInput, linksInInput, type Mode, renderPrompt, venuesInPlay, venuesWithOpenQuestion } from './prompt.js';
 export { type InitReport, type Runner, type RunRequest, type RunResult, readStream, spawnRunner } from './runner.js';
 export { answerSchema, type ModelAnswer } from './schema.js';
 export { type BrainSettings, DEFAULT_SETTINGS, EFFORT, settingsFromEnv } from './settings.js';

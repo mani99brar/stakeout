@@ -21,7 +21,7 @@ import {
 import { isLater } from '../leash/value.js';
 import type { Brain, DecisionInput, PositionState } from '../types.js';
 import { type FailureCause, ruleDecision } from './fallback.js';
-import { type Mode, renderPrompt, venuesInPlay } from './prompt.js';
+import { type JudgementInput, type Mode, renderPrompt, venuesInPlay, venuesWithOpenQuestion } from './prompt.js';
 import { type Runner, readStream, spawnRunner, type StreamReport } from './runner.js';
 import { answerSchema } from './schema.js';
 import { type BrainSettings, DEFAULT_SETTINGS, EFFORT } from './settings.js';
@@ -67,6 +67,7 @@ const ANSWER_TOOL = 'StructuredOutput';
 const MARKET_OPEN_MS = 60 * 60 * 1000; // a question stays open one hour
 const HALF_BPS = 5000; // while a market runs, exactly half is out
 const UNSURE_NOTE = 'I cannot tell, and a better answer is worth paying for: I am asking a market, open for one hour, and exactly half comes out while it runs.';
+const HELD_NOTE = 'A question about this venue is already open in a market and half is out while it runs, so nothing more moves on this call.';
 // Variables a network may need to reach the provider. Nothing else of the parent's environment passes.
 const NETWORK_VARS = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'];
 const TOKEN_VAR = 'CLAUDE_CODE_OAUTH_TOKEN';
@@ -116,16 +117,16 @@ export class ClaudeBrain implements Brain {
     this.parentEnv = opts.parentEnv ?? process.env;
   }
 
-  screen(input: DecisionInput): Promise<BrainDecision> {
+  screen(input: JudgementInput): Promise<BrainDecision> {
     return this.decide('screen', input);
   }
 
-  review(input: DecisionInput): Promise<BrainDecision> {
+  review(input: JudgementInput): Promise<BrainDecision> {
     return this.decide('review', input);
   }
 
   /** Never throws: every failure becomes a rule decision. */
-  private async decide(mode: Mode, input: DecisionInput): Promise<BrainDecision> {
+  private async decide(mode: Mode, input: JudgementInput): Promise<BrainDecision> {
     const started = Date.now();
     const trace: BrainTrace = {
       mode,
@@ -173,7 +174,7 @@ export class ClaudeBrain implements Brain {
     return decision;
   }
 
-  private async ask(mode: Mode, given: DecisionInput, trace: BrainTrace): Promise<BrainDecision> {
+  private async ask(mode: Mode, given: JudgementInput, trace: BrainTrace): Promise<BrainDecision> {
     // The answer is checked against the records the model was shown, so they are copied before the child
     // starts: a record the caller adds while the child runs is not one the model may cite.
     const input = snapshot(given);
@@ -232,7 +233,8 @@ export class ClaudeBrain implements Brain {
       decidedBy: stampOf(this.version.config),
       ...(mode === 'screen' && checked.needsDeepReview ? { needsDeepReview: true } : {}),
     };
-    if (checked.unsure) this.weighQuestion(decision, checked.unsure, input);
+    if (venuesWithOpenQuestion(input).has(decision.venueId)) holdWhileMarketRuns(decision);
+    else if (checked.unsure) this.weighQuestion(decision, checked.unsure, input);
     return decision;
   }
 
@@ -361,6 +363,18 @@ export class ClaudeBrain implements Brain {
   }
 }
 
+/**
+ * A question about this venue is already open, and half came out when it opened. Nothing is asked again, and
+ * a further PARTIAL would take out more than half, so it is held at STAY. LEAVE passes untouched: caution is
+ * always allowed. (RE-ENTER never reaches here; the answer check refuses it.)
+ */
+function holdWhileMarketRuns(decision: BrainDecision): void {
+  if (decision.word !== 'PARTIAL') return;
+  decision.word = 'STAY';
+  delete decision.fractionBps;
+  decision.reason = `${HELD_NOTE} What the model saw: ${decision.reason}`;
+}
+
 function latestPosition(positions: PositionState[], venueId: string): PositionState | undefined {
   let best: PositionState | undefined;
   for (const p of positions) if (p.venueId === venueId && (!best || isLater(p.at, best.at))) best = p;
@@ -368,7 +382,7 @@ function latestPosition(positions: PositionState[], venueId: string): PositionSt
 }
 
 /** A copy the caller cannot change afterwards. Records that cannot be copied are used as they are. */
-function snapshot(input: DecisionInput): DecisionInput {
+function snapshot(input: JudgementInput): JudgementInput {
   try {
     return structuredClone(input);
   } catch {
