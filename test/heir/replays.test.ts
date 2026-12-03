@@ -13,7 +13,7 @@ describe('the replay set', () => {
   });
 
   it('includes cases where staying, leaving and going back are each the better call', () => {
-    expect(new Set(REPLAYS.map((r) => r.hindsight))).toEqual(new Set(['STAY', 'LEAVE', 'PARTIAL', 'RE-ENTER']));
+    expect(new Set(REPLAYS.map((r) => r.hindsight))).toEqual(new Set(['STAY', 'LEAVE', 'RE-ENTER']));
     const stayWins = REPLAYS.filter((r) => r.outcome.outPnlUsd <= r.outcome.inPnlUsd);
     expect(stayWins.length).toBeGreaterThanOrEqual(2);
   });
@@ -96,5 +96,20 @@ describe('the replay set', () => {
     const inputs = replayInputs(policy);
     expect(inputs.map((i) => i.id)).toEqual(REPLAYS.map((r) => r.id));
     for (const i of inputs) expect(promptFor(live, i.input)).toContain('[replay] ');
+  });
+});
+
+describe('each replay and the default score', () => {
+  it('agree on which word was best', async () => {
+    const { dollarsSaved } = await import('../../src/heir/compare.js');
+    const score = dollarsSaved();
+    for (const r of REPLAYS) {
+      const input = r.build(policy);
+      const venueId = r.outcome.venueId;
+      const scoreOf = (word: 'STAY' | 'PARTIAL' | 'LEAVE' | 'RE-ENTER'): number =>
+        score([{ caseId: r.id, input, outcome: r.outcome, decision: { venueId, word, reason: 'r', kind: 'security', evidence: [], decidedBy: { by: 'rule', rule: 'range' } } }]) as number;
+      const best = (['STAY', 'PARTIAL', 'LEAVE', 'RE-ENTER'] as const).reduce((a, b) => (scoreOf(b) > scoreOf(a) ? b : a));
+      expect(best, r.id).toBe(r.hindsight);
+    }
   });
 });

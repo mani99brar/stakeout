@@ -32,7 +32,7 @@ export interface Replay {
   title: string;
   at: string; // the historical moment being replayed
   start: Start;
-  hindsight: Word; // what looks right knowing the outcome; documentation only, never shown to a model
+  hindsight: Word; // the word that scores best on the outcome below; for readers, never shown to a model
   sources: Evidence[];
   outcome: CaseOutcome;
   build(policy: string): DecisionInput;
@@ -269,7 +269,7 @@ const bonzoSpillover: Replay = {
   title: 'A USDC/HBAR pool position while the drained funds move through the exchange',
   at: '2026-07-11T01:10:00Z',
   start: 'review',
-  hindsight: 'PARTIAL',
+  hindsight: 'LEAVE',
   sources: [SRC.bonzoReport, SRC.attackerTxs, SRC.usdcJul, SRC.hbarJul],
   outcome: {
     venueId: VENUES.hbarPool.id,
