@@ -6,7 +6,7 @@ import type { BookEntry, LogMessage, LogRef, PublicLog } from '../../src/types.j
 import { Books, booksMessage, classifyPayment, isTeamWallet, publishBooks, snapshotHash, totalsOf } from '../../src/log/books.js';
 import { canonicalJson, decodeJson, encodeJson, hashOf } from '../../src/log/codec.js';
 
-const TEAM = ['0.0.11717771', '0xBC4F1c700AAeEE01cF46C6869b01850A669d1D71'];
+const TEAM = ['0.0.7001', '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01'];
 const CUSTOMER = '0.0.424242';
 const CAPITAL = { startUsd: 500, nowUsd: 503, holdUsd: 498, ghostUsd: 501, twinUsd: 500 };
 const at = (minute: number): string => `2026-12-04T10:${String(minute).padStart(2, '0')}:00.000Z`;
@@ -76,15 +76,15 @@ describe('the JSON codec', () => {
 
 describe('team wallets', () => {
   it('are matched by account id or address, whatever the letter case', () => {
-    expect(isTeamWallet('0.0.11717771', TEAM)).toBe(true);
-    expect(isTeamWallet('0xbc4f1c700aaeee01cf46c6869b01850a669d1d71', TEAM)).toBe(true);
-    expect(isTeamWallet(' 0.0.11717771 ', TEAM)).toBe(true);
+    expect(isTeamWallet('0.0.7001', TEAM)).toBe(true);
+    expect(isTeamWallet('0xabcdef0123456789abcdef0123456789abcdef01', TEAM)).toBe(true);
+    expect(isTeamWallet(' 0.0.7001 ', TEAM)).toBe(true);
     expect(isTeamWallet(CUSTOMER, TEAM)).toBe(false);
     expect(isTeamWallet(undefined, TEAM)).toBe(false);
   });
 
   it('pay for tests, customers pay revenue', () => {
-    expect(classifyPayment({ from: '0.0.11717771', source: 'check-sale' }, TEAM)).toEqual({ side: 'not-revenue', source: 'team-test' });
+    expect(classifyPayment({ from: '0.0.7001', source: 'check-sale' }, TEAM)).toEqual({ side: 'not-revenue', source: 'team-test' });
     expect(classifyPayment({ from: CUSTOMER, source: 'check-sale' }, TEAM)).toEqual({ side: 'revenue', source: 'check-sale' });
     expect(classifyPayment({ from: CUSTOMER, source: 'watch-sale' }, TEAM)).toEqual({ side: 'revenue', source: 'watch-sale' });
   });
@@ -94,7 +94,7 @@ describe('the books file', () => {
   it('keeps lines as JSON lines and reads them back with their amounts intact', () => {
     const books = fresh();
     books.add(sale(1, CUSTOMER, '0.0.424242@1.000000001'));
-    books.add(fee(2, '0.0.11717768@2.000000001', 482_290n, 0.00025));
+    books.add(fee(2, '0.0.7002@2.000000001', 482_290n, 0.00025));
     const lines = readFileSync(books.file, 'utf8').trim().split('\n');
     expect(lines).toHaveLength(2);
     expect(lines[0]).toContain('"amount":{"$bigint":"50000"}');
@@ -103,7 +103,7 @@ describe('the books file', () => {
 
   it('books a team wallet’s payment as a test even when the caller says revenue', () => {
     const books = fresh();
-    const stored = books.add(sale(1, '0.0.11717771', '0.0.11717771@1.000000001'));
+    const stored = books.add(sale(1, '0.0.7001', '0.0.7001@1.000000001'));
     expect(stored.side).toBe('not-revenue');
     expect(stored.source).toBe('team-test');
     expect(stored.note).toMatch(/team wallet/);
@@ -147,7 +147,7 @@ describe('a snapshot', () => {
   function filled(): Books {
     const books = fresh();
     books.add(sale(1, CUSTOMER, 'tx1'));
-    books.add(sale(2, '0.0.11717771', 'tx2')); // the team testing its own shop
+    books.add(sale(2, '0.0.7001', 'tx2')); // the team testing its own shop
     books.add({ side: 'revenue', source: 'pool-fees', at: at(3), usd: 0.31, token: 'USDC', amount: 310_000n, txId: 'tx3' });
     books.add(fee(4, 'tx4', 482_290n, 0.00025));
     books.add({ side: 'cost', source: 'data-purchase', at: at(5), usd: 0.1, token: 'USDC', amount: 100_000n, txId: 'tx5', counterparty: '0.0.99' });
