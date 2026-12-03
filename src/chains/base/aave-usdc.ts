@@ -459,8 +459,10 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
     const steps: { step: StepName; rc: ChainReceipt }[] = [{ step: 'withdraw', rc }];
     const got = sumTransfers(rc, USDC, A_USDC, me);
     const receipt = await this.receipt('exit', callSeq, rc, steps, [{ token: USDC, amount: got }], []);
-    if (got < min || (!all && got !== expected)) {
-      throw new ExecutionError(`the withdrawal returned ${got} USDC units; expected ${all ? `at least ${min}` : expected}`, { step: 'check', state: 'mined', txIds: [rc.hash], allowance: 'none', receipt });
+    // A mined withdrawal always pays something. A receipt that shows no payment (its logs are missing or do not
+    // match) is not passed on as a withdrawal of nothing: the caller is told to read the position instead.
+    if (got === 0n || got < min || (!all && got !== expected)) {
+      throw new ExecutionError(`the withdrawal's receipt shows ${got} USDC units returned; expected ${all ? `at least ${min > 0n ? min : 1n}` : expected}. Read the position before trying again.`, { step: 'check', state: 'mined', txIds: [rc.hash], allowance: 'none', receipt });
     }
     return receipt;
   }

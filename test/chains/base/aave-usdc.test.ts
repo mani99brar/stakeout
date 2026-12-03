@@ -446,6 +446,14 @@ describe('exiting', () => {
     const receipt = await adapter.execute(exit(5_000, { min: [{ token: USDC_BASE, amount: 50n * USD }] }), 3);
     expect(receipt.received).toEqual([{ token: USDC_BASE, amount: 50n * USD }]);
   });
+  it('does not report a full exit as done when its receipt shows nothing paid', async () => {
+    const { chain, adapter } = await entered();
+    chain.dropLogs = true; // the withdrawal is mined, but the node's receipt carries no events
+    const err = await failure(adapter.execute(exit(10_000), 2));
+    expect(err.detail).toMatchObject({ step: 'check', state: 'mined', txIds: [chain.sent[0]!.hash] });
+    expect(err.detail.receipt?.received).toEqual([{ token: USDC_BASE, amount: 0n }]);
+    expect(err.message).toContain('Read the position');
+  });
   it('reports a withdrawal the node rejects without claiming money moved', async () => {
     const { chain, adapter } = await entered();
     chain.failNext('withdraw', 'reject');
