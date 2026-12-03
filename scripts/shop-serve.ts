@@ -88,7 +88,13 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     if (stopping) return;
     stopping = true;
     log('stopping: no new requests; waiting for open sales to reach the books');
-    server.close();
-    void shop.idle().then(() => process.exit(0));
+    // Requests already under way finish first: one of them may be waiting for its payment to
+    // settle, and its book line does not exist until it has.
+    server.close(() => void shop.idle().then(() => process.exit(0)));
+    // A connection that never ends must not keep the process alive for good.
+    setTimeout(() => {
+      log('stopping: gave up waiting after 3 minutes; look in this log for a "settled" line with no BOOK line after it');
+      process.exit(1);
+    }, 180_000).unref();
   });
 }
