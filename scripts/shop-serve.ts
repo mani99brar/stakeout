@@ -14,7 +14,7 @@ import { createServer } from 'node:http';
 import { dirname } from 'node:path';
 import { HTTPFacilitatorClient } from '@x402/core/server';
 import { NETWORKS, netFromEnv } from '../src/config.js';
-import { bookEntryToJson } from '../src/shop/book.js';
+import { bookEntryToJson, parseTeamWallets } from '../src/shop/book.js';
 import { mirrorConfirmer, networkHbarUsd } from '../src/shop/confirm.js';
 import { asArray, field, httpGetJson } from '../src/shop/http.js';
 import { HBAR_ASSET, formatPrice, isEntityId, priceFor, x402Network } from '../src/shop/pricing.js';
@@ -28,10 +28,7 @@ const network = netFromEnv();
 const payTo = process.env.STAKEOUT_SHOP_PAYTO ?? '';
 if (!isEntityId(payTo)) throw new Error('set STAKEOUT_SHOP_PAYTO to the agent account id, e.g. 0.0.1234');
 
-const teamRaw = process.env.STAKEOUT_TEAM_WALLETS;
-if (teamRaw === undefined) throw new Error('set STAKEOUT_TEAM_WALLETS to the team account ids (comma separated), or to "none"');
-const teamWallets = teamRaw === 'none' ? [] : teamRaw.split(',').map((s) => s.trim()).filter(Boolean);
-for (const id of teamWallets) if (!isEntityId(id)) throw new Error(`STAKEOUT_TEAM_WALLETS: ${id} is not an account id`);
+const teamWallets = parseTeamWallets(process.env.STAKEOUT_TEAM_WALLETS);
 
 const port = Number(process.env.STAKEOUT_SHOP_PORT ?? 4410);
 const host = process.env.STAKEOUT_SHOP_HOST ?? '127.0.0.1';
@@ -73,7 +70,8 @@ const shop = createShop({
     log(`BOOK ${line}`);
   },
   xray: makeXray({ network }),
-  confirm: mirrorConfirmer(network),
+  // A sale is revenue only once its record is seen, so the books wait a full minute for the mirror node.
+  confirm: mirrorConfirmer(network, { waitMs: 60_000 }),
   hbarUsd: () => networkHbarUsd(network),
   log,
 });

@@ -1,10 +1,11 @@
 // Turns a settled payment into a line for the books.
 //
-// One paid call is one line. A payment from a wallet on the team list is a test, never revenue,
-// and a payment whose payer cannot be named is not counted as revenue either.
+// One paid call is one line. A payment from a wallet on the team list is a test, never revenue.
+// A payment is revenue only when the public record shows it reaching the account from a payer
+// that can be named; a facilitator's word alone is not enough.
 import { NETWORKS, type Network } from '../config.js';
 import type { BookEntry } from '../types.js';
-import type { ShopPrice } from './pricing.js';
+import { isEntityId, type ShopPrice } from './pricing.js';
 
 /** A payment the facilitator reported as settled, before the books have seen it. */
 export interface Sale {
@@ -83,11 +84,20 @@ export function bookEntryFor(sale: Sale, ctx: BookContext): BookEntry {
   const usd = usdValue(sale.price, amount, ctx.hbarUsd);
   if (usd === undefined) notes.push('no HBAR price was available, so the dollar value is shown as 0');
 
+  // Any team wallet among the accounts the record shows paying makes the sale a test.
+  const teamDebited = conf?.payers.find((id) => ctx.teamWallets.includes(id));
+  if (teamDebited !== undefined && (payer === undefined || !ctx.teamWallets.includes(payer))) payer = teamDebited;
   const isTeam = payer !== undefined && ctx.teamWallets.includes(payer);
   let line: Pick<BookEntry, 'side' | 'source'>;
   if (isTeam) {
     line = { side: 'not-revenue', source: 'team-test' };
     notes.push('the payer is a team wallet');
+  } else if (!conf) {
+    line = { side: 'not-revenue', source: 'team-test' };
+    notes.push('no public record confirmed this payment, so it is not counted as revenue');
+  } else if (conf.credited <= 0n) {
+    line = { side: 'not-revenue', source: 'team-test' };
+    notes.push('the public record shows nothing reaching the account, so this is not counted as revenue');
   } else if (payer === undefined) {
     line = { side: 'not-revenue', source: 'team-test' };
     notes.push('the payer could not be identified, so this is not counted as revenue');
@@ -106,6 +116,21 @@ export function bookEntryFor(sale: Sale, ctx: BookContext): BookEntry {
     ...(payer ? { counterparty: payer } : {}),
     note: notes.join('; '),
   } as BookEntry;
+}
+
+/**
+ * Reads the team wallet list from its setting: account ids separated by commas, or the word
+ * "none" for no list. A blank value is refused, because an empty list by accident would book
+ * the team's own test payments as revenue.
+ */
+export function parseTeamWallets(raw: string | undefined): string[] {
+  if (raw === undefined) throw new Error('set STAKEOUT_TEAM_WALLETS to the team account ids (comma separated), or to "none"');
+  if (raw.trim() === 'none') return [];
+  const ids = raw.split(',').map((s) => s.trim());
+  if (ids.some((id) => !isEntityId(id))) {
+    throw new Error('STAKEOUT_TEAM_WALLETS must be account ids such as 0.0.1234 separated by commas, or the word "none" for no list');
+  }
+  return ids;
 }
 
 /** JSON for one book line. Amounts are bigint, which JSON has no type for, so they are written as strings. */

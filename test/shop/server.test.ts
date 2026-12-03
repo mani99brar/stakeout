@@ -164,12 +164,27 @@ describe('paid routes', () => {
     expect(r.entries[0]).toMatchObject({ side: 'not-revenue', source: 'team-test', counterparty: '0.0.6001', amount: PRICE.amount });
   });
 
-  it('still books a sale the mirror node has not shown yet, and says so', async () => {
+  it('books a sale the mirror node has not shown, but not as revenue', async () => {
     const r = await rig({ confirm: async () => undefined });
     expect((await r.pay(`${r.url}/read/${VENUE}`)).status).toBe(200);
     await r.idle();
-    expect(r.entries[0]).toMatchObject({ side: 'revenue', source: 'check-sale', counterparty: r.buyer.accountId, txId: r.ledger.submitted[0] });
+    expect(r.entries).toHaveLength(1);
+    expect(r.entries[0]).toMatchObject({ side: 'not-revenue', counterparty: r.buyer.accountId, txId: r.ledger.submitted[0] });
     expect(r.entries[0]!.note).toContain('mirror node had not shown');
+  });
+
+  it('keeps a line the books refused, whole, in the log', async () => {
+    const r = await rig({
+      books: () => {
+        throw new Error('disk full');
+      },
+    });
+    expect((await r.pay(`${r.url}/read/${VENUE}`)).status).toBe(200);
+    await r.idle();
+    const line = r.logs.find((l) => l.includes('was not written'));
+    expect(line).toContain('disk full');
+    expect(line).toContain(`"txId":"${r.ledger.submitted[0]}"`);
+    expect(line).toContain('"amount":"40000000"');
   });
 
   it('does not ask for money for a venue it has no profile of', async () => {

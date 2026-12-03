@@ -15,7 +15,7 @@ import { ExactHederaScheme } from '@x402/hedera/exact/server';
 import express, { type Express, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import type { Network } from '../config.js';
 import type { RiskProfile, VenueState } from '../types.js';
-import { bookEntryFor, txUrl, type BookSink, type Sale } from './book.js';
+import { bookEntryFor, bookEntryToJson, txUrl, type BookSink, type Sale } from './book.js';
 import type { PaymentConfirmer } from './confirm.js';
 import { formatPrice, isEntityId, priceFor, x402Network, type ShopPrice } from './pricing.js';
 import { DEFAULT_CHECK_RULES, externalProfiles, externalRead, preDepositCheck, venueRead, type CheckRules, type ProfileSource } from './reads.js';
@@ -116,7 +116,13 @@ export function createShop(deps: ShopDeps): Shop {
         hbarUsd = undefined;
       }
     }
-    await deps.books(bookEntryFor(sale, { network, teamWallets: deps.teamWallets, hbarUsd, confirmation }));
+    const entry = bookEntryFor(sale, { network, teamWallets: deps.teamWallets, hbarUsd, confirmation });
+    try {
+      await deps.books(entry);
+    } catch (err) {
+      // The whole line goes into the error, so a line the books refused can be entered by hand.
+      throw new Error(`${err instanceof Error ? err.message : String(err)}; the line was ${bookEntryToJson(entry)}`);
+    }
   }
 
   resourceServer.onAfterSettle(async (ctx) => {
