@@ -461,6 +461,16 @@ describe('where the money can go', () => {
     }
     expect([...chain.allowances.keys()]).toEqual([`${lc(ME)}>${lc(AAVE_V3_BASE.pool)}`]);
   });
+  it('keeps the wallet and every step of the money path out of reach of whoever holds the adapter', async () => {
+    // A caller that could reach a step directly could run it while the adapter is off, or hand it an address.
+    const { chain, adapter } = setup({ enabled: false });
+    const open = adapter as unknown as Record<string, unknown>;
+    for (const name of ['signer', 'provider', 'run', 'prepare', 'enter', 'exit', 'send', 'verified', 'queue']) {
+      expect(open[name], name).toBeUndefined();
+    }
+    expect(JSON.stringify(adapter)).not.toContain(ME);
+    expect(chain.sent).toEqual([]);
+  });
   it('reading someone else\'s position does not let an action touch it', async () => {
     const { chain, adapter } = setup();
     chain.aUsdc.set(lc(OTHER), 500n * USD);
