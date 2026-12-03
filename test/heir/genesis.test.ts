@@ -59,8 +59,9 @@ describe('the one loader of the active version', () => {
     expect(active.version.hash).toBe(new BrainStore(repo('brains')).activeHash());
     expect(active.thresholds).toEqual(active.version.thresholds);
     expect(active.version.config).toEqual(makeVersion(active.version).config);
-    // Today the active version is the first one, so the grading's defaults and the live thresholds are the same numbers.
-    expect(active.version.hash).toBe(makeVersion(GENESIS).hash);
-    expect(active.thresholds).toEqual(DEFAULT_THRESHOLDS);
+    expect(checkThresholds(active.thresholds)).toEqual([]);
+    // While the first version holds the seat, the grading's defaults and the live thresholds are the same
+    // numbers. Once an heir has taken over they may differ, and the grading must be given these.
+    if (active.version.meta.parent === null) expect(active.thresholds).toEqual(DEFAULT_THRESHOLDS);
   });
 });
