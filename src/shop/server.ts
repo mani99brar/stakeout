@@ -58,8 +58,9 @@ const PAID = {
 } as const;
 
 const SETTLED_KEEP_MS = 5 * 60_000;
-// A signed Hedera transfer can be submitted for at most three minutes, so its id cannot come back after this.
-const SOLD_KEEP_MS = 15 * 60_000;
+// How many sold transaction ids are remembered. The list is bounded by count and never by time:
+// a facilitator can repeat an old "settled" answer long after the transfer itself has expired.
+const SOLD_KEEP = 200_000;
 
 export function createShop(deps: ShopDeps): Shop {
   const { network, payTo, profiles } = deps;
@@ -98,7 +99,7 @@ export function createShop(deps: ShopDeps): Shop {
   // A paid handler serves only if it finds its request here, and takes the entry out when it does.
   const settled = new Map<string, { sale: Sale; at: number }>();
   // Transactions already sold against. One transfer buys one answer, even if a facilitator reports it twice.
-  const soldTx = new Map<string, number>();
+  const soldTx = new Set<string>();
   const pending = new Set<Promise<void>>();
 
   async function book(sale: Sale): Promise<void> {
@@ -136,12 +137,12 @@ export function createShop(deps: ShopDeps): Shop {
     }
     const at = now().getTime();
     for (const [key, entry] of settled) if (at - entry.at > SETTLED_KEEP_MS) settled.delete(key);
-    for (const [key, seenAt] of soldTx) if (at - seenAt > SOLD_KEEP_MS) soldTx.delete(key);
     if (soldTx.has(txId)) {
       log(`settle reported ${txId} a second time; it was sold against once and is not served again`);
       return;
     }
-    soldTx.set(txId, at);
+    soldTx.add(txId);
+    if (soldTx.size > SOLD_KEEP) soldTx.delete(soldTx.values().next().value!); // the oldest id leaves first
 
     const sale: Sale = {
       route: `${request?.method ?? ''} ${request?.routePattern ?? ''}`.trim(),

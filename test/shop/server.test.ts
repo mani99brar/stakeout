@@ -80,6 +80,11 @@ async function quoteAndSign(url: string, buyer: Wallet, signer?: ClientHederaSig
   return { required, headers: http.encodePaymentSignatureHeader(payload) };
 }
 
+/** A refusal must carry no part of a paid answer: no grade, scores, findings, summary or check result. */
+function expectNothingServed(body: string): void {
+  for (const part of ['"grade"', '"scores"', '"evidence"', '"summary"', '"answer"', '"reasons"', '"stakeNote"']) expect(body, part).not.toContain(part);
+}
+
 describe('paid routes', () => {
   it('quotes the price in HBAR to the agent account, upfront, and serves nothing unpaid', async () => {
     const r = await rig();
@@ -244,6 +249,7 @@ describe('paid routes', () => {
     const { headers } = await quoteAndSign(`${r.url}/read/${VENUE}`, r.buyer, short);
     const res = await fetch(`${r.url}/read/${VENUE}`, { headers });
     expect(res.status).toBe(402);
+    expectNothingServed(await res.text());
     expect(r.ledger.balances.get(SELLER)).toBe(0n);
     await r.idle();
     expect(r.entries).toHaveLength(0);
@@ -261,8 +267,11 @@ describe('paid routes', () => {
     const { headers } = await quoteAndSign(`${r.url}/read/${VENUE}`, r.buyer, diverted);
     const res = await fetch(`${r.url}/read/${VENUE}`, { headers });
     expect(res.status).toBe(402);
+    expectNothingServed(await res.text());
     expect(r.ledger.balances.get(other.accountId)).toBe(0n);
     expect(r.ledger.balances.get(SELLER)).toBe(0n);
+    await r.idle();
+    expect(r.entries).toHaveLength(0);
   });
 
   it('serves nothing when a facilitator says "settled" without a transaction to show', async () => {
@@ -289,6 +298,25 @@ describe('paid routes', () => {
     const r = await rig({ facilitator: { verify: ledger.facilitator.verify, getSupported: ledger.facilitator.getSupported, settle: async () => same } });
     const one = await quoteAndSign(`${r.url}/read/${VENUE}`, r.buyer);
     expect((await fetch(`${r.url}/read/${VENUE}`, { headers: one.headers })).status).toBe(200);
+    const two = await quoteAndSign(`${r.url}/read/${VENUE}`, r.buyer);
+    const res = await fetch(`${r.url}/read/${VENUE}`, { headers: two.headers });
+    expect(res.status).toBe(402);
+    expect(await res.text()).not.toContain('"grade"');
+    await r.idle();
+    expect(r.entries).toHaveLength(1);
+  });
+
+  it('still refuses a transfer reported again long after it was sold', async () => {
+    const ledger = makeLedger();
+    const same = { success: true, transaction: '0.0.7001@1796329000.000000001', network: TESTNET, payer: '0.0.6001' };
+    let clock = Date.parse('2026-12-04T02:00:00.000Z');
+    const r = await rig({
+      facilitator: { verify: ledger.facilitator.verify, getSupported: ledger.facilitator.getSupported, settle: async () => same },
+      now: () => new Date(clock),
+    });
+    const one = await quoteAndSign(`${r.url}/read/${VENUE}`, r.buyer);
+    expect((await fetch(`${r.url}/read/${VENUE}`, { headers: one.headers })).status).toBe(200);
+    clock += 6 * 60 * 60_000;
     const two = await quoteAndSign(`${r.url}/read/${VENUE}`, r.buyer);
     const res = await fetch(`${r.url}/read/${VENUE}`, { headers: two.headers });
     expect(res.status).toBe(402);
