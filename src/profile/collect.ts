@@ -1,0 +1,355 @@
+// Gathers the public facts a venue's profile is scored from: token keys and who holds them,
+// the pool's contract and reserves, trading history, and what the free off-chain sources say.
+// Every read goes through the shared Http layer, so it is cached and rate-limited.
+import { id as keccakText } from 'ethers';
+import { NETWORKS } from '../config.js';
+import type { PositionState, VenueRef } from '../types.js';
+import { parseVenueId } from '../watch/discover.js';
+import { decodeMirrorKey, type KeyShape } from '../watch/hedera-key.js';
+import { toBig } from '../watch/http.js';
+import { idFromLongZero, type Mirror, type MirrorToken } from '../watch/mirror.js';
+import { allowedSources, isNegative, itemsAbout, type OffchainItem, type OffchainSource } from '../watch/offchain.js';
+import { isDollarToken, knownToken, SAUCERSWAP_V2 } from '../watch/registry.js';
+import type { DayBar, Saucer, SaucerTokenInfo } from '../watch/saucerswap.js';
+import { hacksFor, networkHacks, protocolsForToken, type DefiLlama, type LlamaHack, type LlamaProtocol } from '../watch/sources/defillama.js';
+import { isOpen, readStatus, type StatusIncident } from '../watch/status.js';
+import { KEY_ROLES, type ContractFacts, type HolderFacts, type KeyRole, type PoolFacts, type TalkFacts, type TokenFacts, type VenueFacts } from './facts.js';
+
+export interface Readers {
+  mirror: Mirror;
+  saucer: Saucer;
+  llama: DefiLlama;
+  feeds: OffchainSource[]; // news and incident feeds; paid ones are skipped unless listed in `paidSources`
+  paidSources?: string[];
+  positions?: PositionState[]; // the agent's own positions, when the caller knows them
+  now?: () => number;
+}
+
+const selector = (signature: string): string => keccakText(signature).slice(0, 10);
+
+/** keccak256("eip1967.proxy.implementation") - 1 */
+export const EIP1967_IMPLEMENTATION_SLOT = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc';
+
+const PAUSE_SELECTORS = ['pause()', 'unpause()'].map(selector);
+const UPGRADE_SELECTORS = ['upgradeTo(address)', 'upgradeToAndCall(address,bytes)'].map(selector);
+
+/** True when the runtime bytecode pushes one of the 4-byte selectors (PUSH4 = 0x63). */
+export function hasSelector(runtimeBytecode: string | undefined, selectors: string[]): boolean {
+  if (!runtimeBytecode) return false;
+  const code = runtimeBytecode.toLowerCase();
+  return selectors.some((s) => code.includes(`63${s.slice(2).toLowerCase()}`));
+}
+
+const word = (result: string, index: number): bigint => BigInt(`0x${result.slice(2 + index * 64, 2 + (index + 1) * 64) || '0'}`);
+const signed = (v: bigint, bits: number): bigint => (v >= 1n << BigInt(bits - 1) ? v - (1n << BigInt(bits)) : v);
+
+const TOKEN_KEY_FIELD: Record<KeyRole, keyof MirrorToken> = {
+  admin: 'admin_key',
+  wipe: 'wipe_key',
+  freeze: 'freeze_key',
+  pause: 'pause_key',
+  kyc: 'kyc_key',
+  supply: 'supply_key',
+  feeSchedule: 'fee_schedule_key',
+};
+
+class Collector {
+  private readonly contracts = new Map<string, Promise<ContractFacts>>();
+  readonly gaps: string[] = [];
+
+  constructor(private readonly r: Readers) {}
+
+  contract(id: string, probeSafe: boolean): Promise<ContractFacts> {
+    const key = `${id}:${probeSafe}`;
+    let p = this.contracts.get(key);
+    if (!p) {
+      p = this.readContract(id, probeSafe);
+      this.contracts.set(key, p);
+    }
+    return p;
+  }
+
+  private async readContract(id: string, probeSafe: boolean): Promise<ContractFacts> {
+    const { mirror } = this.r;
+    const url = mirror.contractUrl(id);
+    const none: ContractFacts = { id, url, exists: false, deleted: false, adminKey: { kind: 'unknown', raw: '' }, selfAdmin: false, canPause: false, canUpgrade: false };
+    if (!/^0\.0\.\d+$/.test(id)) return none;
+    let c;
+    try {
+      c = await mirror.contract(id);
+    } catch (err) {
+      this.gaps.push(`contract ${id} (${(err as Error).message})`);
+      return none;
+    }
+    if (!c) return none;
+    const adminKey = decodeMirrorKey(c.admin_key);
+    const facts: ContractFacts = {
+      id,
+      url,
+      exists: true,
+      deleted: c.deleted === true,
+      adminKey,
+      selfAdmin: adminKey.kind === 'contract' && adminKey.id === c.contract_id,
+      canPause: hasSelector(c.runtime_bytecode, PAUSE_SELECTORS),
+      canUpgrade: hasSelector(c.runtime_bytecode, UPGRADE_SELECTORS),
+    };
+    try {
+      const slot = await mirror.slot(id, EIP1967_IMPLEMENTATION_SLOT, 10 * 60_000);
+      if (slot && BigInt(slot.value) !== 0n) {
+        facts.proxy = { implementation: `0x${slot.value.slice(-40)}`, changedAt: new Date(Number(slot.timestamp.split('.')[0]) * 1000).toISOString(), url: mirror.slotUrl(id, EIP1967_IMPLEMENTATION_SLOT) };
+      }
+    } catch (err) {
+      this.gaps.push(`proxy slot of ${id} (${(err as Error).message})`);
+    }
+    if (probeSafe && !facts.proxy) {
+      try {
+        const threshold = await mirror.call(c.evm_address, selector('getThreshold()'), 10 * 60_000);
+        const owners = threshold ? await mirror.call(c.evm_address, selector('getOwners()'), 10 * 60_000) : undefined;
+        if (threshold && owners && owners.length >= 2 + 128) {
+          const t = Number(word(threshold, 0));
+          const n = Number(word(owners, 1));
+          if (t >= 1 && n >= t && n < 1_000) facts.safe = { threshold: t, owners: n };
+        }
+      } catch (err) {
+        this.gaps.push(`multisig check of ${id} (${(err as Error).message})`);
+      }
+    }
+    return facts;
+  }
+
+  async holder(key: KeyShape): Promise<HolderFacts> {
+    if (key.kind !== 'contract') return { key };
+    return { key, contract: await this.contract(key.id, true) };
+  }
+
+  async token(id: string, listed: SaucerTokenInfo | undefined, protocols: LlamaProtocol[], wantDaily: boolean): Promise<TokenFacts> {
+    const { mirror, saucer, llama } = this.r;
+    const network = mirror.network;
+    const mt = await mirror.token(id);
+    const known = knownToken(network, id);
+    const keys = {} as Record<KeyRole, HolderFacts>;
+    for (const role of KEY_ROLES) keys[role] = await this.holder(decodeMirrorKey(mt[TOKEN_KEY_FIELD[role]] as MirrorToken['admin_key']));
+    const dollar = isDollarToken(network, id);
+    const linked = protocolsForToken(protocols, id, known?.llamaSlugs ?? []);
+    const facts: TokenFacts = {
+      id,
+      symbol: known?.symbol ?? mt.symbol,
+      name: mt.name,
+      decimals: Number(mt.decimals),
+      url: mirror.tokenUrl(id),
+      apiUrl: mirror.tokenApiUrl(id),
+      keys,
+      supplyType: mt.supply_type,
+      maxSupply: toBig(mt.max_supply),
+      totalSupply: toBig(mt.total_supply),
+      paused: mt.pause_status === 'PAUSED',
+      deleted: mt.deleted === true,
+      freezeDefault: mt.freeze_default === true,
+      customFees: (mt.custom_fees?.fixed_fees?.length ?? 0) + (mt.custom_fees?.fractional_fees?.length ?? 0) > 0,
+      dollar,
+      priceUrl: saucer.tokensUrl(),
+      daily: [],
+      protocols: linked,
+      talkWords: known?.talk ?? derivedTalkWords(mt, linked),
+    };
+    if (listed && Number.isFinite(listed.priceUsd) && listed.priceUsd > 0) facts.priceUsd = listed.priceUsd;
+    if (dollar) {
+      try {
+        const ref = (await llama.hederaPrices([id])).get(id);
+        if (ref && ref.confidence >= 0.9) facts.refPrice = { priceUsd: ref.price, url: llama.priceUrl([id]), at: ref.at };
+      } catch {
+        // no outside reference this time: the exchange's own price is used and said so
+      }
+    }
+    if (known?.redemption) {
+      try {
+        const res = await mirror.call(known.redemption.contract, selector(known.redemption.call));
+        if (res) facts.redemption = { rate: Number(word(res, 0)) / 10 ** known.redemption.rateDecimals, contract: known.redemption.contract, url: mirror.contractUrl(known.redemption.contract) };
+      } catch (err) {
+        this.gaps.push(`redemption rate of ${facts.symbol} (${(err as Error).message})`);
+      }
+    }
+    if (wantDaily) {
+      try {
+        facts.daily = await saucer.tokenDaily(id, 32);
+        facts.dailyUrl = saucer.tokenDailyUrl(id, 32);
+      } catch (err) {
+        this.gaps.push(`price history of ${facts.symbol} (${(err as Error).message})`);
+      }
+    }
+    return facts;
+  }
+
+  async pool(venue: VenueRef): Promise<PoolFacts> {
+    const { mirror, saucer } = this.r;
+    const contractId = venue.contract!;
+    const listed = (await saucer.v2Pools()).find((p) => p.contractId === contractId);
+    if (!listed) throw new Error(`${contractId} is not in SaucerSwap's V2 pool list`);
+    // A V3-style pool orders its tokens by address; for Hedera tokens that is by entity number.
+    const [token0, token1] = [...venue.tokens].sort((a, b) => Number(a.split('.')[2]) - Number(b.split('.')[2])) as [string, string];
+    const rels = await mirror.accountTokens(contractId);
+    const reserves = [token0, token1].map((tokenId) => {
+      const rel = rels.find((x) => x.token_id === tokenId);
+      return { tokenId, amount: rel ? toBig(rel.balance) : 0n, frozen: rel?.freeze_status === 'FROZEN', kycRevoked: rel?.kyc_status === 'REVOKED', associated: rel !== undefined };
+    });
+
+    let sqrtPriceX96 = toBig(listed.sqrtRatioX96);
+    let tick = listed.tickCurrent;
+    let liquidity = toBig(listed.liquidity);
+    let lpFeeShare = 1;
+    try {
+      const slot0 = await mirror.call(contractId, selector('slot0()'));
+      const liq = await mirror.call(contractId, selector('liquidity()'));
+      if (!slot0 || slot0.length < 2 + 64 * 7 || !liq) throw new Error('the pool did not answer slot0() or liquidity()');
+      sqrtPriceX96 = word(slot0, 0);
+      tick = Number(signed(word(slot0, 1), 256));
+      liquidity = word(liq, 0);
+      // feeProtocol packs two denominators: the protocol takes 1/N of fees on each side.
+      const packed = Number(word(slot0, 5));
+      const take = (n: number): number => (n > 0 ? 1 / n : 0);
+      lpFeeShare = 1 - (take(packed & 0xf) + take(packed >> 4)) / 2;
+    } catch (err) {
+      this.gaps.push(`live pool state of ${contractId} (${(err as Error).message}); the exchange's listed values were used`);
+    }
+
+    let daily: DayBar[] = [];
+    try {
+      daily = await saucer.poolDaily(listed.id, 32);
+    } catch (err) {
+      this.gaps.push(`volume history of ${contractId} (${(err as Error).message})`);
+    }
+
+    const facts: PoolFacts = {
+      contractId,
+      url: mirror.contractUrl(contractId),
+      feePips: listed.fee,
+      lpFeeShare,
+      sqrtPriceX96,
+      tick,
+      liquidity,
+      reserves,
+      reservesUrl: mirror.accountTokensUrl(contractId),
+      daily,
+      dailyUrl: saucer.poolDailyUrl(listed.id, 32),
+      contract: await this.contract(contractId, false),
+    };
+
+    const factoryId = NETWORKS[mirror.network].saucer.factory;
+    try {
+      const res = await mirror.call(factoryId, selector('owner()'), 10 * 60_000);
+      const address = res ? `0x${res.slice(-40)}` : undefined;
+      const account = address ? await mirror.account(idFromLongZero(address) ?? address) : undefined;
+      facts.factory = {
+        id: factoryId,
+        url: mirror.contractUrl(factoryId),
+        ownerKey: account ? decodeMirrorKey(account.key) : { kind: 'unknown', raw: '' },
+        ...(account ? { owner: account.account, ownerUrl: mirror.accountUrl(account.account) } : {}),
+      };
+    } catch (err) {
+      this.gaps.push(`factory owner (${(err as Error).message})`);
+    }
+    return facts;
+  }
+}
+
+// For a token this code has no entry for: the issuer's listed name, and the token's own symbol
+// when it is long enough not to be a common word. Used only to find talk, never to identify a token.
+function derivedTalkWords(mt: MirrorToken, linked: LlamaProtocol[]): string[] {
+  const words = new Set<string>();
+  for (const p of linked) {
+    const first = p.name.toLowerCase().split(/\s+/)[0] ?? '';
+    if (first.length >= 4) words.add(first);
+  }
+  const sym = mt.symbol.toLowerCase();
+  if (/^[a-z0-9]{5,}$/.test(sym)) words.add(sym);
+  return [...words];
+}
+
+async function readTalk(r: Readers, words: string[], protocols: LlamaProtocol[], hacks: LlamaHack[] | undefined, nowMs: number): Promise<TalkFacts> {
+  const sourcesRead: string[] = [];
+  const sourcesDown: string[] = [];
+  if (hacks) sourcesRead.push('defillama-hacks');
+  else sourcesDown.push('defillama-hacks');
+
+  const news: OffchainItem[] = [];
+  const seen = new Set<string>();
+  await Promise.all(
+    allowedSources(r.feeds, r.paidSources).map(async (s) => {
+      try {
+        const recent = (await s.items()).filter((i) => nowMs - Date.parse(i.at) <= 30 * 86_400_000 && Date.parse(i.at) <= nowMs);
+        sourcesRead.push(s.name);
+        for (const i of itemsAbout(recent, words).filter(isNegative)) {
+          if (seen.has(i.url)) continue;
+          seen.add(i.url);
+          news.push(i);
+        }
+      } catch {
+        sourcesDown.push(s.name);
+      }
+    }),
+  );
+  news.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.url.localeCompare(b.url));
+
+  let incidents: StatusIncident[] = [];
+  try {
+    incidents = (await readStatus(r.mirror.http, r.mirror.network)).filter(isOpen);
+    sourcesRead.push('hedera-status');
+  } catch {
+    sourcesDown.push('hedera-status');
+  }
+  return {
+    hacks: hacks ? hacksFor(hacks, protocols) : [],
+    networkHacks: hacks ? networkHacks(hacks, 'Hedera') : [],
+    news,
+    incidents,
+    sourcesRead: sourcesRead.sort(),
+    sourcesDown: sourcesDown.sort(),
+  };
+}
+
+/** Reads everything a profile of this venue is scored from. */
+export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFacts> {
+  const parsed = parseVenueId(venue.id);
+  if (venue.chain !== 'hedera' || !parsed) throw new Error(`cannot profile ${venue.id}: only SaucerSwap V2 pools and tokens on Hedera are read here; use profileExternal for a protocol on another chain`);
+  if (parsed.kind === 'pool' && (venue.contract !== parsed.entity || venue.tokens.length !== 2)) throw new Error(`venue ${venue.id} does not match its contract or does not list two tokens`);
+  if (parsed.kind === 'token' && (venue.tokens.length !== 1 || venue.tokens[0] !== parsed.entity)) throw new Error(`venue ${venue.id} does not match its token`);
+  const nowMs = (r.now ?? Date.now)();
+  const c = new Collector(r);
+
+  let protocols: LlamaProtocol[] = [];
+  let hacks: LlamaHack[] | undefined;
+  let llamaDown = false;
+  try {
+    protocols = await r.llama.protocols();
+  } catch {
+    llamaDown = true;
+  }
+  try {
+    hacks = await r.llama.hacks();
+  } catch {
+    hacks = undefined;
+  }
+
+  const listed = new Map((await r.saucer.tokens()).map((t) => [t.id, t] as const));
+  const isPool = parsed.kind === 'pool';
+  const tokens: TokenFacts[] = [];
+  for (const id of venue.tokens) tokens.push(await c.token(id, listed.get(id), protocols, !isPool || !isDollarToken(venue.network, id)));
+  const pool = isPool ? await c.pool(venue) : undefined;
+
+  const venueProtocols = isPool ? protocols.filter((p) => (SAUCERSWAP_V2.llamaSlugs as readonly string[]).includes(p.slug)) : [];
+  const allProtocols = [...venueProtocols, ...tokens.flatMap((t) => t.protocols)];
+  const words = [...new Set([...(isPool ? SAUCERSWAP_V2.talk : []), ...tokens.flatMap((t) => t.talkWords)])];
+  const talk = await readTalk(r, words, allProtocols, hacks, nowMs);
+  if (llamaDown) talk.sourcesDown = [...talk.sourcesDown, 'defillama-protocols'].sort();
+
+  return {
+    venue,
+    at: new Date(nowMs).toISOString(),
+    tokens,
+    ...(pool ? { pool } : {}),
+    protocols: venueProtocols,
+    talk,
+    hasStake: (r.positions ?? []).some((p) => p.venueId === venue.id && p.open),
+    gaps: c.gaps,
+  };
+}

@@ -1,0 +1,69 @@
+// What every watcher has in common. A watcher reads public records for a time window and
+// reports signals; it never decides and never signs. Signal ids are built from the record
+// itself (a consensus timestamp, a status-page update id, a feed item id), so polling the same
+// window twice, or two overlapping windows, yields the same ids and nothing is counted twice.
+import type { Signal, VenueRef } from '../types.js';
+
+export interface WatchWindow {
+  since: string; // ISO; records at or before this time are left out
+  until: string; // ISO; records after this time are left out
+}
+
+export interface Watcher {
+  name: string;
+  poll(window: WatchWindow): Promise<Signal[]>;
+}
+
+/** What the on-chain watchers follow for one venue. */
+export interface WatchTarget {
+  venue: VenueRef;
+  poolAccount?: string; // the pool contract, which is also the account that holds its reserves
+  tokens: string[];
+  contracts: string[]; // contracts whose change would matter: the pool's own, and any that hold a token key
+}
+
+export function targetFor(venue: VenueRef, keyHolderContracts: string[] = []): WatchTarget {
+  const pool = venue.kind === 'saucerswap-v2-pool' ? venue.contract : undefined;
+  return {
+    venue,
+    ...(pool ? { poolAccount: pool } : {}),
+    tokens: [...venue.tokens],
+    contracts: [...new Set([...(pool ? [pool] : []), ...keyHolderContracts])],
+  };
+}
+
+/** Remembers which signal ids were already handed on. */
+export class SeenSignals {
+  private readonly seen = new Set<string>();
+  /** Returns only the signals not seen before, and remembers them. */
+  fresh(signals: Signal[]): Signal[] {
+    const out: Signal[] = [];
+    for (const s of signals) {
+      if (this.seen.has(s.id)) continue;
+      this.seen.add(s.id);
+      out.push(s);
+    }
+    return out;
+  }
+  get size(): number {
+    return this.seen.size;
+  }
+}
+
+export interface WatchRun {
+  signals: Signal[];
+  failed: { watcher: string; error: string }[]; // a watcher that could not read is reported, never silently dropped
+}
+
+/** Polls every watcher for one window. One watcher failing does not stop the others. */
+export async function runWatchers(watchers: Watcher[], window: WatchWindow, seen?: SeenSignals): Promise<WatchRun> {
+  const results = await Promise.allSettled(watchers.map((w) => w.poll(window)));
+  const signals: Signal[] = [];
+  const failed: WatchRun['failed'] = [];
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled') signals.push(...r.value);
+    else failed.push({ watcher: watchers[i]!.name, error: (r.reason as Error)?.message ?? String(r.reason) });
+  });
+  signals.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
+  return { signals: seen ? seen.fresh(signals) : signals, failed };
+}

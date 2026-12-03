@@ -1,0 +1,210 @@
+// One door to every public API the watchers and profiles read. It is gentle by construction:
+// requests to one host run one at a time with a minimum gap, answers are cached in memory and
+// (optionally) on disk, and a busy or failing server is retried a few times with a growing wait.
+// Nothing here signs or sends a transaction; a POST is only ever a read-only contract call.
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly url: string,
+    readonly body: string,
+  ) {
+    super(`HTTP ${status} from ${url}`);
+  }
+}
+
+export interface HostRule {
+  minGapMs: number; // the shortest time between two requests to this host
+  ttlMs: number; // how long an answer is reused when the caller does not say
+}
+
+/** Host name suffix -> rule. The first matching suffix wins. */
+export const DEFAULT_HOST_RULES: [string, HostRule][] = [
+  // The public mirror node allows 50 requests a second per address; we stay under 10.
+  ['mirrornode.hedera.com', { minGapMs: 110, ttlMs: 30_000 }],
+  // SaucerSwap's API is free and keyless; at least 2 seconds between calls.
+  ['saucerswap.finance', { minGapMs: 2_100, ttlMs: 5 * 60_000 }],
+  ['llama.fi', { minGapMs: 500, ttlMs: 60 * 60_000 }],
+  ['status.hedera.com', { minGapMs: 1_000, ttlMs: 60_000 }],
+];
+const FALLBACK_RULE: HostRule = { minGapMs: 1_000, ttlMs: 10 * 60_000 };
+
+export interface HttpOptions {
+  fetch?: typeof fetch;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  cacheDir?: string | null; // null = memory only
+  hostRules?: [string, HostRule][];
+  retries?: number;
+  timeoutMs?: number;
+}
+
+export interface RequestOptions {
+  ttlMs?: number; // 0 = always ask the server
+}
+
+interface CacheEntry {
+  at: number;
+  text: string;
+}
+
+/**
+ * JSON.parse that keeps large integers exact. Mirror-node balances are bare JSON numbers and a
+ * busy pool's balance is close to 2^53, so anything past the safe range comes back as a bigint.
+ */
+export function parseJson<T = unknown>(text: string): T {
+  const reviver = function (this: unknown, _key: string, value: unknown, context?: { source?: string }): unknown {
+    if (typeof value === 'number' && !Number.isSafeInteger(value) && context?.source && /^-?\d+$/.test(context.source)) {
+      return BigInt(context.source);
+    }
+    return value;
+  };
+  return JSON.parse(text, reviver as (key: string, value: unknown) => unknown) as T;
+}
+
+/** A whole number from an API field that may be a number, a bigint or a decimal string. */
+export function toBig(v: unknown): bigint {
+  if (typeof v === 'bigint') return v;
+  if (typeof v === 'number' && Number.isSafeInteger(v)) return BigInt(v);
+  if (typeof v === 'string' && /^-?\d+$/.test(v)) return BigInt(v);
+  throw new Error(`not a whole number: ${String(v)}`);
+}
+
+export class Http {
+  private readonly fetchFn: typeof fetch;
+  private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly cacheDir: string | null;
+  private readonly rules: [string, HostRule][];
+  private readonly retries: number;
+  private readonly timeoutMs: number;
+  private readonly memory = new Map<string, CacheEntry>();
+  private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly lastStart = new Map<string, number>();
+  private readonly inFlight = new Map<string, Promise<string>>();
+  /** Requests that reached the network, per host. Tests and the grade script read it. */
+  readonly sent = new Map<string, number>();
+
+  constructor(opts: HttpOptions = {}) {
+    this.fetchFn = opts.fetch ?? fetch;
+    this.now = opts.now ?? Date.now;
+    this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.cacheDir = opts.cacheDir ?? null;
+    this.rules = opts.hostRules ?? DEFAULT_HOST_RULES;
+    this.retries = opts.retries ?? 3;
+    this.timeoutMs = opts.timeoutMs ?? 45_000;
+    if (this.cacheDir) mkdirSync(this.cacheDir, { recursive: true });
+  }
+
+  ruleFor(url: string): HostRule {
+    const host = new URL(url).hostname;
+    for (const [suffix, rule] of this.rules) if (host === suffix || host.endsWith(`.${suffix}`) || host.endsWith(suffix)) return rule;
+    return FALLBACK_RULE;
+  }
+
+  async getText(url: string, opts: RequestOptions = {}): Promise<string> {
+    return this.request(url, undefined, opts);
+  }
+
+  async getJson<T = unknown>(url: string, opts: RequestOptions = {}): Promise<T> {
+    return parseJson<T>(await this.request(url, undefined, opts));
+  }
+
+  /** A read made with POST (the mirror node's contract-call simulation). Cached like a GET. */
+  async postJson<T = unknown>(url: string, body: unknown, opts: RequestOptions = {}): Promise<T> {
+    return parseJson<T>(await this.request(url, JSON.stringify(body), opts));
+  }
+
+  private async request(url: string, body: string | undefined, opts: RequestOptions): Promise<string> {
+    const rule = this.ruleFor(url);
+    const ttl = opts.ttlMs ?? rule.ttlMs;
+    const key = createHash('sha256').update(url).update('\n').update(body ?? '').digest('hex');
+    const cached = ttl > 0 ? this.readCache(key, ttl) : undefined;
+    if (cached !== undefined) return cached;
+    const running = this.inFlight.get(key);
+    if (running) return running;
+    const p = this.throttled(url, body, rule).then((text) => {
+      this.writeCache(key, text);
+      return text;
+    });
+    this.inFlight.set(key, p);
+    try {
+      return await p;
+    } finally {
+      this.inFlight.delete(key);
+    }
+  }
+
+  // One request at a time per host, each starting at least minGapMs after the one before.
+  private throttled(url: string, body: string | undefined, rule: HostRule): Promise<string> {
+    const host = new URL(url).hostname;
+    const prev = this.queues.get(host) ?? Promise.resolve();
+    const run = prev.then(
+      () => this.attempt(url, body, rule, host),
+      () => this.attempt(url, body, rule, host),
+    );
+    this.queues.set(host, run.catch(() => undefined));
+    return run;
+  }
+
+  private async attempt(url: string, body: string | undefined, rule: HostRule, host: string): Promise<string> {
+    for (let tryNo = 0; ; tryNo++) {
+      const wait = (this.lastStart.get(host) ?? -Infinity) + rule.minGapMs - this.now();
+      if (wait > 0) await this.sleep(wait);
+      this.lastStart.set(host, this.now());
+      this.sent.set(host, (this.sent.get(host) ?? 0) + 1);
+      let res: Response;
+      try {
+        res = await this.fetchFn(url, {
+          method: body === undefined ? 'GET' : 'POST',
+          headers: { accept: 'application/json, application/xml, text/xml, */*', 'user-agent': 'stakeout-reader/0.1', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+          ...(body === undefined ? {} : { body }),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+      } catch (err) {
+        if (tryNo >= this.retries) throw new Error(`no answer from ${url}: ${(err as Error).message}`);
+        await this.sleep(1_000 * 2 ** tryNo);
+        continue;
+      }
+      if (res.ok) return res.text();
+      const text = await res.text().catch(() => '');
+      const busy = res.status === 429 || res.status >= 500;
+      if (!busy || tryNo >= this.retries) throw new HttpError(res.status, url, text.slice(0, 500));
+      const retryAfter = Number(res.headers.get('retry-after'));
+      await this.sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1_000 : 1_000 * 2 ** tryNo);
+    }
+  }
+
+  private readCache(key: string, ttl: number): string | undefined {
+    const now = this.now();
+    const mem = this.memory.get(key);
+    if (mem && now - mem.at < ttl) return mem.text;
+    if (!this.cacheDir) return undefined;
+    try {
+      const entry = JSON.parse(readFileSync(join(this.cacheDir, `${key}.json`), 'utf8')) as CacheEntry;
+      if (typeof entry.at === 'number' && typeof entry.text === 'string' && now - entry.at < ttl) {
+        this.memory.set(key, entry);
+        return entry.text;
+      }
+    } catch {
+      // no file, or an unreadable one: ask the server
+    }
+    return undefined;
+  }
+
+  private writeCache(key: string, text: string): void {
+    const entry: CacheEntry = { at: this.now(), text };
+    this.memory.set(key, entry);
+    if (!this.cacheDir) return;
+    try {
+      const file = join(this.cacheDir, `${key}.json`);
+      writeFileSync(`${file}.tmp`, JSON.stringify(entry));
+      renameSync(`${file}.tmp`, file);
+    } catch {
+      // a cache that cannot be written is only slower
+    }
+  }
+}
