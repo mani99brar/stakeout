@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Signer } from '../../src/hedera.js';
 import { CallReverted, HederaSender, MirrorChain, NotFound, decodeRevert, getAllPages, mirrorTxId } from '../../src/venues/index.js';
 
@@ -92,6 +92,72 @@ describe('transaction sender', () => {
     await expect(sender.contractCall({ contractId: '0.0.4053945', data: '0x', gas: 100_000 })).rejects.toMatchObject({ code: 'mainnet-not-armed' });
     await expect(sender.approveToken({ tokenId: '0.0.456858', spenderId: '0.0.4053945', amount: 1n })).rejects.toMatchObject({ code: 'mainnet-not-armed' });
     await expect(sender.associateTokens(['0.0.456858'])).rejects.toMatchObject({ code: 'mainnet-not-armed' });
+  });
+
+  // A client that says which network it is on and throws on any other use.
+  const clientOn = (ledger: string | null): unknown =>
+    new Proxy({}, { get: (_target, prop) => {
+      if (prop === 'ledgerId') return ledger === null ? null : { toString: () => ledger };
+      throw new Error('the signer was used');
+    } });
+  const signerWith = (network: 'mainnet' | 'testnet', native: unknown): Signer =>
+    ({ network, accountId: '0.0.5001', evmAddress: '0x' + 'a1'.repeat(20), native, evm: untouchable }) as unknown as Signer;
+  const testnetChain = (replies: Reply[] = []) => {
+    const fake = fakeFetch(replies);
+    return { chain: new MirrorChain('testnet', { fetchFn: fake.fetchFn, pause: noPause }), requests: fake.requests };
+  };
+
+  it('signs nothing when the client is on another network than the signer says', async () => {
+    for (const ledger of ['mainnet', 'previewnet', null]) {
+      const sender = new HederaSender(signerWith('testnet', clientOn(ledger)), testnetChain().chain);
+      await expect(sender.contractCall({ contractId: '0.0.1308184', data: '0x', gas: 100_000 })).rejects.toMatchObject({ code: 'wrong-ledger' });
+      await expect(sender.approveToken({ tokenId: '0.0.5449', spenderId: '0.0.1308184', amount: 1n })).rejects.toMatchObject({ code: 'wrong-ledger' });
+      await expect(sender.associateTokens(['0.0.5449'])).rejects.toMatchObject({ code: 'wrong-ledger' });
+    }
+    // Arming mainnet does not excuse a client that is somewhere else.
+    const mainnet = new MirrorChain('mainnet', { fetchFn: fakeFetch([]).fetchFn, pause: noPause });
+    const armed = new HederaSender(signerWith('mainnet', clientOn('testnet')), mainnet, { armMainnet: true });
+    await expect(armed.associateTokens(['0.0.456858'])).rejects.toMatchObject({ code: 'wrong-ledger' });
+  });
+
+  it('gives allowances to the position manager or the swap router only, and never for wrapped HBAR', async () => {
+    const sender = new HederaSender(signerWith('testnet', clientOn('testnet')), testnetChain().chain);
+    for (const spenderId of ['0.0.15057', '0.0.9283328', '0.0.5002']) {
+      await expect(sender.approveToken({ tokenId: '0.0.5449', spenderId, amount: 1n })).rejects.toMatchObject({ code: 'spender-not-allowed' });
+    }
+    await expect(sender.approveToken({ tokenId: '0.0.15058', spenderId: '0.0.1414040', amount: 1n })).rejects.toMatchObject({ code: 'spender-not-allowed' });
+  });
+
+  it('calls the position manager or the swap router only', async () => {
+    const { chain, requests } = testnetChain();
+    const sender = new HederaSender(signerWith('testnet', clientOn('testnet')), chain);
+    for (const contractId of ['0.0.15057', '0.0.9283328', '0.0.1197038']) {
+      await expect(sender.contractCall({ contractId, data: '0x', gas: 100_000, payableTinybar: 100_000_000n })).rejects.toMatchObject({ code: 'contract-not-allowed' });
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it('reads the gas price again once it is ten minutes old, and keeps the old one if that read fails', async () => {
+    const fees = (gas: number): Reply => ({ status: 200, body: JSON.stringify({ fees: [{ gas, transaction_type: 'ContractCall' }] }) });
+    const { chain, requests } = testnetChain([fees(169), fees(250), { status: 404, body: '{}' }]);
+    const sender = new HederaSender(signerWith('testnet', clientOn('testnet')), chain);
+    const call = (): Promise<unknown> => sender.contractCall({ contractId: '0.0.1414040', data: '0x', gas: 100_000 });
+    vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date'] });
+    try {
+      // The fake client throws at the send itself, after the price was read.
+      await expect(call()).rejects.toMatchObject({ name: 'TxFailed' });
+      vi.setSystemTime(1_800_000_000_000 + 9 * 60_000);
+      await expect(call()).rejects.toMatchObject({ name: 'TxFailed' });
+      expect(requests).toHaveLength(1);
+      vi.setSystemTime(1_800_000_000_000 + 11 * 60_000);
+      await expect(call()).rejects.toMatchObject({ name: 'TxFailed' });
+      expect(requests).toHaveLength(2);
+      vi.setSystemTime(1_800_000_000_000 + 22 * 60_000);
+      await expect(call()).rejects.toMatchObject({ name: 'TxFailed' }); // the 404 is not fatal: the last price stands
+      expect(requests).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('will not pair a signer with a reader on another network', () => {

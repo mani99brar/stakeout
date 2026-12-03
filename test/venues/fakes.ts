@@ -5,7 +5,7 @@
 import { getAddress } from 'ethers';
 import { NETWORKS, longZero, type Network } from '../../src/config.js';
 import { erc20Abi, factoryAbi, poolAbi, positionManagerAbi, quoterAbi, swapRouterAbi } from '../../src/venues/abis.js';
-import { CallReverted, NotFound, TxFailed, type CallRequest, type ChainReader, type TxOutcome, type TxSender } from '../../src/venues/ports.js';
+import { CallReverted, NotFound, TxFailed, VenueRefused, type CallRequest, type ChainReader, type TxOutcome, type TxSender } from '../../src/venues/ports.js';
 import { amountsForLiquidity, mintOutcome, sqrtRatioAtTick, tickAtSqrtRatio } from '../../src/venues/v3-math.js';
 
 class Revert extends Error {}
@@ -605,10 +605,16 @@ class FakeSender implements TxSender {
     this.accountId = account.id;
     this.evmAddress = getAddress(account.evm);
   }
+  // Like the real sender, it signs for the venue's two contracts only.
   async contractCall(req: { contractId: string; data: string; gas: number; payableTinybar?: bigint }): Promise<TxOutcome> {
+    const { positionManager, swapRouter } = this.world.cfg.saucer;
+    if (req.contractId !== positionManager && req.contractId !== swapRouter) throw new VenueRefused('contract-not-allowed', req.contractId);
     return this.world.execute(this.account, req);
   }
   async approveToken(req: { tokenId: string; spenderId: string; amount: bigint }): Promise<TxOutcome> {
+    const { positionManager, swapRouter } = this.world.cfg.saucer;
+    if (req.spenderId !== positionManager && req.spenderId !== swapRouter) throw new VenueRefused('spender-not-allowed', req.spenderId);
+    if (req.tokenId === this.world.cfg.tokens.whbar) throw new VenueRefused('spender-not-allowed', req.tokenId);
     return this.world.approve(this.account, req);
   }
   async associateTokens(tokenIds: string[]): Promise<TxOutcome> {

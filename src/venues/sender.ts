@@ -1,5 +1,9 @@
 // The real transaction sender: one keyring-backed account on Hedera's native API.
 //
+// It signs for this venue and nothing else: contract calls go to SaucerSwap's position manager or swap router
+// only, allowances go to those two only and never cover the wrapped-HBAR token, and nothing is signed unless
+// the client that would sign is on the network the signer says it is on.
+//
 // Why the native API and not the JSON-RPC relay: the transaction record comes straight from consensus with
 // the fee, every HBAR and token movement and the contract's return data, and there is no nonce to keep in
 // step with a mirror node that runs a few seconds behind.
@@ -30,12 +34,15 @@ export interface SenderOptions {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const HBAR = 100_000_000n;
+// The gas price in tinybars follows HBAR's exchange rate, so a price read long ago can make the fee offered
+// too small to be accepted, which would block exits exactly when HBAR has fallen.
+const GAS_PRICE_MAX_AGE_MS = 10 * 60_000;
 
 export class HederaSender implements TxSender {
   readonly network: Signer['network'];
   readonly accountId: string;
   readonly evmAddress: string;
-  private gasPriceTinybar: bigint | null = null;
+  private gasPriceRead: { tinybar: bigint; at: number } | null = null;
 
   constructor(
     private readonly signer: Signer,
@@ -50,6 +57,10 @@ export class HederaSender implements TxSender {
 
   async contractCall(req: { contractId: string; data: string; gas: number; payableTinybar?: bigint }): Promise<TxOutcome> {
     this.assertMaySend();
+    const { positionManager, swapRouter } = NETWORKS[this.network].saucer;
+    if (req.contractId !== positionManager && req.contractId !== swapRouter) {
+      throw new VenueRefused('contract-not-allowed', `${req.contractId} is not the position manager or the swap router`);
+    }
     const gasPrice = await this.gasPrice();
     // The fee offered must cover the whole gas limit; only the gas used is charged.
     const feeCap = (BigInt(req.gas) * gasPrice * 12n) / 10n + HBAR;
@@ -66,6 +77,14 @@ export class HederaSender implements TxSender {
 
   async approveToken(req: { tokenId: string; spenderId: string; amount: bigint }): Promise<TxOutcome> {
     this.assertMaySend();
+    const cfg = NETWORKS[this.network];
+    if (req.spenderId !== cfg.saucer.positionManager && req.spenderId !== cfg.saucer.swapRouter) {
+      throw new VenueRefused('spender-not-allowed', `${req.spenderId} may not be given an allowance`);
+    }
+    if (req.tokenId === cfg.tokens.whbar) {
+      throw new VenueRefused('spender-not-allowed', 'the wrapped-HBAR token is never given an allowance');
+    }
+    if (typeof req.amount !== 'bigint') throw new Error('an allowance is a whole number of the smallest unit');
     if (req.amount < 0n) throw new Error('allowance cannot be negative');
     const tx = new AccountAllowanceApproveTransaction().approveTokenAllowance(
       req.tokenId,
@@ -86,16 +105,27 @@ export class HederaSender implements TxSender {
     if (this.network !== 'testnet' && this.opts.armMainnet !== true) {
       throw new VenueRefused('mainnet-not-armed', 'this sender is not armed for mainnet; it signs on testnet only');
     }
+    // The signer's label is not proof: the client that signs must itself be on that network.
+    const ledger = this.signer.native.ledgerId;
+    if (!ledger || ledger.toString() !== this.network) {
+      throw new VenueRefused('wrong-ledger', `the signing client is not on ${this.network}; nothing is signed`);
+    }
   }
 
   private async gasPrice(): Promise<bigint> {
-    if (this.gasPriceTinybar === null) {
+    const last = this.gasPriceRead;
+    if (last !== null && Date.now() - last.at < GAS_PRICE_MAX_AGE_MS) return last.tinybar;
+    try {
       const body = await this.chain.get<{ fees?: { gas?: number; transaction_type?: string }[] }>('/api/v1/network/fees');
       const row = (body.fees ?? []).find((fee) => fee.transaction_type === 'ContractCall');
       if (!row || typeof row.gas !== 'number' || row.gas <= 0) throw new Error('mirror node gave no gas price for contract calls');
-      this.gasPriceTinybar = BigInt(Math.ceil(row.gas));
+      this.gasPriceRead = { tinybar: BigInt(Math.ceil(row.gas)), at: Date.now() };
+    } catch (err) {
+      // An old price is better than not sending at all; the fee offered still carries its own headroom.
+      if (last === null) throw err;
+      return last.tinybar;
     }
-    return this.gasPriceTinybar;
+    return this.gasPriceRead.tinybar;
   }
 
   private async settle(send: () => Promise<TransactionResponse>): Promise<TxOutcome> {
