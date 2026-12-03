@@ -25,7 +25,7 @@ import {
 import { getBytes, hexlify } from 'ethers';
 import { NETWORKS } from '../config.js';
 import type { Signer } from '../hedera.js';
-import { keyQueue, type KeyQueue } from './key-queue.js';
+import { QueueMisuse, keyQueue, type KeyQueue } from './key-queue.js';
 import { decodeRevert } from './mirror.js';
 import { NotFound, TxFailed, VenueRefused, type ChainReader, type TxOutcome, type TxSender } from './ports.js';
 
@@ -140,8 +140,15 @@ export class HederaSender implements TxSender {
   }
 
   /** Takes the key's turn, sends, and keeps the turn until the transaction has settled and can be read back. */
-  private settle(send: () => Promise<TransactionResponse>): Promise<TxOutcome> {
-    return this.queue.run(() => this.sendAndSettle(send));
+  private async settle(send: () => Promise<TransactionResponse>): Promise<TxOutcome> {
+    try {
+      return await this.queue.run(() => this.sendAndSettle(send));
+    } catch (err) {
+      // Called from inside another task of this key's queue: turned away before anything was signed, and
+      // said so as a refusal, so the action module knows nothing moved.
+      if (err instanceof QueueMisuse) throw new VenueRefused('queue-misuse', err.message);
+      throw err;
+    }
   }
 
   private async sendAndSettle(send: () => Promise<TransactionResponse>): Promise<TxOutcome> {

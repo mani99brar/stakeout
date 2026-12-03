@@ -5,6 +5,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Network } from '../config.js';
 
+/** A task tried to queue another task on the queue it is running on. Nothing of the inner task ran. */
+export class QueueMisuse extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'QueueMisuse';
+  }
+}
+
 export class KeyQueue {
   private tail: Promise<unknown> = Promise.resolve();
   private waiting = 0;
@@ -26,7 +34,7 @@ export class KeyQueue {
   run<T>(task: () => Promise<T> | T): Promise<T> {
     if (this.turn.getStore()?.running === true) {
       return Promise.reject(
-        new Error(`a task on the queue of ${this.label} tried to queue another one on it; send it directly from inside the task instead`),
+        new QueueMisuse(`a task on the queue of ${this.label} tried to queue another one on it; send it directly from inside the task instead`),
       );
     }
     this.waiting++;

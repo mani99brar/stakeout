@@ -222,6 +222,15 @@ describe('the venue sender and the queue', () => {
     expect(new HederaSender(watchedSigner('0.0.6101').signer, chain, { queue: own }).queue).toBe(own);
   });
 
+  it('refuses, without signing, when it is called from inside a task that already holds the key\'s turn', async () => {
+    const { signer, used } = watchedSigner('0.0.6104');
+    const sender = new HederaSender(signer, chain);
+    // The mistake: a whole venue action wrapped in the queue its own transactions go through.
+    const err = await sender.queue.run(() => sender.associateTokens(['0.0.5449'])).catch((e: unknown) => e);
+    expect(err).toMatchObject({ name: 'VenueRefused', code: 'queue-misuse' }); // a refusal: nothing moved, and it says so
+    expect(used()).toBe(false);
+  });
+
   it('signs nothing while another transaction of the same key is still waiting for its receipt', async () => {
     const { signer, used } = watchedSigner('0.0.6103');
     const sender = new HederaSender(signer, chain);
