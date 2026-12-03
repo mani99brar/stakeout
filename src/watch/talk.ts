@@ -29,7 +29,7 @@ export function talkWatcher(sources: OffchainSource[], targets: TalkTarget[], pa
   const baselined = new Set<string>();
   return {
     name,
-    async poll(w: WatchWindow): Promise<Signal[]> {
+    async poll(w: WatchWindow, unread?: (what: string) => void): Promise<Signal[]> {
       const since = Date.parse(w.since);
       const until = Date.parse(w.until);
       const out: Signal[] = [];
@@ -69,6 +69,8 @@ export function talkWatcher(sources: OffchainSource[], targets: TalkTarget[], pa
       }
       // If every source failed the caller should know the watcher was blind, not quiet.
       if (failures.length && failures.length === allowedSources(sources, paidSources).length) throw new Error(`no off-chain source could be read (${failures.join('; ')})`);
+      // If only some failed, the others' signals stand and the unread sources are named.
+      for (const f of failures) unread?.(f);
       return out;
     },
   };

@@ -312,8 +312,11 @@ async function readTalk(r: Readers, words: string[], protocols: LlamaProtocol[],
 
   let incidents: StatusIncident[] = [];
   try {
-    incidents = (await readStatus(r.mirror.http, r.mirror.network)).filter(isOpen);
+    let maintenanceUnread = false;
+    incidents = (await readStatus(r.mirror.http, r.mirror.network, () => void (maintenanceUnread = true))).filter(isOpen);
     sourcesRead.push('hedera-status');
+    // The incident list was read but a maintenance list was not: said, not passed over.
+    if (maintenanceUnread) sourcesDown.push('hedera-maintenance');
   } catch {
     sourcesDown.push('hedera-status');
   }

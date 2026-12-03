@@ -22,6 +22,7 @@ export interface StatusIncident {
 export const STATUS_PAGE = 'https://status.hedera.com';
 const INCIDENTS = `${STATUS_PAGE}/api/v2/incidents.json`;
 const MAINTENANCE = `${STATUS_PAGE}/api/v2/scheduled-maintenances/upcoming.json`;
+const MAINTENANCE_ACTIVE = `${STATUS_PAGE}/api/v2/scheduled-maintenances/active.json`;
 
 const CLOSED = new Set(['resolved', 'completed', 'postmortem']);
 export const isOpen = (i: StatusIncident): boolean => !CLOSED.has(i.status);
@@ -34,48 +35,83 @@ export function concerns(i: StatusIncident, network: Network): boolean {
   return !names.includes(other) && !names.includes('previewnet');
 }
 
-export const incidentUrl = (i: StatusIncident): string => i.shortlink ?? `${STATUS_PAGE}/incidents/${i.id}`;
+/** The entry's own short link when it is a plain https link, otherwise its page on the status site. */
+export const incidentUrl = (i: StatusIncident): string =>
+  typeof i.shortlink === 'string' && i.shortlink.length <= 200 && /^https:\/\/[^\s<>"'`]+$/.test(i.shortlink) ? i.shortlink : `${STATUS_PAGE}/incidents/${encodeURIComponent(i.id)}`;
 
-/** Recent incidents plus upcoming maintenance, for one network. */
-export async function readStatus(http: Http, network: Network): Promise<StatusIncident[]> {
-  const [a, b] = await Promise.all([
-    http.getJson<{ incidents: StatusIncident[] }>(INCIDENTS),
-    http.getJson<{ scheduled_maintenances: StatusIncident[] }>(MAINTENANCE).catch(() => ({ scheduled_maintenances: [] as StatusIncident[] })),
+/**
+ * Recent incidents plus maintenance that is under way or planned, for one network. The incident
+ * list is required. A maintenance list that cannot be read is passed to `unread` and left out,
+ * so the caller can say the read was partial instead of taking it for "no maintenance".
+ */
+export async function readStatus(http: Http, network: Network, unread?: (what: string) => void): Promise<StatusIncident[]> {
+  const maintenance = (url: string, what: string): Promise<StatusIncident[]> =>
+    http
+      .getJson<{ scheduled_maintenances?: StatusIncident[] }>(url)
+      .then((b) => {
+        if (!Array.isArray(b?.scheduled_maintenances)) throw new Error('the answer has no maintenance list');
+        return b.scheduled_maintenances;
+      })
+      .catch((err: Error) => {
+        unread?.(`${what} (${err.message})`);
+        return [];
+      });
+  const [a, active, upcoming] = await Promise.all([
+    http.getJson<{ incidents?: StatusIncident[] }>(INCIDENTS),
+    maintenance(MAINTENANCE_ACTIVE, 'maintenance under way on the status page'),
+    maintenance(MAINTENANCE, 'planned maintenance on the status page'),
   ]);
+  if (!Array.isArray(a?.incidents)) throw new Error('the status page answered without an incident list');
   const seen = new Set<string>();
-  return [...a.incidents, ...b.scheduled_maintenances]
+  return [...a.incidents, ...active, ...upcoming]
+    .map((i) => ({ ...i, id: tidy(i.id, 40), incident_updates: Array.isArray(i.incident_updates) ? i.incident_updates : [] }))
     .filter((i) => {
       if (seen.has(i.id) || !concerns(i, network)) return false;
       seen.add(i.id);
       return true;
     })
-    .map((i) => ({ ...i, name: tidy(i.name, 120), status: tidy(i.status, 30), impact: tidy(i.impact, 30) }));
+    // Outside text is kept short and plain; the free-text body of each update is not kept at all.
+    .map((i) => ({
+      ...i,
+      name: tidy(i.name, 120),
+      status: tidy(i.status, 30),
+      impact: tidy(i.impact, 30),
+      incident_updates: i.incident_updates.map((u) => ({ ...u, id: tidy(u.id, 40), status: tidy(u.status, 30), body: '' })),
+    }));
 }
 
-function severity(i: StatusIncident): Signal['severity'] {
-  if (!isOpen(i)) return 'routine';
-  if (i.impact === 'critical' || i.impact === 'major') return 'alarm';
+function severity(status: string, impact: string): Signal['severity'] {
+  if (CLOSED.has(status)) return 'routine';
+  if (impact === 'critical' || impact === 'major') return 'alarm';
   return 'unusual';
 }
 
-/** Reports each status-page update once: the id is the incident plus its latest update. */
+/**
+ * Reports each status-page update once: the id is the incident plus the update. Every update
+ * inside the window is reported with the status it announced, so an incident that was opened and
+ * resolved between two polls still shows its opening.
+ */
 export function statusWatcher(http: Http, network: Network): Watcher {
   return {
     name: 'hedera-status',
-    async poll(w: WatchWindow): Promise<Signal[]> {
+    async poll(w: WatchWindow, unread?: (what: string) => void): Promise<Signal[]> {
+      const since = Date.parse(w.since);
+      const until = Date.parse(w.until);
       const out: Signal[] = [];
-      for (const i of await readStatus(http, network)) {
-        const latest = [...i.incident_updates].sort((x, y) => Date.parse(y.created_at) - Date.parse(x.created_at))[0];
-        const at = latest?.created_at ?? i.updated_at ?? i.created_at;
-        if (Date.parse(at) <= Date.parse(w.since) || Date.parse(at) > Date.parse(w.until)) continue;
-        out.push({
-          id: `hedera-status:${i.id}:${latest?.id ?? i.status}`,
-          at: new Date(at).toISOString(),
-          watcher: 'hedera-status',
-          severity: severity(i),
-          summary: `Hedera status page: "${i.name}" is ${i.status.replace(/_/g, ' ')} (impact: ${i.impact}).`,
-          evidence: [{ what: `Status page entry "${i.name}"`, url: incidentUrl(i), at: new Date(at).toISOString() }],
-        });
+      for (const i of await readStatus(http, network, unread)) {
+        const updates = i.incident_updates.length ? i.incident_updates : [{ id: i.status, status: i.status, created_at: i.updated_at ?? i.created_at }];
+        for (const u of updates) {
+          const at = Date.parse(u.created_at);
+          if (!Number.isFinite(at) || at <= since || at > until) continue;
+          out.push({
+            id: `hedera-status:${i.id}:${u.id}`,
+            at: new Date(at).toISOString(),
+            watcher: 'hedera-status',
+            severity: severity(u.status, i.impact),
+            summary: `Hedera status page: "${i.name}" was marked ${u.status.replace(/_/g, ' ')} (impact: ${i.impact}).`,
+            evidence: [{ what: `Status page entry "${i.name}"`, url: incidentUrl(i), at: new Date(at).toISOString() }],
+          });
+        }
       }
       return out;
     },

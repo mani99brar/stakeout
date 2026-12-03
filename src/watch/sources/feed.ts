@@ -66,6 +66,9 @@ export class FeedSource implements OffchainSource {
 
   async items(): Promise<OffchainItem[]> {
     const xml = await this.http.getText(this.feedUrl, { ttlMs: 15 * 60_000 });
+    // A feed with no items is a quiet feed. An error page served with status 200 is not a feed
+    // at all, and must count as a source that could not be read.
+    if (!/<(rss|feed|rdf:RDF)[\s>]/i.test(xml)) throw new Error(`${this.feedUrl} did not answer with an RSS or Atom document`);
     return parseFeed(xml).map((e) => ({ ...e, source: this.name }));
   }
 }

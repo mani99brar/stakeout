@@ -11,7 +11,12 @@ export interface WatchWindow {
 
 export interface Watcher {
   name: string;
-  poll(window: WatchWindow): Promise<Signal[]>;
+  /**
+   * Reads one window. A watcher that reads several sources and could not reach one of them still
+   * returns what the others showed, and names the unread one through `unread`, so a partial read
+   * is never taken for a quiet one.
+   */
+  poll(window: WatchWindow, unread?: (what: string) => void): Promise<Signal[]>;
 }
 
 /** What the on-chain watchers follow for one venue. */
@@ -64,17 +69,24 @@ export class SeenSignals {
 
 export interface WatchRun {
   signals: Signal[];
-  failed: { watcher: string; error: string }[]; // a watcher that could not read is reported, never silently dropped
+  // A watcher that could not read, wholly or in part, is reported and never silently dropped.
+  // A partial read keeps its signals and is listed here with an error that starts "partly unread".
+  failed: { watcher: string; error: string }[];
 }
 
 /** Polls every watcher for one window. One watcher failing does not stop the others. */
 export async function runWatchers(watchers: Watcher[], window: WatchWindow, seen?: SeenSignals): Promise<WatchRun> {
-  const results = await Promise.allSettled(watchers.map((w) => w.poll(window)));
+  const unread: string[][] = watchers.map(() => []);
+  const results = await Promise.allSettled(watchers.map((w, i) => w.poll(window, (what) => void unread[i]!.push(what))));
   const signals: Signal[] = [];
   const failed: WatchRun['failed'] = [];
   results.forEach((r, i) => {
-    if (r.status === 'fulfilled') signals.push(...r.value);
-    else failed.push({ watcher: watchers[i]!.name, error: (r.reason as Error)?.message ?? String(r.reason) });
+    if (r.status === 'rejected') {
+      failed.push({ watcher: watchers[i]!.name, error: (r.reason as Error)?.message ?? String(r.reason) });
+      return;
+    }
+    signals.push(...r.value);
+    if (unread[i]!.length) failed.push({ watcher: watchers[i]!.name, error: `partly unread: ${unread[i]!.join('; ')}` });
   });
   signals.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
   return { signals: seen ? seen.fresh(signals) : signals, failed };

@@ -373,7 +373,11 @@ describe('contract watcher', () => {
 
 describe('status watcher', () => {
   const incident = (id: string, over: Record<string, unknown>) => ({ id, name: 'Mainnet consensus delayed', status: 'investigating', impact: 'major', created_at: '2026-12-03T11:56:00Z', updated_at: '2026-12-03T11:57:00Z', resolved_at: null, shortlink: `https://stspg.io/${id}`, incident_updates: [{ id: 'u1', status: 'investigating', body: '', created_at: '2026-12-03T11:57:00Z', affected_components: [{ name: 'Hedera Mainnet | Network Uptime' }] }], ...over });
-  const routes = (incidents: unknown[]): Route[] => [when(['status.hedera.com/api/v2/incidents.json'], { incidents }), when(['scheduled-maintenances/upcoming.json'], { scheduled_maintenances: [] })];
+  const routes = (incidents: unknown[], active: unknown[] = []): Route[] => [
+    when(['status.hedera.com/api/v2/incidents.json'], { incidents }),
+    when(['scheduled-maintenances/upcoming.json'], { scheduled_maintenances: [] }),
+    when(['scheduled-maintenances/active.json'], { scheduled_maintenances: active }),
+  ];
 
   it('reports each update once, graded by impact, and leaves other networks out', async () => {
     const net = fakeNet(
@@ -391,6 +395,33 @@ describe('status watcher', () => {
     ]);
     expect(out[0]!.venueId).toBeUndefined();
     expect(out[0]!.evidence[0]!.url).toBe('https://stspg.io/abc');
+  });
+
+  it('reports an incident that was opened and resolved inside one window, and maintenance under way', async () => {
+    const update = (id: string, status: string, at: string) => ({ id, status, body: 'free text that is not kept', created_at: at });
+    const quick = incident('qck', { status: 'resolved', incident_updates: [update('u3', 'resolved', '2026-12-03T11:59:00Z'), update('u2', 'investigating', '2026-12-03T11:56:00Z'), update('u1', 'investigating', '2026-12-03T11:40:00Z')] });
+    const upgrade = incident('mnt', { name: 'Mainnet upgrade', status: 'in_progress', impact: 'maintenance', shortlink: 'javascript:alert(1)', incident_updates: [update('m1', 'in_progress', '2026-12-03T11:58:00Z')] });
+    const out = await statusWatcher(fakeNet(routes([quick], [upgrade])).http, 'mainnet').poll(window);
+    expect(out.map((s) => [s.id, s.severity])).toEqual([
+      ['hedera-status:qck:u3', 'routine'],
+      ['hedera-status:qck:u2', 'alarm'], // the opening is not lost behind the resolution; the update before the window is left out
+      ['hedera-status:mnt:m1', 'unusual'],
+    ]);
+    expect(out[1]!.summary).toContain('was marked investigating');
+    // A link that is not a plain https link is replaced by the entry's page on the status site.
+    expect(out[2]!.evidence[0]!.url).toBe('https://status.hedera.com/incidents/mnt');
+  });
+
+  it('says so when a maintenance list cannot be read, and still reports the incidents', async () => {
+    const net = fakeNet([when(['status.hedera.com/api/v2/incidents.json'], { incidents: [incident('abc', {})] }), when(['scheduled-maintenances/upcoming.json'], { scheduled_maintenances: [] })]);
+    const run = await runWatchers([statusWatcher(net.http, 'mainnet')], window);
+    expect(run.signals.map((s) => s.id)).toEqual(['hedera-status:abc:u1']);
+    expect(run.failed).toHaveLength(1);
+    expect(run.failed[0]).toMatchObject({ watcher: 'hedera-status' });
+    expect(run.failed[0]!.error).toMatch(/^partly unread: maintenance under way on the status page/);
+    // An incident list that is not a list is a failed read, not a quiet status page.
+    const broken = fakeNet([when(['status.hedera.com/api/v2/incidents.json'], { error: 'busy' }), ...routes([]).slice(1)]);
+    expect((await runWatchers([statusWatcher(broken.http, 'mainnet')], window)).failed[0]!.error).toContain('without an incident list');
   });
 });
 

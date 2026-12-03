@@ -32,6 +32,7 @@ interface World {
   tvl?: (i: number) => number;
   usdt0Price?: number;
   llamaDown?: boolean;
+  maintenanceDown?: boolean;
   safeOwners?: number[]; // what getOwners() returns after the count of 5
   poolWithoutBytecode?: boolean;
   usdcRecordLacksWipeKey?: boolean; // the field is absent, where the mirror node writes null for "no key"
@@ -76,7 +77,7 @@ function routes(w: World = {}): Route[] {
     when(['api.llama.fi/hacks'], () => (w.llamaDown ? new Response('down', { status: 404 }) : [{ date: 1678406400, name: 'Hedera', classification: 'Access Control', technique: 'Improper Access Control', amount: 600_000, chain: ['Hedera'], defillamaId: null }])),
     when(['coins.llama.fi/prices/current/'], { coins: { 'hedera:0x000000000000000000000000000000000006f89a': { price: 0.9998, timestamp: 1796299000, confidence: 0.99 }, 'hedera:0x00000000000000000000000000000000009ce723': { price: w.usdt0Price ?? 0.9985, timestamp: 1796299000, confidence: 0.99 } } }),
     when(['status.hedera.com/api/v2/incidents.json'], { incidents: [] }),
-    when(['status.hedera.com/api/v2/scheduled-maintenances/upcoming.json'], { scheduled_maintenances: [] }),
+    when(['status.hedera.com/api/v2/scheduled-maintenances/'], () => (w.maintenanceDown ? new Response('down', { status: 404 }) : { scheduled_maintenances: [] })),
     when(['/rss'], '<rss version="2.0"><channel></channel></rss>'),
   ];
 }
@@ -158,6 +159,12 @@ describe('profile of a dollar-to-dollar pool', () => {
     expect(p.factors.find((f) => f.key === 'history' && f.finding.includes('could not be read'))).toBeDefined();
   });
 
+  it('says so when the status page gave its incidents and not its maintenance list', async () => {
+    const { profile: p } = await run({ maintenanceDown: true });
+    expect(p.sourcesDown).toEqual(['hedera-maintenance']);
+    expect(p.summary + p.factors.map((f) => f.finding).join(' ')).toContain('hedera-maintenance');
+  });
+
   it('adds the agent\'s own stake when it is told of one', async () => {
     const net = fakeNet(routes());
     const readers = makeReaders('mainnet', { http: net.http, now: () => net.clock.now });
@@ -229,6 +236,7 @@ describe('profile on testnet', () => {
       when(['api.llama.fi/hacks'], [{ date: 1795000000, name: 'Mainnet Thing', classification: 'x', technique: 'y', amount: 5_000_000, chain: ['Hedera'], defillamaId: '1' }]),
       when(['coins.llama.fi'], { coins: { [`hedera:${longZero(TUSDC)}`]: { price: 0.31, timestamp: 1796299000, confidence: 0.99 } } }),
       when(['status.hedera.com/api/v2/incidents.json'], { incidents: [] }),
+      when(['status.hedera.com/api/v2/scheduled-maintenances/'], { scheduled_maintenances: [] }),
       when(['/rss'], '<rss></rss>'),
     ]);
     const readers = makeReaders('testnet', { http: net.http, now: () => net.clock.now });

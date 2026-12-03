@@ -3,6 +3,7 @@ import { allowedSources, isNegative, itemsAbout, mentions, tidy, type OffchainIt
 import { DefiLlama, DefiLlamaHacks, hacksFor, networkHacks, protocolsForToken, type LlamaHack, type LlamaProtocol } from '../../src/watch/sources/defillama.js';
 import { FeedSource, parseFeed } from '../../src/watch/sources/feed.js';
 import { talkWatcher } from '../../src/watch/talk.js';
+import { runWatchers } from '../../src/watch/watcher.js';
 import { fakeNet, when } from './fake.js';
 
 const RSS = `<?xml version="1.0"?><rss version="2.0"><channel><title>News</title>
@@ -109,7 +110,8 @@ describe('talk watcher', () => {
     // No reuse of answers, so each poll sees the list as it is at that moment.
     const fresh = { ...new DefiLlamaHacks(new DefiLlama(net.http)), name: 'defillama-hacks', paid: false, home: 'https://defillama.com/hacks', items: () => new DefiLlamaHacks(new DefiLlama(net.http)).items() };
     const w = talkWatcher([fresh], [{ venueId: 'hedera:token:0.0.8279134', words: ['bonzo'], protocolIds: ['5287'] }]);
-    const at = (minute: number) => ({ since: `2026-12-03T11:${minute}:00.000Z`, until: `2026-12-03T11:${minute + 5}:00.000Z` });
+    const start = Date.parse('2026-12-03T11:00:00Z');
+    const at = (minute: number) => ({ since: new Date(start + minute * 60_000).toISOString(), until: new Date(start + (minute + 5) * 60_000).toISOString() }); // 55 ends at 12:00, a real time
     expect(await w.poll(at(40))).toEqual([]); // first look: what is already there is old news
     net.clock.now += 61 * 60_000;
     expect(await w.poll(at(45))).toEqual([]);
@@ -142,5 +144,20 @@ describe('talk watcher', () => {
   it('fails loudly when every source is unreachable', async () => {
     const dead = new FeedSource('dead', 'https://dead.example/rss', 'https://dead.example', fakeNet([]).http);
     await expect(talkWatcher([dead], [{ words: ['hedera'] }]).poll(window)).rejects.toThrow(/no off-chain source could be read/);
+  });
+
+  it('names the source it could not read when another one answered', async () => {
+    const dead = new FeedSource('dead', 'https://dead.example/rss', 'https://dead.example', fakeNet([]).http);
+    const run = await runWatchers([talkWatcher([dead, feed('news', RSS)], [{ venueId: 'hedera:saucerswap-v2:0.0.3964804', words: ['saucerswap'] }])], window);
+    expect(run.signals).toHaveLength(1);
+    expect(run.failed).toHaveLength(1);
+    expect(run.failed[0]!.error).toMatch(/^partly unread: dead: /);
+  });
+
+  it('counts an error page served as a feed as a source that could not be read', async () => {
+    const page = '<!doctype html><html><body><h1>Service unavailable</h1></body></html>';
+    await expect(feed('news', page).items()).rejects.toThrow(/did not answer with an RSS or Atom document/);
+    expect(await feed('quiet', '<rss version="2.0"><channel></channel></rss>').items()).toEqual([]);
+    expect(await feed('atom', ATOM).items()).toHaveLength(1);
   });
 });
