@@ -7,6 +7,18 @@ import { baseProvider } from '../src/chains/base/provider.js';
 const endpoints = [process.env.STAKEOUT_BASE_RPC, ...BASE.rpc].filter((u): u is string => !!u);
 const printable = (_key: string, value: unknown): unknown => (typeof value === 'bigint' ? value.toString() : value);
 
+/**
+ * One line about a failed endpoint that is safe to print. A paid endpoint carries its access key in the URL,
+ * and a library error may quote the URL it called, so only the error's code and short text are used and
+ * anything that still looks like a URL is replaced by the host.
+ */
+function failure(err: unknown, host: string): string {
+  const e = err as { code?: unknown; shortMessage?: unknown } | null;
+  const text = typeof e?.shortMessage === 'string' ? e.shortMessage : err instanceof Error ? (err.message.split('\n')[0] ?? '') : String(err);
+  const code = typeof e?.code === 'string' ? `${e.code}: ` : '';
+  return `${code}${text}`.replace(/\b(?:https?|wss?):\/\/[^\s"'),]+/gi, host);
+}
+
 let done = false;
 for (const url of endpoints) {
   const provider = baseProvider(url);
@@ -19,7 +31,7 @@ for (const url of endpoints) {
     console.log(JSON.stringify({ ref: adapter.ref, state: venue }, printable, 2));
     done = true;
   } catch (err) {
-    console.error(`${host}: ${err instanceof Error ? err.message.split('\n')[0] : String(err)}`);
+    console.error(`${host}: ${failure(err, host)}`);
   } finally {
     provider.destroy();
   }
