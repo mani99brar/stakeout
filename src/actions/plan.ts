@@ -22,7 +22,7 @@
 import { LIMITS, NETWORKS, type Network } from '../config.js';
 import { minOut, planStopSale, type PoolQuote } from '../rules/sale.js';
 import type { Action, PositionState, TokenAmount, VenueRef, VenueState } from '../types.js';
-import { amountsForLiquidity, exitMinimums, mintMinimums, rangeAroundTick, sizeMint, sqrtRatioAtTick } from '../venues/v3-math.js';
+import { amountsForLiquidity, exitMinimums, mintMinimums, priceToken1PerToken0, rangeAroundTick, sizeMint, sqrtRatioAtTick } from '../venues/v3-math.js';
 
 export type SwapAction = Extract<Action, { kind: 'swap' }>;
 export type EnterAction = Extract<Action, { kind: 'enter' }>;
@@ -134,18 +134,34 @@ interface PoolView {
   pricedInToken0: boolean;
 }
 
-/** A liquidity pool as the planner sees it. `venue.tokens` is [token0, token1], the order the pool itself uses. */
+/**
+ * The pool's two tokens as [token0, token1]. A pool of this kind keeps its tokens in address order, and a
+ * Hedera token's address is its entity number, so the lower id is token0. The order a venue record happens
+ * to list them in is not trusted: a swapped pair would turn the price upside down.
+ */
+function inPoolOrder(venue: VenueRef): [string, string] {
+  if (venue.tokens.length !== 2) throw new PlanRefused('bad-input', `${venue.id} must list its two tokens`);
+  const numbered = venue.tokens.map((id) => {
+    const parts = /^(\d+)\.(\d+)\.(\d+)$/.exec(id);
+    if (!parts) throw new PlanRefused('bad-input', `${id} is not a token id of the form 0.0.N`);
+    return { id, order: [BigInt(parts[1]!), BigInt(parts[2]!), BigInt(parts[3]!)] as const };
+  });
+  const [x, y] = numbered as [(typeof numbered)[number], (typeof numbered)[number]];
+  const firstDiff = [0, 1, 2].find((i) => x.order[i] !== y.order[i]);
+  if (firstDiff === undefined) throw new PlanRefused('bad-input', `${venue.id} lists one token twice`);
+  return x.order[firstDiff]! < y.order[firstDiff]! ? [x.id, y.id] : [y.id, x.id];
+}
+
+/** A liquidity pool as the planner sees it. */
 function poolView(venue: VenueRef, state: VenueState): PoolView {
   if (venue.kind !== 'saucerswap-v2-pool') throw new PlanRefused('wrong-venue-kind', `${venue.id} is not a liquidity pool`);
   if (state.venueId !== venue.id) throw new PlanRefused('bad-input', `the state given is for ${state.venueId}, not ${venue.id}`);
-  if (venue.tokens.length !== 2) throw new PlanRefused('bad-input', `${venue.id} must list its two tokens, token0 first`);
   const pool = state.pool;
   if (!pool || typeof pool.sqrtPriceX96 !== 'bigint' || pool.sqrtPriceX96 <= 0n) throw new PlanRefused('no-pool-price', `the state of ${venue.id} carries no pool price`);
   if (!Number.isInteger(pool.tick) || !Number.isInteger(pool.tickSpacing) || pool.tickSpacing < 1) throw new PlanRefused('no-pool-price', `the state of ${venue.id} carries no usable tick`);
   const { usdc, whbar } = NETWORKS[venue.network].tokens;
-  const [a, b] = venue.tokens as [string, string];
+  const [a, b] = inPoolOrder(venue);
   const labels: [string, string] = [labelOn(venue.network, a), labelOn(venue.network, b)];
-  if (labels[0] === labels[1]) throw new PlanRefused('bad-input', `${venue.id} lists one token twice`);
   return {
     labels,
     isHbar: [labels[0] === NATIVE, labels[1] === NATIVE],
@@ -155,6 +171,25 @@ function poolView(venue: VenueRef, state: VenueState): PoolView {
     // The price people read: dollars per token where one side is USDC, otherwise HBAR per token.
     pricedInToken0: a === usdc ? true : b === usdc ? false : a === whbar,
   };
+}
+
+/**
+ * Before money goes in: where the state carries a dollar price for both tokens and their decimals are fixed
+ * by the network (USDC and HBAR), the pool price must agree with those dollar prices. They come from the same
+ * read, so a gap means the state was put together wrongly, and every minimum would be priced off it.
+ * Leaving is never held up by this check.
+ */
+function checkPriceAgrees(view: PoolView, venue: VenueRef, state: VenueState): void {
+  const { usdc } = NETWORKS[venue.network].tokens;
+  const decimals = (label: string): number | undefined => (label === usdc ? 6 : label === NATIVE ? 8 : undefined);
+  const [d0, d1] = [decimals(view.labels[0]), decimals(view.labels[1])];
+  const [p0, p1] = [state.priceUsd[view.labels[0]], state.priceUsd[view.labels[1]]];
+  if (d0 === undefined || d1 === undefined || p0 === undefined || p1 === undefined) return;
+  const fromPool = priceToken1PerToken0(view.quote.sqrtPriceX96, d0, d1); // whole token1 per whole token0
+  const fromDollars = p0 / p1;
+  if (!(fromPool > 0) || !(fromDollars > 0) || fromPool / fromDollars > 1.25 || fromDollars / fromPool > 1.25) {
+    throw new PlanRefused('bad-input', `the pool price of ${venue.id} and the dollar prices in its state disagree; read the venue again`);
+  }
 }
 
 function checkedRange(range: TickRange, spacing: number): TickRange {
@@ -313,6 +348,7 @@ function poolRange(view: PoolView, input: Pick<EntryInput, 'venue' | 'range' | '
 export function planEnter(input: Omit<EntryInput, 'tradedThrough'>): EntryPlan {
   const slippageBps = bps(input.slippageBps);
   const view = poolView(input.venue, input.state);
+  checkPriceAgrees(view, input.venue, input.state);
   const notes: string[] = [];
   const give = offered(view, input, notes);
   const range = poolRange(view, input);
@@ -337,6 +373,7 @@ export function planEntry(input: EntryInput): EntryPlan {
   if (input.venue.kind === 'token-holding') return holdingEntry(input);
   const slippageBps = bps(input.slippageBps);
   const view = poolView(input.venue, input.state);
+  checkPriceAgrees(view, input.venue, input.state);
   const notes: string[] = [];
   const give = offered(view, input, notes);
   const range = poolRange(view, input);

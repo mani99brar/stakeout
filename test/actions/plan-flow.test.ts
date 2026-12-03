@@ -163,6 +163,27 @@ describe('a pool position, from dollars to actions and back', () => {
     expect(world.hbarOf(agent.evm) >= RESERVE).toBe(true);
     expect(world.tokenOf(t.whbar, agent.evm)).toBe(0n);
     expect(world.openAllowances()).toEqual([]);
+
+    // ----- RE-ENTER again: the closed position's NFT is still in the wallet and is simply passed over -----
+    expect(world.positionCount()).toBe(1);
+    expect(await pool.readPositions(agent.id)).toEqual([]);
+    const back = t.call('RE-ENTER', pool.ref.id);
+    const again = planEntry({ venue: pool.ref, state: await pool.readVenue(), wallet: await t.walletNow(), give: [usdcAmount('testnet', 2)], feeReserveTinybar: RESERVE });
+    const swapAgain = await t.run(back, again.swap!);
+    const enterAgain = planEnter({
+      venue: pool.ref,
+      state: await pool.readVenue(),
+      wallet: await t.walletNow(),
+      give: [{ token: usdc, amount: 2_000_000n - again.swap!.give.amount }, { token: HBAR, amount: t.got(swapAgain, HBAR) }],
+      feeReserveTinybar: RESERVE,
+      range: again.range,
+    });
+    await t.run(back, enterAgain.enter);
+    const reopened = await pool.readPosition(agent.id);
+    expect(world.positionCount()).toBe(2); // a new NFT; the old one was neither reused nor burned
+    expect(reopened.open).toBe(true);
+    expect(reopened.range!.tokenSerial).not.toBe(position.range!.tokenSerial);
+    expect(reopened.range).toMatchObject({ ...again.range, inRange: true });
   });
 
   it('holds the entry to the leash: asked about the enter first, the check refuses an entry over the cap before anything is sent', async () => {

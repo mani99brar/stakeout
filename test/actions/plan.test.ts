@@ -111,6 +111,23 @@ describe('putting USDC into a two-token pool', () => {
     expect(plan.hbarLeftForFees).toBe(50n * ONE_HBAR); // no HBAR of the wallet is offered: the entry's HBAR is bought
   });
 
+  it('reads the pool\'s token order from the token ids, not from the order a venue record lists them in', () => {
+    const listedBackwards = { ...pool, tokens: [WHBAR, USDC] };
+    expect(planEntry(entry({ venue: listedBackwards }))).toEqual(planEntry(entry()));
+    expect(refused(() => planEntry(entry({ venue: { ...pool, tokens: [USDC, '0xb1f6'] } })))).toBe('bad-input');
+    expect(refused(() => planEntry(entry({ venue: { ...pool, tokens: [USDC, USDC] } })))).toBe('bad-input');
+    expect(refused(() => planEntry(entry({ venue: { ...pool, tokens: [USDC] } })))).toBe('bad-input');
+  });
+
+  it('will not plan an entry from a state whose pool price and dollar prices disagree', () => {
+    // The pool price says HBAR is $2.35; the dollar prices beside it say $0.10. One of the two reads is wrong.
+    const mixedUp: VenueState = { ...poolState(), priceUsd: { [USDC]: 1, [HBAR]: 0.1, [WHBAR]: 0.1 } };
+    expect(refused(() => planEntry(entry({ state: mixedUp })))).toBe('bad-input');
+    expect(refused(() => planEnter(entry({ state: mixedUp, give: [{ token: USDC, amount: 1_000_000n }, { token: HBAR, amount: 40_000_000n }] })))).toBe('bad-input');
+    // A state with no dollar prices at all is planned from the pool price alone.
+    expect(planEntry(entry({ state: { ...poolState(), priceUsd: {} } })).actions).toHaveLength(2);
+  });
+
   it('never plans more USDC than it was told to place', () => {
     const plan = planEntry(entry());
     expect(plan.swap!.give.amount + plan.enter.give[0]!.amount).toBe(5_000_000n);
@@ -328,6 +345,12 @@ describe('leaving a pool', () => {
     const below = planFullExit({ venue: pool, position, state: poolState(35_000) });
     expect(below.min[1]).toEqual({ token: HBAR, amount: 0n });
     expect(below.min[0]!.amount > 0n).toBe(true);
+  });
+
+  it('is not held up by dollar prices that disagree with the pool: leaving needs the pool price only', () => {
+    const mixedUp: VenueState = { ...poolState(), priceUsd: { [USDC]: 1, [HBAR]: 0.1 } };
+    expect(planFullExit({ venue: pool, position, state: mixedUp })).toEqual(planFullExit({ venue: pool, position, state: poolState() }));
+    expect(planFullExit({ venue: { ...pool, tokens: [WHBAR, USDC] }, position, state: poolState() })).toEqual(planFullExit({ venue: pool, position, state: poolState() }));
   });
 
   it.each([
