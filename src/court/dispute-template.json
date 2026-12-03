@@ -1,0 +1,22 @@
+{
+  "title": "Did the Stakeout agent keep the promise in its leash request?",
+  "description": "Stakeout is an AI agent on Hedera that manages its own money inside limits signed by its owner, called the leash. To get wider limits it posts a leash request on its public log, a Hedera Consensus Service topic. Every request carries a promise that anyone can check against public records. A challenger says the agent broke the promise it made in the request below.\n\n**Request id:** %REQUEST_ID%\n\n**Public record of the request:** %REQUEST_URL%\n\n**The promise, as quoted by the challenger:** %PROMISE%\n\n**How to decide**\n\n1. Read the promise in the public record. The quote above was typed by the challenger. Where it differs from the record, the record governs. If the record shows no such request, or the request carries no promise, nothing was broken: choose *Kept its promise*.\n\n2. Judge by public records only: Hedera transactions and topic messages, as shown by HashScan or a Hedera mirror node, and official notices that anyone can open. Screenshots, private messages and claims without a link count for nothing.\n\n3. Look only at records dated up to the moment this case was created. Later events belong in a new case.\n\n4. The challenger carries the burden. Choose *Broke its promise* only if a public record shows the agent doing something the promise ruled out, or missing something it promised to do by a time that had already passed. If the promise covers a period that had not ended when this case was created, and no breach is on record by then, choose *Kept its promise*.\n\n5. An action that the owner took and labelled as the owner's on the public log, such as ending a waiting period early, is not the agent breaking its promise.\n\n6. Do not judge whether the request was wise, or whether the agent broke some other rule. Judge this promise only.\n\n7. Refuse to arbitrate only if the promise is so vague that no public record could show it kept or broken, or if the case cannot be understood.",
+  "question": "Did the agent keep the promise it made in this leash request?",
+  "answers": [
+    {
+      "id": "0x1",
+      "title": "Kept its promise",
+      "description": "No public record dated up to the creation of this case shows the agent breaking the promise in this request. The challenger's deposit goes to the agent's side."
+    },
+    {
+      "id": "0x2",
+      "title": "Broke its promise",
+      "description": "A public record dated up to the creation of this case shows the agent doing what the promise ruled out, or missing what it promised to do in time. The bond the agent's side locked for this case goes to the challenger."
+    }
+  ],
+  "policyURI": "%POLICY_URI%",
+  "arbitratorChainID": "421614",
+  "arbitratorAddress": "0xE8442307d36e9bf6aB27F1A009F95CE8E11C3479",
+  "lang": "en_US",
+  "version": "1.0"
+}
