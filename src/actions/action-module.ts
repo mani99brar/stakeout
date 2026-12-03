@@ -4,11 +4,15 @@
 // action that word allows, and refuses everything else before any adapter is touched:
 //   STAY      collect only
 //   PARTIAL   an exit of exactly the call's fraction
-//   LEAVE     a full exit, and the loss stop's swaps
+//   LEAVE     a full exit, and the loss stop's swaps (sales into USDC only)
 //   RE-ENTER  enter
 // It also refuses unless the call is on the public log, the action is for the call's venue, and the leash
 // check passes. It never chooses a destination: adapters pay the signer's own account and nothing else.
+//
+// The call and the action are copied on arrival, so what was checked is what is sent. Actions run one at a
+// time, each to its end, so two of them can never both pass the "one call, one move" check.
 import type { Action, ActionGuard, ActionReceipt, GuardContext, PublishedCall, VenueAdapter } from '../types.js';
+import { NETWORKS } from '../config.js';
 import { VenueRefused } from '../venues/ports.js';
 
 export type RefusalCode =
@@ -34,6 +38,11 @@ export class ActionRefused extends Error {
 export interface DoneLedger {
   has(key: string): boolean;
   add(key: string): void;
+  /**
+   * Forgets a key that was written before a send which then provably did not happen. A ledger without it
+   * keeps the key, so a refused enter or partial exit spends its call and needs a new one.
+   */
+  delete?(key: string): unknown;
 }
 
 export interface ActionModuleOptions {
@@ -53,6 +62,7 @@ export class ActionModule {
   private readonly adapters = new Map<string, VenueAdapter>();
   private readonly done: DoneLedger;
   private readonly movedNothing: (err: unknown) => boolean;
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(adapters: VenueAdapter[], opts: ActionModuleOptions = {}) {
     for (const adapter of adapters) {
@@ -68,6 +78,16 @@ export class ActionModule {
    * called, so a refusal moves nothing.
    */
   async execute(publishedCall: PublishedCall, action: Action, guard: ActionGuard, ctx: GuardContext): Promise<ActionReceipt> {
+    // Copies: a caller that changes its objects afterwards cannot change what was checked or what is sent.
+    const frozenCall = structuredClone(publishedCall);
+    const frozenAction = structuredClone(action);
+    // One at a time: the next action starts only when this one has settled, whether it worked or not.
+    const run = this.queue.then(() => this.executeOne(frozenCall, frozenAction, guard, ctx));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async executeOne(publishedCall: PublishedCall, action: Action, guard: ActionGuard, ctx: GuardContext): Promise<ActionReceipt> {
     const { call, ref } = publishedCall;
 
     // 1. Words before money: the call must be on the public log.
@@ -105,6 +125,10 @@ export class ActionModule {
           if (action.fractionBps !== FULL_EXIT_BPS) {
             throw new ActionRefused('fraction-mismatch', `LEAVE means everything; the exit asks for ${action.fractionBps} bps`);
           }
+          // A LEAVE that also names a share says two things at once; the log must say what the money does.
+          if (call.fractionBps !== undefined && call.fractionBps !== FULL_EXIT_BPS) {
+            throw new ActionRefused('fraction-mismatch', `LEAVE call ${call.seq} also says ${call.fractionBps} bps; a share belongs to PARTIAL`);
+          }
         } else if (action.kind === 'swap') {
           // A swap is the loss stop's sale and nothing else, so only a call the loss-stop rule made carries one.
           const lossStop = call.decidedBy.by === 'rule' && call.decidedBy.rule === 'loss-stop';
@@ -138,15 +162,26 @@ export class ActionModule {
     const adapter = this.adapters.get(action.venueId);
     if (!adapter) throw new ActionRefused('unknown-venue', `no adapter for venue ${action.venueId}`);
 
+    // The loss stop sells into dollars and never buys: its swap must pay out the network's USDC.
+    if (action.kind === 'swap') {
+      const dollar = NETWORKS[adapter.ref.network]?.tokens.usdc;
+      if (dollar === undefined || action.min.token !== dollar) {
+        throw new ActionRefused('word-does-not-allow', `the loss stop's swap sells for USDC; this one would pay out ${action.min.token}`);
+      }
+    }
+
+    // An enter or a partial exit that may have gone through must not be repeated under the same call: a
+    // second one would move more than the call said. So it is written down before anything is sent, which
+    // also covers a crash between the send and the next line, and is taken back only when the adapter's
+    // error proves nothing moved. A full exit and a collect are safe to try again, because a second one
+    // finds nothing left to take.
+    const repeatMovesMore = action.kind === 'enter' || (action.kind === 'exit' && action.fractionBps !== FULL_EXIT_BPS);
+    if (repeatMovesMore) this.done.add(doneKey);
     let receipt: ActionReceipt;
     try {
       receipt = await adapter.execute(action, call.seq);
     } catch (err) {
-      // An enter or a partial exit that may have gone through must not be repeated under the same call: a
-      // second one would move more than the call said. A full exit and a collect are safe to try again,
-      // because a second one finds nothing left to take.
-      const repeatMovesMore = action.kind === 'enter' || (action.kind === 'exit' && action.fractionBps !== FULL_EXIT_BPS);
-      if (repeatMovesMore && !this.movedNothing(err)) this.done.add(doneKey);
+      if (repeatMovesMore && this.movedNothing(err)) this.done.delete?.(doneKey);
       throw err;
     }
     if (action.kind !== 'swap') this.done.add(doneKey);

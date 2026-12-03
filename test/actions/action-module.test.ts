@@ -26,8 +26,12 @@ class FakeAdapter implements VenueAdapter {
   failNext: Error | undefined;
   /** Throw this on the next execute after recording it: the money moved, then something went wrong. */
   failAfterNext: Error | undefined;
+  /** When set, every execute waits for it first: a send that is still in flight. */
+  hold: Promise<void> | undefined;
+  /** Called as execute starts, before anything is recorded. */
+  onExecute: (() => void) | undefined;
   constructor(id: string) {
-    this.ref = { id } as VenueRef;
+    this.ref = { id, network: 'testnet' } as VenueRef;
   }
   async readVenue(): Promise<VenueState> {
     throw new Error('not used');
@@ -36,6 +40,8 @@ class FakeAdapter implements VenueAdapter {
     throw new Error('not used');
   }
   async execute(action: Action, callSeq: number): Promise<ActionReceipt> {
+    this.onExecute?.();
+    if (this.hold) await this.hold;
     if (this.failNext) {
       const err = this.failNext;
       this.failNext = undefined;
@@ -201,6 +207,26 @@ describe('refusals, each before the adapter is touched', () => {
     expect(guardCalls).toEqual([]);
   });
 
+  it('a LEAVE call that also names a share of the position', async () => {
+    const { pool, module, guard } = setup();
+    const err = await refusal(module.execute(published('LEAVE', { fractionBps: 5_000 }), exit(10_000), guard, ctx));
+    expect(err.code).toBe('fraction-mismatch');
+    expect(pool.executed).toEqual([]);
+    // Saying "everything" in so many words is not a contradiction.
+    await module.execute(published('LEAVE', { fractionBps: 10_000 }), exit(10_000), guard, ctx);
+    expect(pool.executed).toHaveLength(1);
+  });
+
+  it.each([
+    ['buys with USDC', { kind: 'swap', venueId: POOL, give: { token: '0.0.5449', amount: 100_000_000n }, min: { token: 'HBAR', amount: 1n } }],
+    ['pays out a token that is not USDC', { kind: 'swap', venueId: POOL, give: { token: 'HBAR', amount: 10_000_000n }, min: { token: '0.0.1183558', amount: 1n } }],
+  ] as [string, Action][])('a loss-stop swap that %s', async (_what, action) => {
+    const { pool, module, guard } = setup();
+    const err = await refusal(module.execute(published('LEAVE', lossStop), action, guard, ctx));
+    expect(err.code).toBe('word-does-not-allow');
+    expect(pool.executed).toEqual([]);
+  });
+
   it('a guard that says no, with its reason', async () => {
     const { pool, module } = setup();
     const err = await refusal(module.execute(published('RE-ENTER'), enter, () => ({ ok: false, why: 'above the per-venue limit' }), ctx));
@@ -347,6 +373,75 @@ describe('one call, one move', () => {
     const err = await refusal(module.execute(call, swap, counting, ctx));
     expect(err.code).toBe('guard');
     expect(pool.executed).toHaveLength(2);
+  });
+
+  it('sends the action that was checked, whatever the caller does to its own copy afterwards', async () => {
+    const { pool, module, guard, guardCalls } = setup();
+    let release = (): void => {};
+    pool.hold = new Promise((resolve) => (release = resolve));
+    const action = exit(2_500) as Extract<Action, { kind: 'exit' }>;
+    const call = published('PARTIAL', { fractionBps: 2_500 });
+    const running = module.execute(call, action, guard, ctx);
+    action.fractionBps = 10_000; // changed while the send is in flight
+    call.call.venueId = OTHER;
+    release();
+    const receipt = await running;
+    expect(pool.executed).toEqual([{ action: exit(2_500), callSeq: 12 }]);
+    expect(guardCalls).toEqual([exit(2_500)]);
+    expect(receipt.venueId).toBe(POOL);
+  });
+
+  it('runs overlapping actions one after the other, so a call cannot be used twice', async () => {
+    const { pool, module, guard } = setup();
+    let release = (): void => {};
+    pool.hold = new Promise((resolve) => (release = resolve));
+    let inFlight = 0;
+    let mostInFlight = 0;
+    pool.onExecute = () => {
+      mostInFlight = Math.max(mostInFlight, ++inFlight);
+    };
+    const settle = (run: Promise<unknown>): Promise<unknown> =>
+      run.then(
+        (value) => (inFlight--, value),
+        (err: unknown) => err,
+      );
+    const call = published('RE-ENTER');
+    const first = settle(module.execute(call, enter, guard, ctx));
+    const second = settle(module.execute(call, enter, guard, ctx));
+    const next = settle(module.execute(published('STAY', { seq: 13 }), collect, guard, ctx));
+    release();
+    expect(await first).toMatchObject({ action: 'enter' });
+    expect(await second).toMatchObject({ code: 'already-done' });
+    expect(await next).toMatchObject({ action: 'collect' }); // a refused action does not hold up the one behind it
+    expect(mostInFlight).toBe(1);
+    expect(pool.executed.map((e) => e.action.kind)).toEqual(['enter', 'collect']);
+  });
+
+  it('writes an enter or a partial exit down before it is sent, so a crash mid-send cannot open the call again', async () => {
+    for (const [word, extra, action] of [
+      ['PARTIAL', { fractionBps: 2_500 }, exit(2_500)],
+      ['RE-ENTER', {}, enter],
+    ] as [Word, Partial<Call>, Action][]) {
+      const done = new Set<string>();
+      const pool = new FakeAdapter(POOL);
+      let writtenBeforeSend = false;
+      pool.onExecute = () => {
+        writtenBeforeSend = done.has(`12:${action.kind}`);
+      };
+      await new ActionModule([pool], { done }).execute(published(word, extra), action, yes, ctx);
+      expect(writtenBeforeSend).toBe(true);
+    }
+  });
+
+  it('spends the call on a refusal when the record cannot forget', async () => {
+    const keys = new Set<string>();
+    const done = { has: (key: string) => keys.has(key), add: (key: string) => void keys.add(key) };
+    const pool = new FakeAdapter(POOL);
+    const module = new ActionModule([pool], { done });
+    pool.failNext = new VenueRefused('simulation-failed', 'would fail: Price slippage check');
+    await expect(module.execute(published('RE-ENTER'), enter, yes, ctx)).rejects.toBeInstanceOf(VenueRefused);
+    const err = await refusal(module.execute(published('RE-ENTER'), enter, yes, ctx));
+    expect(err.code).toBe('already-done');
   });
 
   it('can share a durable record of what was done between two instances', async () => {
