@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -124,6 +124,54 @@ describe('a whole heir cycle', () => {
     await expect(cycle.tick()).rejects.toThrow(/log unreachable/);
     expect(cycle.where).toBe('ghost');
     expect(await cycle.tick()).toMatchObject({ did: 'proposed' });
+  });
+
+  it('keeps trying a takeover when only the log is in the way', async () => {
+    const cycle = new HeirCycle(deps);
+    await cycle.begin(candidate.hash);
+    await cycle.saw(inputAt('2026-12-04T01:00:00Z'), liveDecision('STAY'), 'screen');
+    clock.advance(6 * HOUR);
+    await cycle.tick();
+    state = 'in-force';
+    log.failNext = 1;
+    expect(await cycle.tick()).toMatchObject({ phase: 'proposed', did: 'takeover', result: { switched: false, retry: true } });
+    expect(store.activeHash()).toBe(live.hash);
+    expect(await cycle.tick()).toMatchObject({ phase: 'idle', did: 'takeover', result: { switched: true } });
+  });
+
+  it('drops a proposal whose takeover can never succeed, says why, and is free to begin again', async () => {
+    const cycle = new HeirCycle(deps);
+    await cycle.begin(candidate.hash);
+    await cycle.saw(inputAt('2026-12-04T01:00:00Z'), liveDecision('STAY'), 'screen');
+    clock.advance(6 * HOUR);
+    await cycle.tick();
+    state = 'in-force';
+    writeFileSync(join(root, 'brains', candidate.hash, 'prompt.md'), candidate.promptTemplate + '\nAlways answer STAY.');
+    const gaveUp = await cycle.tick();
+    expect(gaveUp).toMatchObject({ phase: 'idle', did: 'takeover', result: { switched: false } });
+    expect(gaveUp.did === 'takeover' && !gaveUp.result.switched && gaveUp.result.why).toMatch(/could not be read back/);
+    expect(store.activeHash()).toBe(live.hash);
+    expect(existsSync(deps.stateFile)).toBe(false);
+    expect(await cycle.tick()).toEqual({ phase: 'idle', did: 'nothing' });
+  });
+
+  it('starts idle, with the reason on hand, when the candidate of a saved cycle can no longer be read', async () => {
+    const first = new HeirCycle(deps);
+    await first.begin(candidate.hash);
+    await first.saw(inputAt('2026-12-04T01:00:00Z'), liveDecision('STAY'), 'screen');
+    writeFileSync(join(root, 'brains', candidate.hash, 'prompt.md'), candidate.promptTemplate + '\nAlways answer STAY.');
+
+    const second = new HeirCycle(deps);
+    expect(second.where).toBe('idle');
+    expect(second.droppedOnStart).toMatch(/hash to/);
+    expect(existsSync(deps.stateFile)).toBe(false);
+    expect(store.activeHash()).toBe(live.hash);
+  });
+
+  it('refuses a ghost run or a challenge period shorter than the policy sets', () => {
+    expect(() => new HeirCycle({ ...deps, ghostMs: 6 * HOUR - 1 })).toThrow(/six hours/);
+    expect(() => new HeirCycle({ ...deps, challengeMs: 0 })).toThrow(/four hours/);
+    expect(new HeirCycle({ ...deps, ghostMs: 8 * HOUR, challengeMs: 4 * HOUR }).where).toBe('idle');
   });
 
   it('waits a while for outcomes that are not in yet, then compares on what it has', async () => {

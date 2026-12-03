@@ -11,10 +11,10 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Brain, Decision, DecisionInput, Proposal, PublicLog } from '../types.js';
 import { canonical, fromCanonical } from './canon.js';
-import { type Comparison, type OutcomeSource, type Scorer, compareVersions, publishProposal } from './compare.js';
-import { GhostRun, type Start, type TrialCase } from './ghost.js';
+import { CHALLENGE_MS, type Comparison, type OutcomeSource, type Scorer, compareVersions, publishProposal } from './compare.js';
+import { GHOST_RUN_MS, GhostRun, type Start, type TrialCase } from './ghost.js';
 import { replayInputs, withReplayOutcomes } from './replays.js';
-import { type BrainStore, writeAtomic } from './store.js';
+import { type BrainStore, type StoredVersion, writeAtomic } from './store.js';
 import { type ProposalStateOf, type TakeoverResult, takeOver } from './takeover.js';
 import type { BrainVersion } from './version.js';
 
@@ -27,14 +27,14 @@ export interface CycleDeps {
   stateFile: string; // where the cycle keeps its place, e.g. data/heir/cycle.json
   ownerAccount?: string; // 0.0.N; when given, the owner's public bypass can end a ghost run early
   scorer?: Scorer;
-  ghostMs?: number;
+  ghostMs?: number; // default six hours; may be longer, never shorter
   /**
    * How long after the run ends the cycle waits for outcomes that are not known yet, before it compares on
    * the cases it has. Default one hour. Without this wait, a run whose outcomes arrive late would be decided
    * by its replays alone, or dropped for want of cases.
    */
   settleMs?: number;
-  challengeMs?: number;
+  challengeMs?: number; // default four hours; may be longer, never shorter
   now?: () => Date;
 }
 
@@ -48,6 +48,7 @@ export type TickResult =
   | { phase: 'proposed'; did: 'proposed'; comparison: Comparison }
   | { phase: 'proposed'; did: 'waiting'; proposalId: string }
   | { phase: 'idle'; did: 'rejected'; proposalId: string }
+  // A takeover that was refused for good leaves the cycle idle, with the reason in `result.why`.
   | { phase: 'idle' | 'proposed'; did: 'takeover'; result: TakeoverResult };
 
 interface Saved {
@@ -61,8 +62,17 @@ export class HeirCycle {
   private phase: Phase = 'idle';
   private run: GhostRun | null = null;
   private proposal: Proposal | null = null;
+  /** Why the cycle saved before this start was given up on while loading, or null if there was nothing to give up. */
+  readonly droppedOnStart: string | null = null;
 
   constructor(private readonly deps: CycleDeps) {
+    // The policy sets both waiting periods. The owner's public bypass is the only way to end one early.
+    if (deps.ghostMs !== undefined && !(deps.ghostMs >= GHOST_RUN_MS)) {
+      throw new Error("a ghost run lasts at least six hours; only the owner's public bypass ends one early");
+    }
+    if (deps.challengeMs !== undefined && !(deps.challengeMs >= CHALLENGE_MS)) {
+      throw new Error("a challenge period lasts at least four hours; only the owner's public bypass ends one early");
+    }
     let text: string;
     try {
       text = readFileSync(deps.stateFile, 'utf8');
@@ -70,12 +80,21 @@ export class HeirCycle {
       return; // no state file: a fresh start
     }
     const saved = fromCanonical(text) as Saved;
-    this.phase = saved.phase;
-    this.proposal = saved.proposal;
     if (saved.run !== null && saved.candidateHash !== null) {
-      const candidate = deps.store.get(saved.candidateHash);
+      let candidate: StoredVersion;
+      try {
+        candidate = deps.store.get(saved.candidateHash);
+      } catch (err) {
+        // A candidate that can no longer be read can never take over. Give the cycle up here: throwing
+        // would stop the agent at every start, and keeping the state would block every later heir.
+        this.droppedOnStart = `the candidate of the saved cycle could not be read: ${err instanceof Error ? err.message : String(err)}`;
+        rmSync(deps.stateFile, { force: true });
+        return;
+      }
       this.run = GhostRun.resume(saved.run, { candidate, candidateBrain: deps.brainFor(candidate), log: deps.log, now: deps.now });
     }
+    this.phase = saved.phase;
+    this.proposal = saved.proposal;
   }
 
   get where(): Phase {
@@ -184,7 +203,9 @@ export class HeirCycle {
       }
       if (state !== 'in-force') return { phase: 'proposed', did: 'waiting', proposalId: proposal.id };
       const result = await takeOver({ proposal, stateOf: async () => state, store, log, now });
-      if (result.switched) this.reset();
+      // Only a log that would not take the messages is worth another try. Any other refusal is final (the
+      // version is gone, changed or stale), so the cycle ends here and a new candidate can be tried.
+      if (result.switched || result.retry !== true) this.reset();
       return { phase: this.phase, did: 'takeover', result };
     }
     return { phase: 'idle', did: 'nothing' };

@@ -16,7 +16,9 @@ export type ProposalStateOf = (proposalId: string) => Promise<ProposalState>;
 
 export type TakeoverResult =
   | { switched: true; active: StoredVersion; refs: Record<string, LogRef>; alreadyDone: boolean }
-  | { switched: false; why: string };
+  // `retry` is set only when the log would not take the messages: the same call may succeed later. Every
+  // other refusal is final for this proposal.
+  | { switched: false; why: string; retry?: true };
 
 export interface TakeoverOptions {
   proposal: Proposal;
@@ -115,7 +117,7 @@ export async function takeOver(opts: TakeoverOptions): Promise<TakeoverResult> {
       await say(`config:${part}`, { v: 1, type: 'config', what: part, hash: hashFor[part], at: now().toISOString() });
     }
   } catch (err) {
-    return { switched: false, why: `the log did not take the takeover messages: ${err instanceof Error ? err.message : String(err)}` };
+    return { switched: false, retry: true, why: `the log did not take the takeover messages: ${err instanceof Error ? err.message : String(err)}` };
   }
 
   // Then the switch, in one step. The store checks once more that the seat is still held by the version this
