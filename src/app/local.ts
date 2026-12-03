@@ -1,0 +1,49 @@
+// The little the agent keeps on its own disk between rounds. None of it is the record (the public
+// log and the chain are); losing this file costs at most one extra model call and a later start
+// for the loss stop's measure. It is written whole and atomically, and never in a dry run.
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+export interface LocalState {
+  // The loss stop's measure: the book's dollar value when the leash now in force was armed.
+  armed?: { since: string; startUsd: number; book: string }; // `book` is the starting book, as JSON with bigints as strings
+  lastModelAt?: string;
+  lastModelPrint?: string; // what the situation looked like when the model was last asked
+  lastHourlyAt?: string;
+  booksPeriodStart?: string;
+  watchedUntil?: string;
+  seenSignals: string[];
+  pendingFees: { txId: string; what: string }[]; // transactions whose fee is not in the books yet
+  bookHbarTinybar: string; // HBAR that came out of positions and belongs to the book, not to the fee money
+  fundingSeenThrough?: string; // consensus time through which transfers from the owner were booked
+  heirTried: string[]; // candidate versions whose ghost run was already started
+  leashRequestAt?: string;
+  snapBacks: string[]; // what already shortened the leash, so no cause is applied twice
+  // Markets the agent opened: the opening transaction, the reward it put in, and the alarms recorded while it ran.
+  markets: Record<string, { openTx?: string; rewardTinybar?: string; alarms: { what: string; url: string; at?: string }[] }>;
+  // Exits not yet scored against the ghost: the books just before and just after, as JSON with bigints as strings.
+  exits: { seq: number; at: string; before: string; after: string; costUsd: number }[];
+}
+
+export const emptyState = (): LocalState => ({ seenSignals: [], pendingFees: [], bookHbarTinybar: '0', heirTried: [], snapBacks: [], markets: {}, exits: [] });
+
+export function readState(file: string): LocalState {
+  if (!existsSync(file)) return emptyState();
+  try {
+    return { ...emptyState(), ...(JSON.parse(readFileSync(file, 'utf8')) as Partial<LocalState>) };
+  } catch {
+    // A file that cannot be read is treated as lost, which is safe: see the note at the top.
+    return emptyState();
+  }
+}
+
+export function writeState(file: string, state: LocalState): void {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', 'utf8');
+  renameSync(tmp, file);
+}
+
+/** JSON with bigints written as "123n" strings, for the starting book and the price series. */
+export const bigJson = (value: unknown): string => JSON.stringify(value, (_k, v: unknown) => (typeof v === 'bigint' ? `${v}n` : v));
+export const fromBigJson = <T>(text: string): T => JSON.parse(text, (_k, v: unknown) => (typeof v === 'string' && /^-?\d+n$/.test(v) ? BigInt(v.slice(0, -1)) : v)) as T;
