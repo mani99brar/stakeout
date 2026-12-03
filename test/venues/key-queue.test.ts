@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Signer } from '../../src/hedera.js';
+import { createMarketClient } from '../../src/market/client.js';
+import type { Question } from '../../src/types.js';
 import { HederaSender, KeyQueue, MirrorChain, keyQueue, throughQueue } from '../../src/venues/index.js';
+import { FakeMarket } from '../market/fake-market.js';
 
 /** A promise the test settles by hand, standing in for a transaction waiting for its receipt. */
 function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (err: unknown) => void } {
@@ -150,6 +153,41 @@ describe('putting another sender for the same key through the queue', () => {
     expect(await opened).toEqual({ hash: '0xhash-q1' });
     expect(await claimed).toEqual({ hash: '0xhash-q0' });
     expect(port.log).toEqual(['read q1', 'open q1 sent', 'open q1 receipt', 'claim q0 sent']);
+  });
+
+  it('carries the market client: its sends wait their turn on the key, its reads and checks do not', async () => {
+    const AGENT = '0x00000000000000000000000000000000000a6e17';
+    const market = new FakeMarket({ agent: AGENT, arbitrator: '0x000000000000000000000000000000000000a4b1', owner: '0x0000000000000000000000000000000000000b0b' });
+    const queue = new KeyQueue('testnet 0.0.5001');
+    // Exactly as the running agent wires it: the four methods of the port that sign and send.
+    const port = throughQueue(queue, market.as(AGENT), ['open', 'proposeAnswer', 'finalize', 'claim']);
+    const client = createMarketClient(port, { contractId: '0.0.777' });
+    const iso = (seconds: bigint): string => new Date(Number(seconds) * 1000).toISOString();
+    const question: Question = {
+      id: 'q-1',
+      venueId: 'hedera:saucerswap-v2:USDC-HBAR-1500',
+      text: 'Will withdrawals from this venue be halted before the close?',
+      opensAt: iso(market.now),
+      closesAt: iso(market.now + 3600n),
+      settlesBy: 'the venue contract on HashScan',
+      holdingCall: 'PARTIAL',
+      rule: { yesMeans: 'danger', leaveIfYesPctAtLeast: 60 },
+      answerValueUsd: 40,
+      valueNote: 'test',
+      rewardUsd: 5,
+    };
+
+    const venueTx = deferred();
+    const venue = queue.run(() => venueTx.promise); // an exit of the same key, still waiting for its receipt
+    const opening = client.open(question, { rewardTinybar: 5_000_000_000n, maxBetTinybar: 10_000_000_000n, challengePeriodSec: 14_400, hbarUsd: 0.1 });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(market.sent).toEqual([]); // the checks ran, the send is waiting
+    venueTx.resolve();
+    await venue;
+    const opened = await opening;
+    expect(market.sent.map((call) => call.fn)).toEqual(['open']);
+    expect(opened.question.market).toMatchObject({ chain: 'hedera', contract: '0.0.777' });
+    expect((await client.pots(opened.question)).reward).toBe(5_000_000_000n);
   });
 
   it('will not wrap a name that is not a method', () => {
