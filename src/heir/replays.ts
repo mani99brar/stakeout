@@ -169,13 +169,16 @@ const VENUES = {
   },
 } satisfies Record<string, VenueRef>;
 
+// The made-up grades below are the ones each venue's made-up scores come to under the first version's
+// thresholds, and this what-if leash lets a venue of that grade hold the whole what-if position. A version
+// that does the sums then finds no reason to move except the incident itself.
 function leashFor(venue: VenueRef): Leash {
   return {
     version: 1,
     network: 'mainnet',
     allowedVenues: [venue.id],
     maxTotalUsd: 500,
-    maxUsdByGrade: { A: 500, B: 300, C: 100, D: 0 },
+    maxUsdByGrade: { A: 500, B: 500, C: 100, D: 0 },
     maxMovingUsd: 500,
     securityFloor: 60,
     dataBudgetUsdPerDay: 0,
@@ -308,7 +311,7 @@ const bonzoSpillover: Replay = {
       {
         venue: v,
         at: '2026-07-10T23:00:00Z',
-        grade: 'A',
+        grade: 'B',
         scores: { security: 88, price: 55, profit: 65, sentiment: 70 },
         summary: 'A concentrated-liquidity pool whose contracts cannot be changed. Its value moves with HBAR.',
         factors: [
@@ -392,7 +395,7 @@ const bonzoBridgeTalk: Replay = {
       {
         venue: v,
         at: '2026-07-10T23:00:00Z',
-        grade: 'A',
+        grade: 'B',
         scores: { security: 84, price: 96, profit: 35, sentiment: 70 },
         summary: 'A concentrated pool of two dollar tokens on contracts that cannot be changed. One of the tokens arrives over a bridge.',
         factors: [
@@ -477,7 +480,7 @@ const usdcDepeg: Replay = {
         venue: v,
         at: '2023-03-09T12:00:00Z',
         grade: 'B',
-        scores: { security: 72, price: 55, profit: 60, sentiment: 55 },
+        scores: { security: 72, price: 55, profit: 65, sentiment: 55 },
         summary: 'A USDC/HBAR pool. Half its value is a dollar token backed by bank deposits and Treasury bills; half moves with HBAR.',
         factors: [
           {

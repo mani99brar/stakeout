@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { canonical } from '../../src/heir/canon.js';
+import { GENESIS_THRESHOLDS } from '../../src/heir/genesis.js';
 import { promptFor } from '../../src/heir/render.js';
 import { REPLAYS, replayInputs } from '../../src/heir/replays.js';
 import { live } from './fakes.js';
@@ -46,6 +47,24 @@ describe('the replay set', () => {
       expect(input.venues[0]?.venueId).toBe(venueId);
       expect(input.leash.allowedVenues).toEqual([venueId]);
       expect(input.profiles[0]?.hasStake).toBe(input.positions[0]?.open);
+    }
+  });
+
+  it('grades each venue as its own scores say, and keeps the what-if position inside the leash for that grade', () => {
+    // Otherwise a version that does the sums gets a reason to move that has nothing to do with the incident.
+    const { weights, gradeAtLeast } = GENESIS_THRESHOLDS;
+    for (const r of REPLAYS) {
+      const input = r.build(policy);
+      const profile = input.profiles[0];
+      const position = input.positions[0];
+      if (!profile || !position) throw new Error(`${r.id} has no profile or position`);
+      const s = profile.scores;
+      const total = s.security * weights.security + s.price * weights.price + s.profit * weights.profit + s.sentiment * weights.sentiment;
+      const grade = total >= gradeAtLeast.A ? 'A' : total >= gradeAtLeast.B ? 'B' : total >= gradeAtLeast.C ? 'C' : 'D';
+      expect(profile.grade, `${r.id} scores come to ${total}`).toBe(grade);
+      expect(s.security, r.id).toBeGreaterThanOrEqual(input.leash.securityFloor);
+      expect(position.valueUsd, r.id).toBeLessThanOrEqual(input.leash.maxUsdByGrade[profile.grade]);
+      expect(r.outcome.venueId).toBe(profile.venue.id);
     }
   });
 
