@@ -152,7 +152,8 @@ export type Word = 'STAY' | 'PARTIAL' | 'LEAVE' | 'RE-ENTER';
 export type DecidedBy =
   // `thresholdsHash` completes the name of the version that decided (model, prompt, thresholds).
   | { by: 'model'; model: string; promptHash: string; thresholdsHash?: string }
-  | { by: 'rule'; rule: 'range' | 'loss-stop' | 'log-slow' | 'model-unavailable' | 'leash' | 'owner-order' };
+  // market: the rule the agent stated before it opened a market, applied to the pots at the close.
+  | { by: 'rule'; rule: 'range' | 'loss-stop' | 'log-slow' | 'model-unavailable' | 'leash' | 'owner-order' | 'market' };
 
 export interface Call {
   seq: number; // 1, 2, 3 ... with no gaps

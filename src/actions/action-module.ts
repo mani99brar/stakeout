@@ -9,7 +9,8 @@
 //             pool's two tokens, so the wallet holds them in the entry's ratio. A token holding gets no swap:
 //             its enter does the buying.
 // It also refuses unless the call is on the public log, the action is for the call's venue, and the leash
-// check passes. It never chooses a destination: adapters pay the signer's own account and nothing else.
+// check passes. One door stands beside "on the public log": an exit whose call was sent and missed its
+// publish deadline may go ahead (see `LateCall`), because an exit that is due does not wait for a slow log. It never chooses a destination: adapters pay the signer's own account and nothing else.
 //
 // The call and the action are copied on arrival, so what was checked is what is sent. Actions run one at a
 // time, each to its end, so two of them can never both pass the "one call, one move" check. What a call has
@@ -64,6 +65,16 @@ export interface ActionModuleOptions {
   movedNothing?: (err: unknown) => boolean;
 }
 
+/**
+ * For an exit whose call was handed to the public log and was not confirmed within its deadline. The log
+ * is slow, the exit is due, and the agent reports the late call itself. Only an exit under LEAVE or PARTIAL
+ * passes this way; an enter, a swap or a collect never does. `topicId` is the topic the call was sent to,
+ * so the "one call, one move" record is kept under the same key as for a call that landed in time.
+ */
+export interface LateCall {
+  topicId: string;
+}
+
 const FULL_EXIT_BPS = 10_000;
 const NATIVE = 'HBAR';
 
@@ -110,7 +121,33 @@ export class ActionModule {
     return run;
   }
 
-  private async executeOne(publishedCall: PublishedCall, action: Action, guard: ActionGuard, ctx: GuardContext): Promise<ActionReceipt> {
+  /**
+   * Runs an exit under a call that missed its publish deadline. Everything `execute` checks is checked
+   * here too, except that the call's place on the log is not known yet.
+   */
+  async executeLateExit(call: PublishedCall['call'], late: LateCall, action: Action, guard: ActionGuard, ctx: GuardContext): Promise<ActionReceipt> {
+    const frozenCall = structuredClone(call);
+    const frozenAction = structuredClone(action);
+    const topicId = String(late?.topicId ?? '');
+    const run = this.queue.then(() => {
+      if (!/^\d+\.\d+\.\d+$/.test(topicId)) throw new ActionRefused('no-log-reference', `call ${frozenCall.seq} names no topic it was sent to`);
+      const exitWord = frozenCall.word === 'LEAVE' || frozenCall.word === 'PARTIAL';
+      if (frozenAction.kind !== 'exit' || !exitWord) {
+        throw new ActionRefused('no-log-reference', `only an exit under LEAVE or PARTIAL may go ahead of a slow log, not ${frozenAction.kind} under ${frozenCall.word}`);
+      }
+      return this.executeOne({ call: frozenCall, ref: undefined }, frozenAction, guard, ctx, topicId);
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async executeOne(
+    publishedCall: { call: PublishedCall['call']; ref: PublishedCall['ref'] | undefined },
+    action: Action,
+    guard: ActionGuard,
+    ctx: GuardContext,
+    lateTopicId?: string,
+  ): Promise<ActionReceipt> {
     const { call, ref } = publishedCall;
 
     // 1. Words before money: the call must be on the public log.
@@ -122,7 +159,8 @@ export class ActionModule {
       ref.sequenceNumber >= 1 &&
       typeof ref.consensusAt === 'string' &&
       !Number.isNaN(Date.parse(ref.consensusAt));
-    if (!onLog) throw new ActionRefused('no-log-reference', `call ${call.seq} has no reference to a message on the public log`);
+    if (!onLog && lateTopicId === undefined) throw new ActionRefused('no-log-reference', `call ${call.seq} has no reference to a message on the public log`);
+    const topicId = onLog ? ref.topicId : lateTopicId!;
 
     // 2. The action is for the venue the call names.
     if (action.venueId !== call.venueId) {
@@ -188,7 +226,7 @@ export class ActionModule {
 
     // 4. One call, one move. The loss stop sells in slices, so its swaps may repeat; nothing else may.
     // An entry gets one swap, and none once its enter has gone out: after that there is nothing left to prepare.
-    const keyOf = (kind: Action['kind']): string => `${adapter.ref.network}:${ref.topicId}:${call.seq}:${kind}`;
+    const keyOf = (kind: Action['kind']): string => `${adapter.ref.network}:${topicId}:${call.seq}:${kind}`;
     const doneKey = keyOf(action.kind);
     const entrySwap = action.kind === 'swap' && call.word === 'RE-ENTER';
     const spent = action.kind === 'swap' ? entrySwap && (this.done.has(doneKey) || this.done.has(keyOf('enter'))) : this.done.has(doneKey);

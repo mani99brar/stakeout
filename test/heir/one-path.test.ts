@@ -86,9 +86,9 @@ describe('one path from a version to an answer', () => {
     expect(LogMessageSchema.safeParse(msg).success).toBe(true);
     expect(msg!.version).toEqual(candidate.config);
     expect(msg!.call.decidedBy).toEqual(sharedDecidedBy(stampOf(candidate.config)));
-    // The log's schema is strict: the full stamp would be refused there until the shared type carries it.
+    // The shared type carries the thresholds fingerprint too, so a call with the full stamp is accepted as well.
     const full = { ...msg!, call: { ...msg!.call, decidedBy: stampOf(candidate.config) } };
-    expect(LogMessageSchema.safeParse(full).success).toBe(false);
+    expect(LogMessageSchema.safeParse(full).success).toBe(true);
   });
 });
 

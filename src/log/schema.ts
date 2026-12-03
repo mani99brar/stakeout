@@ -50,7 +50,7 @@ const DecidedBySchema = z.discriminatedUnion('by', [
   z.strictObject({ by: z.literal('model'), model: text, promptHash: text, thresholdsHash: text.optional() }),
   z.strictObject({
     by: z.literal('rule'),
-    rule: z.enum(['range', 'loss-stop', 'log-slow', 'model-unavailable', 'leash', 'owner-order']),
+    rule: z.enum(['range', 'loss-stop', 'log-slow', 'model-unavailable', 'leash', 'owner-order', 'market']),
   }),
 ]);
 
