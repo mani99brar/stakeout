@@ -11,9 +11,9 @@
 // and the reason is on standard error.
 import { Contract, getAddress, id, toBeHex, zeroPadValue } from 'ethers';
 import { KLEROS_CORE_ABI, LEASH_DISPUTE_ABI } from '../src/court/abi.js';
-import { PERIODS, readCase } from '../src/court/chain.js';
+import { courtExtraData, PERIODS, readCase } from '../src/court/chain.js';
 import { one, parseArgs } from '../src/court/cli.js';
-import { ARBITRUM_SEPOLIA, caseUrl } from '../src/court/config.js';
+import { ARBITRUM_SEPOLIA, caseUrl, COURT } from '../src/court/config.js';
 import { rulingMessage } from '../src/court/ruling.js';
 import { arbitrumSepoliaProvider } from '../src/court/sender.js';
 
@@ -38,6 +38,9 @@ const core = new Contract(ARBITRUM_SEPOLIA.klerosCore, KLEROS_CORE_ABI, provider
 const arbitrator = (await contract.getFunction('arbitrator')()) as string;
 if (getAddress(arbitrator) !== getAddress(ARBITRUM_SEPOLIA.klerosCore))
   throw new Error(`${address} answers to ${arbitrator}, not to the Kleros court at ${ARBITRUM_SEPOLIA.klerosCore}`);
+// The message names the court the case was filed in, so the contract must file there and nowhere else.
+if (((await contract.getFunction('arbitratorExtraData')()) as string) !== courtExtraData())
+  throw new Error(`${address} does not send its cases to court ${COURT.id} with ${COURT.jurors} jurors`);
 
 let disputeId: bigint;
 const disputeArg = one(args, 'dispute');
@@ -95,7 +98,15 @@ if (record.outcome === 'kept' || record.outcome === 'broke') {
   }
 }
 
-const result = rulingMessage(record);
+// A request can have several cases over time. Only the latest one may speak for it.
+let latest = record;
+if (record.outcome === 'kept' || record.outcome === 'broke') {
+  const status = (await contract.getFunction('requestStatus')(record.requestId)) as { hasCase: boolean; disputeId: bigint };
+  if (!status.hasCase) throw new Error(`the contract holds dispute ${disputeId} but no case for its request ${record.requestId}; not relaying it`);
+  if (status.disputeId !== disputeId) latest = await readCase(provider, address, status.disputeId);
+}
+
+const result = rulingMessage(record, latest);
 if (!result.ok) stop(result.why);
 else {
   say('Ruling message for the arbitrator to sign on Hedera (nothing was sent):');
