@@ -17,6 +17,7 @@ import { capInUnits, fractionOf, isFractionBps, MAX_UINT256, minBig, ORACLE_UNIT
 
 // ---------- the chain, as narrowly as this adapter needs it ----------
 // An ethers Provider and an ethers Wallet fit these shapes as they are. Tests pass a fake that refuses what Aave refuses.
+// The reader must not answer from a cache: build it with `baseProvider()` (provider.ts), which switches ethers' own off.
 
 export interface ChainLog {
   address: string;
@@ -621,7 +622,8 @@ function checkEnter(action: Extract<Action, { kind: 'enter' }>): bigint {
   if (!sameAddress(give.token, USDC)) throw new Refusal('bad-action', `give names ${give.token}; this venue only takes USDC (${USDC})`);
   if (give.amount <= 0n || give.amount >= MAX_UINT256) throw new Refusal('bad-action', `give must be a positive amount, got ${give.amount}`);
   if (action.range !== undefined) throw new Refusal('bad-action', 'a lending position has no price range');
-  // Aave has no minimum-out on a supply: it credits what it takes, one for one. A floor above the amount given can never be met.
+  // Aave has no minimum-out on a supply: it credits what it takes, one for one, and may round the credited balance
+  // down by a wei or two. A floor up to the amount given counts as met; one above it can never be met.
   const min = minimumUsdc(action.min);
   if (min > give.amount) throw new Refusal('minimum-not-reachable', `min ${min} is more than the ${give.amount} given`);
   return give.amount;
