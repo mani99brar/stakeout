@@ -13,6 +13,7 @@ import {
   type MissedPublish,
   type RulesInput,
 } from '../../src/rules/plain.js';
+import { LogMessageSchema } from '../../src/log/schema.js';
 import { costlyFalseAlarm, isCostlyFalseAlarm } from '../../src/rules/snapback.js';
 import type { Decision, VenueRef } from '../../src/types.js';
 import { HBAR, leash, NETWORK, POOL, position, quote, RECORD, STABLE, USDC, USDT, venue, WHBAR } from './fixtures.js';
@@ -368,6 +369,18 @@ describe('log-slow rule', () => {
     for (const word of ['STAY', 'RE-ENTER'] as const) {
       expect(logSlowRule(missed({ ...leave, word, kind: 'allocation' }, { landed }))).toMatchObject({ outcome: 'retry', decision: null, incident: null });
     }
+  });
+
+  it('writes an incident the public log accepts, whether or not the late call has landed', () => {
+    const incidents = [
+      logSlowRule(missed()).incident,
+      logSlowRule(missed(leave, { landed }), [RECORD]).incident,
+      // A landing time in the mirror node's own form is quoted in the text and left off the evidence link.
+      logSlowRule(missed(leave, { landed: { ...landed, consensusAt: '1796380219.000000001' } })).incident,
+    ];
+    for (const incident of incidents) expect(LogMessageSchema.safeParse(incident).success).toBe(true);
+    expect(incidents[2]!.evidence).toEqual([{ what: expect.stringContaining('late'), url: landed.url }]);
+    expect(incidents[2]!.what).toContain('1796380219.000000001');
   });
 
   it('reports the missed deadline without claiming an exit that has no receipt yet', () => {

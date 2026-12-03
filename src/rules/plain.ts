@@ -11,6 +11,7 @@
 //   model-unavailable  the model did not answer: this round runs on the rules above alone
 //   leash              in such a round, a venue under the leash's security floor is left
 import { NETWORKS, WORDS, type Network } from '../config.js';
+import { isoToNanos } from '../log/time.js';
 import { tickInRange } from '../score/clmath.js';
 import type {
   DecidedBy,
@@ -226,6 +227,12 @@ export type LogSlowOutcome =
 
 const isExit = (word: Word): boolean => word === 'LEAVE' || word === 'PARTIAL';
 
+/** The link to the late call. Its time is added only in the one spelling the public log accepts in evidence. */
+function lateCallLink(landed: NonNullable<MissedPublish['landed']>): Evidence {
+  const link = { what: 'The call, where it reached the public log late', url: landed.url };
+  return isoToNanos(landed.consensusAt) === null ? link : { ...link, at: landed.consensusAt };
+}
+
 /**
  * A call missed its publish deadline.
  *
@@ -262,7 +269,7 @@ export function logSlowRule(missed: MissedPublish, incidentEvidence: Evidence[] 
       'The exit it called was already due and was not held back for the log, and the agent reports that here itself. ' +
       "The exit's own receipts are the record of what moved.",
     at: missed.at,
-    evidence: landed ? [...incidentEvidence, { what: 'The call, where it reached the public log late', url: landed.url, at: landed.consensusAt }] : incidentEvidence,
+    evidence: landed ? [...incidentEvidence, lateCallLink(landed)] : incidentEvidence,
   };
   return { outcome: 'exit', decision: { ...decision, evidence: [...decision.evidence] }, incident };
 }
