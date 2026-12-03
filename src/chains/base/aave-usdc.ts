@@ -82,6 +82,7 @@ export type RefusalCode =
   | 'no-signer'
   | 'wrong-venue'
   | 'wrong-chain'
+  | 'split-connection'
   | 'deployment-mismatch'
   | 'unsupported-action'
   | 'nothing-to-collect'
@@ -132,7 +133,10 @@ export class ExecutionError extends Error {
 export interface AaveBaseUsdcOptions {
   /** Reads go through this. It must be connected to Base mainnet (or a local fork of it). */
   provider: ChainReader;
-  /** Needed by `execute` only. Its own address is the only address that ever receives. */
+  /**
+   * Needed by `execute` only. Its own address is the only address that ever receives. It must be connected
+   * through the same `provider` object given above, so that what is read and what is sent meet one chain state.
+   */
   signer?: ChainSigner;
   /** The off-switch. Anything but exactly `true` leaves the adapter read-only. Default: false. */
   enabled?: boolean;
@@ -351,6 +355,12 @@ export class AaveBaseUsdcAdapter implements VenueAdapter {
     if (!signer) throw new Refusal('no-signer', 'no wallet was given, so the adapter is read-only');
     if (!signer.provider) throw new Refusal('no-signer', 'the wallet is not connected to a provider');
     await this.requireBase(signer.provider, 'the wallet');
+    // Reads decide what is sent, so both must see one chain state. Two endpoints can report the same chain id
+    // and still differ (a local fork beside the real network), and the address checks below only vouch for the
+    // connection they ran on. So the wallet must be connected through the very provider this adapter reads from.
+    if (signer.provider !== this.#provider) {
+      throw new Refusal('split-connection', 'the wallet is connected through a different provider than the one the adapter reads from; build the wallet on the same provider object');
+    }
     await this.verifyDeployment();
     return { signer, me: getAddress(await signer.getAddress()) };
   }

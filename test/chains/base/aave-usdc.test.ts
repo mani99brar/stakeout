@@ -14,9 +14,10 @@ const lc = (a: string): string => a.toLowerCase();
 function setup(opts: { enabled?: unknown; funded?: bigint; signer?: boolean; rawReceipts?: boolean } = {}) {
   const chain = new FakeBase();
   chain.fund(ME, opts.funded ?? 1_000n * USD);
+  const reader = chain.reader({ rawReceipts: opts.rawReceipts });
   const adapter = new AaveBaseUsdcAdapter({
-    provider: chain.reader({ rawReceipts: opts.rawReceipts }),
-    signer: opts.signer === false ? undefined : chain.signer(ME),
+    provider: reader,
+    signer: opts.signer === false ? undefined : chain.signer(ME, { provider: reader }),
     enabled: ('enabled' in opts ? opts.enabled : true) as boolean,
     pollMs: 1,
   });
@@ -201,6 +202,24 @@ describe('what it refuses before sending anything', () => {
     chain.chainId = 1n;
     expect(await refusal(adapter.execute(enter(USD), 1))).toBe('wrong-chain');
     expect(chain.sent).toEqual([]);
+    // The read connection is checked on its own account too, with no wallet in the picture.
+    const readOnly = setup({ signer: false });
+    readOnly.chain.chainId = 1n;
+    expect(await refusal(readOnly.adapter.verifyDeployment())).toBe('wrong-chain');
+  });
+  it('refuses when the wallet and the reads use different connections, even ones that report the same chain', async () => {
+    // A local fork and the real network both answer 8453. Reads from one must never decide what is sent on the other.
+    const [readFrom, sendTo] = [new FakeBase(), new FakeBase()];
+    for (const chain of [readFrom, sendTo]) {
+      chain.fund(ME, 100n * USD);
+      chain.aUsdc.set(lc(ME), 100n * USD);
+    }
+    const adapter = new AaveBaseUsdcAdapter({ provider: readFrom.reader(), signer: sendTo.signer(ME, { provider: sendTo.reader() }), enabled: true, pollMs: 1 });
+    expect(await refusal(adapter.execute(enter(USD), 1))).toBe('split-connection');
+    expect(await refusal(adapter.execute(exit(10_000), 2))).toBe('split-connection');
+    expect(readFrom.sent).toEqual([]);
+    expect(sendTo.sent).toEqual([]);
+    expect(sendTo.suppliedOf(ME)).toBe(100n * USD);
   });
   it('refuses when the wallet is connected to another chain', async () => {
     const chain = new FakeBase();

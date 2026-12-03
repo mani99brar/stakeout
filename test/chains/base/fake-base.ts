@@ -146,10 +146,11 @@ export class FakeBase {
     return reader;
   }
 
-  signer(address: string, opts: { chainId?: bigint } = {}): ChainSigner {
+  /** A wallet on this chain. Pass the reader it is connected through; without one it gets a connection of its own. */
+  signer(address: string, opts: { chainId?: bigint; provider?: ChainReader } = {}): ChainSigner {
     const from = lc(address);
     return {
-      provider: { getNetwork: async () => ({ chainId: opts.chainId ?? this.chainId }) },
+      provider: opts.provider ?? { getNetwork: async () => ({ chainId: opts.chainId ?? this.chainId }) },
       getAddress: async () => address,
       getNonce: async () => this.nonces.get(from) ?? 0,
       sendTransaction: async (tx) => this.submit(from, lc(tx.to), tx.data, tx.nonce),
