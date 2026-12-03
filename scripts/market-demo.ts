@@ -143,7 +143,7 @@ try {
     rule: { yesMeans: 'danger', leaveIfYesPctAtLeast: 60 },
     answerValueUsd: 1,
     valueNote: 'A rehearsal with test coins: the value is nominal.',
-    rewardUsd: 0.01,
+    rewardUsd: 0.005, // the 0.1 HBAR reward at the $0.05 used below
   };
   // The live testnet price is not needed for a rehearsal; $0.05 is close to the network's own rate.
   const opened = await client.open(draft, { rewardTinybar: REWARD, maxBetTinybar: MAX_BET, challengePeriodSec: CHALLENGE_SEC, hbarUsd: 0.05 });
@@ -192,7 +192,8 @@ try {
     await client.finalize(question);
     throw new Error('the client finalized inside the challenge period');
   } catch (err) {
-    if (!(err instanceof Error) || !/challenge period/.test(err.message)) throw err;
+    // The client's own refusal says "runs until"; the error thrown just above must not match.
+    if (!(err instanceof Error) || !/runs until/.test(err.message)) throw err;
     console.log(`refused    ${err.message}`);
   }
 
