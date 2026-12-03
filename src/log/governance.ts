@@ -387,6 +387,11 @@ export function reduceGovernance(entries: readonly GovernanceEntry[], config: Go
         if (p.state !== 'waiting' && p.state !== 'challenged') {
           return ignore(entry, `too late: proposal ${msg.proposalId} is already ${p.state}`, msg.type);
         }
+        // A proposal that was challenged in time stays open past its period, until the arbitrator
+        // rules. That does not reopen the period: a challenge after its end adds nothing.
+        if (atNs >= p.endNs) {
+          return ignore(entry, `too late: the challenge period of proposal ${msg.proposalId} ended at ${p.challengeEndsAt}`, msg.type);
+        }
         p.challenges.push({ ref: entry.ref, payer, reason: msg.reason, evidence: msg.evidence });
         p.state = 'challenged';
         return;

@@ -403,6 +403,18 @@ describe('challenges', () => {
     const state = reduceGovernance(topic.entries, config(T0 + 3 * HOUR));
     expect(state.proposals[0]?.challenges.map((c) => c.payer)).toEqual([STRANGER, OWNER]);
   });
+
+  it('after the period add nothing to a dispute that was opened in time', () => {
+    const topic = started();
+    topic.proposal(AGENT, leashProposal('p1', bigger(), T0 + MINUTE), T0 + MINUTE);
+    topic.challenge(STRANGER, 'p1', T0 + HOUR);
+    topic.challenge(OWNER, 'p1', T0 + MINUTE + 4 * HOUR); // the very moment the period ends
+    topic.challenge(OWNER, 'p1', T0 + 9 * HOUR);
+    const state = reduceGovernance(topic.entries, config(T0 + 10 * HOUR));
+    expect(proposalState(state, 'p1')).toBe('challenged');
+    expect(state.proposals[0]?.challenges.map((c) => c.payer)).toEqual([STRANGER]);
+    expect(state.ignored.map((i) => i.why)).toEqual([expect.stringMatching(/too late/), expect.stringMatching(/too late/)]);
+  });
 });
 
 describe('rulings', () => {
