@@ -180,7 +180,6 @@ export function ethersMarketPort(wallet: Wallet, address: string): MarketPort {
     async question(questionId, atBlock): Promise<OnChainQuestion> {
       // With a block given, the relay answers from the state at the end of that block.
       const at = atBlock === undefined ? [] : [{ blockTag: atBlock }];
-      const minBet = await read<bigint>('minBetOf', questionId, ...at);
       const q = await read<{
         closesAt: bigint;
         challengePeriod: bigint;
@@ -195,6 +194,9 @@ export function ethersMarketPort(wallet: Wallet, address: string): MarketPort {
         noPot: bigint;
         paidOut: bigint;
       }>('questions', questionId, ...at);
+      // Read second: the smallest bet is written once, in the transaction that opens the question,
+      // so a question seen as open already has it.
+      const minBet = await read<bigint>('minBetOf', questionId, ...at);
       return {
         closesAt: q.closesAt,
         challengePeriod: q.challengePeriod,
