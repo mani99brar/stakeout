@@ -9,6 +9,7 @@
 // It also refuses unless the call is on the public log, the action is for the call's venue, and the leash
 // check passes. It never chooses a destination: adapters pay the signer's own account and nothing else.
 import type { Action, ActionGuard, ActionReceipt, GuardContext, PublishedCall, VenueAdapter } from '../types.js';
+import { VenueRefused } from '../venues/ports.js';
 
 export type RefusalCode =
   | 'no-log-reference' // the call is not on the public log
@@ -16,7 +17,7 @@ export type RefusalCode =
   | 'word-does-not-allow' // the action's kind does not fit the call's word
   | 'fraction-mismatch' // PARTIAL: the exit is not exactly the call's fraction; LEAVE: the exit is not everything
   | 'guard' // the leash check said no
-  | 'already-done' // this call already had its one enter, exit or collect
+  | 'already-done' // this call already had its one enter, exit or collect, or an attempt whose outcome is unknown
   | 'unknown-venue'; // no adapter is registered for the venue
 
 export class ActionRefused extends Error {
@@ -35,18 +36,31 @@ export interface DoneLedger {
   add(key: string): void;
 }
 
+export interface ActionModuleOptions {
+  /** Where the record of calls already acted on is kept. In memory by default, so it is lost on a restart. */
+  done?: DoneLedger;
+  /**
+   * Says whether an adapter's error proves that no money moved. By default only an adapter's own refusal
+   * does: it is raised before anything is sent. Any other error (a lost connection after sending, a missing
+   * receipt, a failed clean-up after the main step) leaves the outcome unknown.
+   */
+  movedNothing?: (err: unknown) => boolean;
+}
+
 const FULL_EXIT_BPS = 10_000;
 
 export class ActionModule {
   private readonly adapters = new Map<string, VenueAdapter>();
   private readonly done: DoneLedger;
+  private readonly movedNothing: (err: unknown) => boolean;
 
-  constructor(adapters: VenueAdapter[], done: DoneLedger = new Set<string>()) {
+  constructor(adapters: VenueAdapter[], opts: ActionModuleOptions = {}) {
     for (const adapter of adapters) {
       if (this.adapters.has(adapter.ref.id)) throw new Error(`two adapters for venue ${adapter.ref.id}`);
       this.adapters.set(adapter.ref.id, adapter);
     }
-    this.done = done;
+    this.done = opts.done ?? new Set<string>();
+    this.movedNothing = opts.movedNothing ?? ((err) => err instanceof VenueRefused);
   }
 
   /**
@@ -109,7 +123,10 @@ export class ActionModule {
     // 4. One call, one move. The loss stop sells in slices, so its swaps may repeat; nothing else may.
     const doneKey = `${call.seq}:${action.kind}`;
     if (action.kind !== 'swap' && this.done.has(doneKey)) {
-      throw new ActionRefused('already-done', `call ${call.seq} already had its ${action.kind}`);
+      throw new ActionRefused(
+        'already-done',
+        `call ${call.seq} already had its ${action.kind}, or an attempt whose outcome is not known; read the position and publish a new call`,
+      );
     }
 
     // 5. The leash.
@@ -121,7 +138,17 @@ export class ActionModule {
     const adapter = this.adapters.get(action.venueId);
     if (!adapter) throw new ActionRefused('unknown-venue', `no adapter for venue ${action.venueId}`);
 
-    const receipt = await adapter.execute(action, call.seq);
+    let receipt: ActionReceipt;
+    try {
+      receipt = await adapter.execute(action, call.seq);
+    } catch (err) {
+      // An enter or a partial exit that may have gone through must not be repeated under the same call: a
+      // second one would move more than the call said. A full exit and a collect are safe to try again,
+      // because a second one finds nothing left to take.
+      const repeatMovesMore = action.kind === 'enter' || (action.kind === 'exit' && action.fractionBps !== FULL_EXIT_BPS);
+      if (repeatMovesMore && !this.movedNothing(err)) this.done.add(doneKey);
+      throw err;
+    }
     if (action.kind !== 'swap') this.done.add(doneKey);
     return receipt;
   }

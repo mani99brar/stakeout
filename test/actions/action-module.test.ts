@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ActionModule, ActionRefused } from '../../src/actions/index.js';
+import { VenueRefused } from '../../src/venues/ports.js';
 import type {
   Action,
   ActionGuard,
@@ -21,7 +22,10 @@ const OTHER = 'hedera:token:SAUCE';
 class FakeAdapter implements VenueAdapter {
   readonly ref: VenueRef;
   readonly executed: { action: Action; callSeq: number }[] = [];
-  failNext = false;
+  /** Throw this on the next execute, before anything is recorded: the venue turned the action away. */
+  failNext: Error | undefined;
+  /** Throw this on the next execute after recording it: the money moved, then something went wrong. */
+  failAfterNext: Error | undefined;
   constructor(id: string) {
     this.ref = { id } as VenueRef;
   }
@@ -33,10 +37,16 @@ class FakeAdapter implements VenueAdapter {
   }
   async execute(action: Action, callSeq: number): Promise<ActionReceipt> {
     if (this.failNext) {
-      this.failNext = false;
-      throw new Error('the venue refused');
+      const err = this.failNext;
+      this.failNext = undefined;
+      throw err;
     }
     this.executed.push({ action, callSeq });
+    if (this.failAfterNext) {
+      const err = this.failAfterNext;
+      this.failAfterNext = undefined;
+      throw err;
+    }
     return {
       callSeq,
       action: action.kind,
@@ -251,11 +261,69 @@ describe('one call, one move', () => {
     expect(pool.executed.map((e) => e.callSeq)).toEqual([12, 13]);
   });
 
-  it('lets a move that failed be tried again', async () => {
+  it('lets a move the venue refused be tried again, whatever the word', async () => {
+    for (const [word, extra, action] of [
+      ['STAY', {}, collect],
+      ['PARTIAL', { fractionBps: 2_500 }, exit(2_500)],
+      ['LEAVE', {}, exit(10_000)],
+      ['RE-ENTER', {}, enter],
+    ] as [Word, Partial<Call>, Action][]) {
+      const { pool, module, guard } = setup();
+      pool.failNext = new VenueRefused('simulation-failed', 'would fail: Price slippage check');
+      await expect(module.execute(published(word, extra), action, guard, ctx)).rejects.toBeInstanceOf(VenueRefused);
+      await module.execute(published(word, extra), action, guard, ctx);
+      expect(pool.executed).toHaveLength(1);
+    }
+  });
+
+  it('does not repeat an enter or a partial exit whose outcome is unknown', async () => {
+    for (const [word, extra, action] of [
+      ['PARTIAL', { fractionBps: 2_500 }, exit(2_500)],
+      ['RE-ENTER', {}, enter],
+    ] as [Word, Partial<Call>, Action][]) {
+      const { pool, module, guard } = setup();
+      // The transaction went through; reading its record afterwards failed.
+      pool.failAfterNext = new Error('fetch failed');
+      await expect(module.execute(published(word, extra), action, guard, ctx)).rejects.toThrow('fetch failed');
+      const err = await refusal(module.execute(published(word, extra), action, guard, ctx));
+      expect(err.code).toBe('already-done');
+      expect(err.message).toContain('not known');
+      expect(pool.executed).toHaveLength(1); // a second slice or a second buy never went out
+      // A new call is the way forward.
+      await module.execute(published(word, { ...extra, seq: 13 }), action, guard, ctx);
+      expect(pool.executed).toHaveLength(2);
+    }
+  });
+
+  it('treats an error it cannot place as an unknown outcome, even when nothing was sent', async () => {
     const { pool, module, guard } = setup();
-    pool.failNext = true;
-    await expect(module.execute(published('LEAVE'), exit(10_000), guard, ctx)).rejects.toThrow('the venue refused');
-    await module.execute(published('LEAVE'), exit(10_000), guard, ctx);
+    pool.failNext = new Error('socket hang up');
+    await expect(module.execute(published('RE-ENTER'), enter, guard, ctx)).rejects.toThrow('socket hang up');
+    const err = await refusal(module.execute(published('RE-ENTER'), enter, guard, ctx));
+    expect(err.code).toBe('already-done');
+    expect(pool.executed).toEqual([]);
+  });
+
+  it('keeps a full exit and a collect open to another try after an unknown outcome', async () => {
+    for (const [word, action] of [
+      ['LEAVE', exit(10_000)],
+      ['STAY', collect],
+    ] as [Word, Action][]) {
+      const { pool, module, guard } = setup();
+      pool.failAfterNext = new Error('fetch failed');
+      await expect(module.execute(published(word), action, guard, ctx)).rejects.toThrow('fetch failed');
+      await module.execute(published(word), action, guard, ctx); // getting out is never blocked by a lost reply
+      expect(pool.executed).toHaveLength(2);
+    }
+  });
+
+  it('can be told which other errors prove that nothing moved', async () => {
+    const pool = new FakeAdapter(POOL);
+    class Reverted extends Error {}
+    const module = new ActionModule([pool], { movedNothing: (err) => err instanceof VenueRefused || err instanceof Reverted });
+    pool.failNext = new Reverted('reverted on chain');
+    await expect(module.execute(published('RE-ENTER'), enter, yes, ctx)).rejects.toBeInstanceOf(Reverted);
+    await module.execute(published('RE-ENTER'), enter, yes, ctx);
     expect(pool.executed).toHaveLength(1);
   });
 
@@ -284,9 +352,9 @@ describe('one call, one move', () => {
   it('can share a durable record of what was done between two instances', async () => {
     const done = new Set<string>();
     const first = new FakeAdapter(POOL);
-    await new ActionModule([first], done).execute(published('RE-ENTER'), enter, yes, ctx);
+    await new ActionModule([first], { done }).execute(published('RE-ENTER'), enter, yes, ctx);
     const second = new FakeAdapter(POOL);
-    const err = await refusal(new ActionModule([second], done).execute(published('RE-ENTER'), enter, yes, ctx));
+    const err = await refusal(new ActionModule([second], { done }).execute(published('RE-ENTER'), enter, yes, ctx));
     expect(err.code).toBe('already-done');
     expect(second.executed).toEqual([]);
   });
