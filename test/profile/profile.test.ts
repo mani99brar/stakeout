@@ -156,6 +156,15 @@ describe('profile of a dollar-to-dollar pool', () => {
     await expect(profile({ ...venue, id: 'hedera:saucerswap-v2:0.0.999', contract: '0.0.999', tokens: ['0.0.997', '0.0.998'] }, readers)).rejects.toThrow();
   });
 
+  it('refuses a venue whose tokens, kind, exposure or network do not match the pool', async () => {
+    const { readers, venue } = await run();
+    await expect(profile({ ...venue, tokens: [USDC, USDC] }, readers)).rejects.toThrow(/but pool .* trades/);
+    await expect(profile({ ...venue, tokens: [USDC, '0.0.1456986'], exposure: 'moving' }, readers)).rejects.toThrow(/but pool .* trades/);
+    await expect(profile({ ...venue, exposure: 'moving' }, readers)).rejects.toThrow(/its tokens say steady/);
+    await expect(profile({ ...venue, kind: 'token-holding' }, readers)).rejects.toThrow(/does not match its id/);
+    await expect(profile({ ...venue, network: 'testnet' }, readers)).rejects.toThrow(/these readers read mainnet/);
+  });
+
   it('works out what the watchers should follow', async () => {
     const { readers, venue } = await run();
     const facts = await collectFacts(venue, readers);

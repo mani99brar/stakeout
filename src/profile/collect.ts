@@ -317,6 +317,12 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
   if (venue.chain !== 'hedera' || !parsed) throw new Error(`cannot profile ${venue.id}: only SaucerSwap V2 pools and tokens on Hedera are read here; use profileExternal for a protocol on another chain`);
   if (parsed.kind === 'pool' && (venue.contract !== parsed.entity || venue.tokens.length !== 2)) throw new Error(`venue ${venue.id} does not match its contract or does not list two tokens`);
   if (parsed.kind === 'token' && (venue.tokens.length !== 1 || venue.tokens[0] !== parsed.entity)) throw new Error(`venue ${venue.id} does not match its token`);
+  // The rest of the reference is checked too, because each field steers the read: the network picks
+  // the records, the kind picks what is watched, and the exposure picks the price formula.
+  if (venue.network !== r.mirror.network || venue.network !== r.saucer.network) throw new Error(`venue ${venue.id} is on ${venue.network}, but these readers read ${r.mirror.network}`);
+  if (venue.kind !== (parsed.kind === 'pool' ? 'saucerswap-v2-pool' : 'token-holding')) throw new Error(`venue ${venue.id} is marked "${venue.kind}", which does not match its id`);
+  const steady = venue.tokens.every((id) => isDollarToken(venue.network, id));
+  if ((venue.exposure === 'steady') !== steady) throw new Error(`venue ${venue.id} is marked "${venue.exposure}", but its tokens say ${steady ? 'steady' : 'moving'}`);
   const nowMs = (r.now ?? Date.now)();
   const c = new Collector(r);
 
@@ -334,8 +340,18 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
     hacks = undefined;
   }
 
-  const listed = new Map((await r.saucer.tokens()).map((t) => [t.id, t] as const));
   const isPool = parsed.kind === 'pool';
+  if (isPool) {
+    // The venue must name the pool's own two tokens: a profile of the wrong pair would count one
+    // reserve twice and never look at the other token's keys.
+    const listedPool = (await r.saucer.v2Pools()).find((p) => p.contractId === venue.contract);
+    if (!listedPool) throw new Error(`${venue.contract} is not in SaucerSwap's V2 pool list`);
+    const pair = new Set([listedPool.tokenA.id, listedPool.tokenB.id]);
+    if (pair.size !== 2 || new Set(venue.tokens).size !== 2 || !venue.tokens.every((t) => pair.has(t))) {
+      throw new Error(`venue ${venue.id} lists ${venue.tokens.join(' and ')}, but pool ${venue.contract} trades ${listedPool.tokenA.id} and ${listedPool.tokenB.id}`);
+    }
+  }
+  const listed = new Map((await r.saucer.tokens()).map((t) => [t.id, t] as const));
   const tokens: TokenFacts[] = [];
   for (const id of venue.tokens) tokens.push(await c.token(id, listed.get(id), protocols, !isPool || !isDollarToken(venue.network, id)));
   const pool = isPool ? await c.pool(venue) : undefined;
