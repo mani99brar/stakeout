@@ -7,6 +7,7 @@
 //                      sell the moving side for USDC in slices, each with a minimum out
 //   log-slow           a call missed its publish deadline: leave anyway, and report the late call
 //   model-unavailable  the model did not answer: this round runs on the rules above alone
+import { NETWORKS, type Network } from '../config.js';
 import { tickInRange } from '../score/clmath.js';
 import type {
   Call,
@@ -21,7 +22,7 @@ import type {
   VenueState,
   Word,
 } from '../types.js';
-import { planStopSale, sumByToken, type PoolQuote, type SwapAction } from './sale.js';
+import { NATIVE_HBAR, pairs, planStopSale, sumByToken, type PoolQuote, type SwapAction } from './sale.js';
 import { hasPublicRecord } from './snapback.js';
 
 export type RuleName = Extract<DecidedBy, { by: 'rule' }>['rule'];
@@ -103,8 +104,10 @@ export interface StopInput {
   startUsd: number; // the book's dollar value when the stop was last armed
   bookUsd: number; // the book's dollar value now
   positions: PositionState[];
-  usdc: string; // the dollar token the moving side is sold for
-  dollarTokens: string[]; // every token that counts as a dollar and is not sold (USDC is always one)
+  // The network the book is on. It names the dollar token every sale pays out (its USDC, the only token
+  // the action module lets a stop sale end in) and the wrapped-HBAR token its pools pair.
+  network: Network;
+  dollarTokens: string[]; // other tokens that count as a dollar and are not sold (the network's USDC always is one)
   pools: PoolQuote[]; // pools the sale may use, with their current prices
   idle?: TokenAmount[]; // book tokens outside any position that the stop should also sell; leave gas money out
   slices?: number;
@@ -117,26 +120,35 @@ export interface StopOutcome {
   decisions: Decision[]; // one LEAVE per venue with an open position or a planned sale
   // The sale, sized from what the positions hold now. Plan again with planStopSale once the exits have
   // paid out and the real amounts are known.
+  // Each step gives one moving token (the HBAR side as 'HBAR') and names the network's USDC in `min`.
   sale: SwapAction[];
-  // Moving tokens with no planned sale: no listed pool pairs them with USDC, or the sale could not be
-  // planned from the pool read or the settings given. Not empty means the stop has not finished.
+  // Moving tokens with no planned sale: no listed pool pairs them with USDC, the sale could not be
+  // planned from the pool read or the settings given, or the amount is too small for a swap to have a
+  // minimum. Not empty means the stop has not finished.
   unsold: TokenAmount[];
 }
 
+/**
+ * What the stop has to sell, added up per asset. A pool position reports its HBAR side as 'HBAR', and
+ * a record may name the wrapped token instead: both are one asset here, counted once, under 'HBAR'.
+ */
 function movingTokens(input: StopInput): TokenAmount[] {
-  const steady = new Set([input.usdc, ...input.dollarTokens]);
+  const { usdc, whbar } = NETWORKS[input.network].tokens;
+  const steady = new Set([usdc, ...input.dollarTokens]);
   const all = [
     ...input.positions.filter((p) => p.open).flatMap((p) => [...p.holdings, ...p.unclaimed]),
     ...(input.idle ?? []),
-  ];
+  ].map((t) => (t.token === whbar ? { token: NATIVE_HBAR, amount: t.amount } : t));
   return sumByToken(all).filter((t) => !steady.has(t.token) && t.amount > 0n);
 }
 
 function planSales(input: StopInput): Pick<StopOutcome, 'sale' | 'unsold'> {
+  const { usdc, whbar } = NETWORKS[input.network].tokens;
   const sale: SwapAction[] = [];
   const unsold: TokenAmount[] = [];
   for (const sell of movingTokens(input)) {
-    const pool = input.pools.find((p) => [p.token0, p.token1].includes(sell.token) && [p.token0, p.token1].includes(input.usdc));
+    // 'HBAR' finds the pool that pairs the wrapped token: the two names are one asset.
+    const pool = input.pools.find((p) => pairs(p, sell.token, usdc, whbar));
     if (!pool) {
       unsold.push(sell);
       continue;
@@ -144,7 +156,10 @@ function planSales(input: StopInput): Pick<StopOutcome, 'sale' | 'unsold'> {
     // A sale that cannot be planned (a pool read with no price, a setting the planner refuses) must not
     // stop the exits from being ordered. The token is reported as unsold and the withdrawals go ahead.
     try {
-      sale.push(...planStopSale({ sell, forToken: input.usdc, pool, slices: input.slices, slippageBps: input.slippageBps }));
+      const steps = planStopSale({ sell, forToken: usdc, pool, slices: input.slices, slippageBps: input.slippageBps, wrappedHbar: whbar });
+      // No step at all means the amount is too small for any minimum: it stays in the account, and is reported.
+      if (steps.length === 0) unsold.push(sell);
+      else sale.push(...steps);
     } catch {
       unsold.push(sell);
     }

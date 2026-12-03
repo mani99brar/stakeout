@@ -12,7 +12,7 @@ import {
   type RulesInput,
 } from '../../src/rules/plain.js';
 import type { VenueRef } from '../../src/types.js';
-import { leash, POOL, position, quote, RECORD, STABLE, USDC, USDT, venue, WHBAR } from './fixtures.js';
+import { HBAR, leash, NETWORK, POOL, position, quote, RECORD, STABLE, USDC, USDT, venue, WHBAR } from './fixtures.js';
 
 describe('range rule', () => {
   // The fixture position spans ticks 77280 up to 79200.
@@ -116,7 +116,7 @@ function stopInput(change: Partial<RulesInput> = {}): RulesInput {
     bookUsd: 470,
     positions: [position()],
     venues: [venue(78000)],
-    usdc: USDC,
+    network: NETWORK,
     dollarTokens: [USDT],
     pools: [quote],
     ...change,
@@ -149,7 +149,8 @@ describe('loss stop: what it orders', () => {
     // The position holds 1,000 WHBAR plus 3 tinybars of unclaimed fees: 100,000,000,003 tinybars.
     expect(out.sale).toHaveLength(4);
     expect(out.sale.map((s) => s.give.amount)).toEqual([25_000_000_000n, 25_000_000_000n, 25_000_000_000n, 25_000_000_003n]);
-    expect(out.sale.every((s) => s.kind === 'swap' && s.venueId === POOL && s.give.token === WHBAR && s.min.token === USDC)).toBe(true);
+    // The HBAR side is given under its native name whichever name the holding came under.
+    expect(out.sale.every((s) => s.kind === 'swap' && s.venueId === POOL && s.give.token === HBAR && s.min.token === USDC)).toBe(true);
     // 250 WHBAR at $0.04 is 10 USDC; less the 0.15% fee and the 0.5% margin: 9,935,075 units
     expect(out.sale[0]!.min.amount).toBe(9_935_075n);
     expect(out.sale.every((s) => s.min.amount > 0n)).toBe(true);
@@ -157,7 +158,7 @@ describe('loss stop: what it orders', () => {
   });
 
   it('still orders every exit when a sale cannot be planned, and reports that sale as unsold', () => {
-    const whbar = { token: WHBAR, amount: 100_000_000_003n };
+    const whbar = { token: HBAR, amount: 100_000_000_003n };
     // A pool read that came back with no price.
     const noPrice = lossStopRule(stopInput({ pools: [{ ...quote, sqrtPriceX96: 0n }] }))!;
     expect(noPrice.decisions.map((d) => [d.venueId, d.word])).toEqual([[POOL, 'LEAVE']]);
@@ -210,7 +211,84 @@ describe('loss stop: what it orders', () => {
   it('lists a moving token as unsold when no pool pairs it with USDC', () => {
     const out = lossStopRule(stopInput({ pools: [] }))!;
     expect(out.sale).toEqual([]);
-    expect(out.unsold).toEqual([{ token: WHBAR, amount: 100_000_000_003n }]);
+    expect(out.unsold).toEqual([{ token: HBAR, amount: 100_000_000_003n }]);
+  });
+});
+
+describe('loss stop: the HBAR side', () => {
+  // A pool position as the pool adapter reports it: the dollar side by its token id, the HBAR side as 'HBAR'.
+  const reported = position({
+    holdings: [
+      { token: USDC, amount: 250_000_000n },
+      { token: HBAR, amount: 100_000_000_000n },
+    ],
+    unclaimed: [
+      { token: USDC, amount: 1_000_000n },
+      { token: HBAR, amount: 3n },
+    ],
+  });
+
+  it('sells the HBAR of a USDC/HBAR position through the pool that pairs the wrapped token', () => {
+    const out = lossStopRule(stopInput({ positions: [reported] }))!;
+    expect(out.unsold).toEqual([]);
+    expect(out.sale).toHaveLength(4);
+    expect(out.sale.map((s) => s.give)).toEqual([
+      { token: HBAR, amount: 25_000_000_000n },
+      { token: HBAR, amount: 25_000_000_000n },
+      { token: HBAR, amount: 25_000_000_000n },
+      { token: HBAR, amount: 25_000_000_003n },
+    ]);
+    // Every step is a swap in the pool's venue that pays out the network's USDC, with a minimum above zero.
+    for (const step of out.sale) {
+      expect(step).toMatchObject({ kind: 'swap', venueId: POOL, min: { token: USDC } });
+      expect(step.min.amount).toBeGreaterThan(0n);
+    }
+    expect(out.sale[0]!.min.amount).toBe(9_935_075n);
+    expect(out.decisions.map((d) => [d.venueId, d.word, d.decidedBy])).toEqual([[POOL, 'LEAVE', { by: 'rule', rule: 'loss-stop' }]]);
+  });
+
+  it('counts HBAR once when records name it both ways', () => {
+    const out = lossStopRule(stopInput({ positions: [reported], idle: [{ token: WHBAR, amount: 100_000_000_001n }], slices: 1 }))!;
+    expect(out.sale).toEqual([
+      { kind: 'swap', venueId: POOL, give: { token: HBAR, amount: 200_000_000_004n }, min: { token: USDC, amount: 79_480_600n } },
+    ]);
+    expect(out.unsold).toEqual([]);
+  });
+
+  it('sells through a pool quoted with its HBAR side under the native name too', () => {
+    const out = lossStopRule(stopInput({ positions: [reported], pools: [{ ...quote, token1: HBAR }] }))!;
+    expect(out.unsold).toEqual([]);
+    expect(out.sale).toHaveLength(4);
+  });
+
+  it('still lists as unsold a token that no pool pairs with USDC', () => {
+    const SAUCE = '0.0.731861';
+    const mixed = position({ holdings: [...reported.holdings, { token: SAUCE, amount: 5_000_000n }] });
+    // One pool pairs SAUCE with HBAR only: that is not a way into dollars.
+    const sauceHbar = { ...quote, venueId: 'hedera:saucerswap-v2:SAUCE-HBAR-3000', token0: SAUCE, token1: WHBAR };
+    const out = lossStopRule(stopInput({ positions: [mixed], pools: [quote, sauceHbar] }))!;
+    expect(out.unsold).toEqual([{ token: SAUCE, amount: 5_000_000n }]);
+    expect(out.sale).toHaveLength(4);
+    expect(out.sale.every((s) => s.give.token === HBAR)).toBe(true);
+    // And HBAR itself, when the only pool listed does not pair it with USDC.
+    const alone = lossStopRule(stopInput({ positions: [reported], pools: [sauceHbar] }))!;
+    expect(alone.sale).toEqual([]);
+    expect(alone.unsold).toEqual([{ token: HBAR, amount: 100_000_000_003n }]);
+  });
+
+  it('reports an amount too small for any minimum as unsold, and plans no swap the venue would refuse', () => {
+    const dusty = position({ holdings: [{ token: HBAR, amount: 6_000n }], unclaimed: [] });
+    const out = lossStopRule(stopInput({ positions: [dusty] }))!;
+    expect(out.sale).toEqual([]);
+    expect(out.unsold).toEqual([{ token: HBAR, amount: 6_000n }]);
+    expect(out.decisions.map((d) => d.word)).toEqual(['LEAVE']);
+  });
+
+  it('takes the dollar token from the network: on testnet the same ids are not USDC or wrapped HBAR', () => {
+    // The fixture ids are mainnet's. Read as a testnet book, the mainnet USDC is one more moving token.
+    const out = lossStopRule(stopInput({ positions: [position()], network: 'testnet' }))!;
+    expect(out.sale).toEqual([]);
+    expect(out.unsold.map((t) => t.token)).toEqual([USDC, WHBAR]);
   });
 });
 
