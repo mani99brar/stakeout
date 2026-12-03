@@ -503,14 +503,29 @@ describe('the owner’s bypass', () => {
     expect(proposalState(state, 'p1')).toBe('waiting');
   });
 
-  it('cannot override a dispute: a challenged proposal waits for the arbitrator', () => {
+  it('also lets a challenged proposal through, and a later ruling cannot undo it', () => {
     const topic = started();
     topic.proposal(AGENT, leashProposal('p1', bigger(), T0 + MINUTE), T0 + MINUTE);
     topic.challenge(STRANGER, 'p1', T0 + 2 * MINUTE);
     topic.bypass(OWNER, 'p1', T0 + 3 * MINUTE);
+    topic.ruling(ARBITRATOR, 'p1', false, T0 + 4 * MINUTE);
+    const state = reduceGovernance(topic.entries, config(T0 + 100 * HOUR));
+    expect(proposalState(state, 'p1')).toBe('in-force');
+    expect(state.proposals[0]?.how).toBe('bypass');
+    expect(state.proposals[0]?.challenges).toHaveLength(1); // the challenge stays on the record
+    expect(state.leash?.leash).toEqual(bigger());
+    expect(state.ignored[0]?.why).toMatch(/not challenged/);
+  });
+
+  it('on a challenged proposal still counts only from the owner', () => {
+    const topic = started();
+    topic.proposal(AGENT, leashProposal('p1', bigger(), T0 + MINUTE), T0 + MINUTE);
+    topic.challenge(STRANGER, 'p1', T0 + 2 * MINUTE);
+    topic.bypass(AGENT, 'p1', T0 + 3 * MINUTE);
+    topic.bypass(ARBITRATOR, 'p1', T0 + 4 * MINUTE);
     const state = reduceGovernance(topic.entries, config(T0 + 100 * HOUR));
     expect(proposalState(state, 'p1')).toBe('challenged');
-    expect(state.ignored[0]?.why).toMatch(/dispute goes to the arbitrator/);
+    expect(state.leash?.leash).toEqual(leash());
   });
 
   it('cannot revive a rejected proposal', () => {

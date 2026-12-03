@@ -19,7 +19,8 @@
 // 2. A shorter leash (no limit raised) from the agent or the owner is a cut and counts at once.
 // 3. A longer leash needs a proposal paid by the agent. It comes into force when its challenge
 //    period ends unchallenged, when the arbitrator upholds it after a challenge, or when the owner
-//    sends a bypass for it while it is still waiting.
+//    sends a bypass for it. A bypass counts while the proposal is waiting or challenged, never
+//    after it was rejected.
 // 4. A leash request is judged against the leash it was posted under. If the leash changes before
 //    the request comes into force, the request lapses and has to be posted again. Without this, a
 //    request posted before a cut could undo the cut an hour later.
@@ -424,14 +425,10 @@ export function reduceGovernance(entries: readonly GovernanceEntry[], config: Go
         }
         const p = proposals.get(msg.proposalId);
         if (!p) return ignore(entry, `there is no proposal ${msg.proposalId} to bypass`, msg.type);
-        if (p.state !== 'waiting') {
-          return ignore(
-            entry,
-            p.state === 'challenged'
-              ? `proposal ${msg.proposalId} is challenged; a dispute goes to the arbitrator`
-              : `proposal ${msg.proposalId} is already ${p.state}`,
-            msg.type,
-          );
+        // The owner's bypass ends the wait, and also a dispute that has not been ruled on yet. It is
+        // the owner's leash and the owner's money; the bypass stays on the public record either way.
+        if (p.state !== 'waiting' && p.state !== 'challenged') {
+          return ignore(entry, `proposal ${msg.proposalId} is already ${p.state}`, msg.type);
         }
         p.bypass = { ref: entry.ref, note: msg.note };
         enforce(p, atNs, 'bypass');
