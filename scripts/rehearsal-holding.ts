@@ -246,6 +246,8 @@ const profile = (venueId: string, page: string, what: string) => ({
   venueId,
   grade: 'B',
   scores: { security: 80, price: 70, profit: 60, sentiment: 80 },
+  // No test pool meets the pool-size floor; any other real blocking finding still acts.
+  waive: ['depth'],
   summary: `For this rehearsal ${what} is treated as grade B; on its real testnet record it grades lower.`,
   factors: [{ key: 'contract-control', finding: `DRILL (a rehearsal, not a real finding): ${what} has no blocking finding.`, concern: 'low', evidence: [{ what: `${what} on HashScan`, url: page }] }],
 });

@@ -58,7 +58,7 @@ import { TxFailed, VenueRefused } from '../venues/ports.js';
 import { allWatchers, nextWindow, runWatchers, SeenSignals, type OwnMove, type PoolLookMemory, type PriceMemory, type SupplyMemory, type WatchTarget } from '../watch/index.js';
 import { isDollarToken } from '../watch/registry.js';
 import { answerNote, answerRecords, answersFile, appendAnswers } from './answers.js';
-import { drillProfile, loadDrill, type Drill } from './drill.js';
+import { drillProfile, loadDrill, unwaivedBlocking, type Drill } from './drill.js';
 import { HeirFlow } from './heir-flow.js';
 import { KeyLock, lockFile } from './lock.js';
 import { emptyState, readBaselinesFile, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState, type WatchBaselines } from './local.js';
@@ -394,6 +394,8 @@ export class Agent {
         let acted: RiskProfile = forMoney(graded, steady);
         // A drill states its letter outright: it is applied after the steady grade and never fed to it.
         const drilled = this.drill?.profiles.find((d) => d.venueId === ref.id);
+        const standing = drilled ? unwaivedBlocking(acted, drilled) : [];
+        if (standing.length > 0) this.note(`the drill's grade for ${ref.id} is not used this round: a real blocking finding stands (${standing.map((f) => f.key).join(', ')})`);
         if (drilled) acted = drillProfile(acted, drilled);
         profiles.push(acted);
       } catch (err) {

@@ -3,7 +3,7 @@
 // message it writes.
 import { existsSync, readFileSync } from 'node:fs';
 import type { Network } from '../config.js';
-import type { Evidence, Grade, RiskFactor, RiskProfile, Scores, Signal } from '../types.js';
+import type { Evidence, FactorKey, Grade, RiskFactor, RiskProfile, Scores, Signal } from '../types.js';
 
 export interface DrillProfile {
   venueId: string;
@@ -11,6 +11,10 @@ export interface DrillProfile {
   scores: Scores;
   summary: string;
   factors?: RiskFactor[];
+  // The keys of real findings this drill sets aside, so that they neither override the stated grade nor reach
+  // the model. On testnet that is 'depth': no test pool meets the pool-size floor. A real blocking finding
+  // whose key is not here still acts.
+  waive?: FactorKey[];
 }
 
 export interface Drill {
@@ -22,6 +26,7 @@ export interface Drill {
 export const DRILL_MARK = 'DRILL (a rehearsal, not a real finding):';
 
 const GRADES: readonly string[] = ['A', 'B', 'C', 'D'];
+const FACTOR_KEYS: readonly FactorKey[] = ['token-admin-keys', 'contract-control', 'pause-state', 'oracle', 'history', 'depth', 'activity', 'peg', 'network'];
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isEvidence = (v: unknown): v is Evidence => isRecord(v) && typeof v.what === 'string' && typeof v.url === 'string';
 
@@ -55,12 +60,16 @@ export function checkDrill(network: Network, raw: unknown): Drill {
       const n = scores[key];
       if (typeof n !== 'number' || !(n >= 0 && n <= 100)) throw new Error(`drill profile ${p.venueId}: ${key} must be a score from 0 to 100`);
     }
+    if (p.waive !== undefined && (!Array.isArray(p.waive) || !p.waive.every((k) => (FACTOR_KEYS as readonly unknown[]).includes(k)))) {
+      throw new Error(`drill profile ${p.venueId}: waive must list finding keys (${FACTOR_KEYS.join(', ')})`);
+    }
     profiles.push({
       venueId: p.venueId,
       grade: p.grade as Grade,
       scores: scores as unknown as Scores,
       summary: p.summary.startsWith(DRILL_MARK) ? p.summary : `${DRILL_MARK} ${p.summary}`,
       ...(Array.isArray(p.factors) ? { factors: p.factors as RiskFactor[] } : {}),
+      ...(Array.isArray(p.waive) ? { waive: [...new Set(p.waive as FactorKey[])] } : {}),
     });
   }
   return { note, signals, profiles };
@@ -74,12 +83,25 @@ export function loadDrill(network: Network, file: string | null): Drill | null {
   return checkDrill(network, JSON.parse(readFileSync(file, 'utf8')));
 }
 
+/** The real blocking findings a drill does not waive. While any stands, the drill's grade is not used. */
+export function unwaivedBlocking(real: RiskProfile, drill: DrillProfile): RiskFactor[] {
+  const waived = new Set(drill.waive ?? []);
+  return real.factors.filter((f) => f.concern === 'blocking' && !waived.has(f.key));
+}
+
 /**
  * The venue's profile as the drill states it. The venue's reference, the time and the stake stay the real ones,
  * and so do the read's estimates (fee income, volatility, depth): a drill states a grade, not what the venue
  * earns, and without them the model would be shown no fee income at all.
+ *
+ * A real blocking finding the drill does not waive (a paused token, a frozen pool account) still acts: the
+ * real profile is used unchanged for that round. Otherwise the model is shown the drill's factors, marked as
+ * the drill's, together with the real findings the drill does not waive.
  */
 export function drillProfile(real: RiskProfile, drill: DrillProfile): RiskProfile {
+  if (unwaivedBlocking(real, drill).length > 0) return real;
+  const waived = new Set(drill.waive ?? []);
+  const stated = (drill.factors ?? []).map((f) => (f.finding.startsWith(DRILL_MARK) ? f : { ...f, finding: `${DRILL_MARK} ${f.finding}` }));
   const estimates = (real as { estimates?: unknown }).estimates;
   return {
     ...(estimates === undefined ? {} : { estimates }),
@@ -88,7 +110,7 @@ export function drillProfile(real: RiskProfile, drill: DrillProfile): RiskProfil
     grade: drill.grade,
     scores: drill.scores,
     summary: drill.summary,
-    factors: drill.factors ?? real.factors,
+    factors: [...stated, ...real.factors.filter((f) => !waived.has(f.key))],
     hasStake: real.hasStake,
     stakeNote: real.stakeNote,
   };
