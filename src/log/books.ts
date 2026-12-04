@@ -13,7 +13,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { LogMessage, LogRef, PublicLog } from '../types.js';
-import { ESTIMATE_LABEL, type LedgerEntry, type LedgerSnapshot } from './book-lines.js';
+import { ESTIMATE_LABEL, isUnpriced, type LedgerEntry, type LedgerSnapshot } from './book-lines.js';
 import { decodeJson, encodeJson, hashOf } from './codec.js';
 import { BookEntrySchema, TEXT_MAX } from './schema.js';
 import type { PayerKind, TeamWallets } from './team-wallets.js';
@@ -83,6 +83,119 @@ export function totalsByLine(entries: readonly LedgerEntry[]): Record<string, { 
     sums.set(key, sum);
   }
   return Object.fromEntries([...sums.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, sum]) => [key, { lines: sum.lines, usd: sum.micro / 1_000_000 }]));
+}
+
+// ---------- the summary and the statement ----------
+
+/**
+ * The books in a dozen figures. Money the owner put in and the team's own test payments are
+ * shown and kept out of revenue, cost and net.
+ */
+export interface BooksSummary {
+  /** Everything earned: sales to outside payers plus pool fees. */
+  revenueUsd: number;
+  /** The part of revenue that came from sales, each with a known paying account that is not the team. */
+  salesUsd: number;
+  /** The part of revenue that came from pool fees. Their payers are the pools' traders, who are not counted one by one. */
+  poolFeesUsd: number;
+  /**
+   * How many different accounts paid for a sale. Team wallets and payers that could not be told from
+   * the team are not among them. Accounts are told apart by the id on the line: the shop writes the
+   * paying account's id as the public record of the payment gives it, so one account has one id. A
+   * line written by hand with the same account's address instead would count as a second payer.
+   */
+  outsidePayers: number;
+  /** Money that left the agent's account: every cost label. The same figure as the published totals. */
+  costUsd: number;
+  /** Revenue less cost: the operating profit of the published totals. */
+  netUsd: number;
+  /** An ESTIMATE of what the model calls would have cost. The owner's plan paid, so it is not in costUsd. */
+  inferenceEstimateUsd: number;
+  /** costUsd plus the inference estimate: what running the agent took, whoever paid. */
+  spentUsd: number;
+  /** Revenue less spentUsd. */
+  netAfterInferenceUsd: number;
+  /** Money the owner put in: capital, never revenue. */
+  ownerFundingUsd: number;
+  /** Payments from team wallets: tests, never revenue. */
+  teamTestsUsd: number;
+  /** The other lines kept out of revenue: payers that could not be identified, unconfirmed sales, bonds returned. */
+  otherNotRevenueUsd: number;
+  /** Lines booked at zero dollars because their token had no price. While this is above zero the dollar figures are short by those lines. */
+  unpricedLines: number;
+}
+
+/**
+ * Sums a set of lines into the summary. Hand it a snapshot's entries: those have had every payer
+ * put to the team list again, so a team payment is never counted here either.
+ */
+export function summaryOf(entries: readonly LedgerEntry[]): BooksSummary {
+  const sum = { sales: 0, poolFees: 0, cost: 0, inference: 0, funding: 0, tests: 0, other: 0 };
+  const payers = new Set<string>();
+  let unpricedLines = 0;
+  for (const entry of entries) {
+    const millionths = micro(entry.usd);
+    if (isUnpriced(entry)) unpricedLines += 1;
+    if (entry.side === 'revenue') {
+      if (entry.source === 'pool-fees') sum.poolFees += millionths;
+      else {
+        sum.sales += millionths;
+        if (entry.counterparty) payers.add(entry.counterparty.toLowerCase());
+      }
+    } else if (entry.side === 'cost') sum.cost += millionths;
+    else if (entry.side === 'disclosed') sum.inference += millionths;
+    else if (entry.source === 'owner-funding') sum.funding += millionths;
+    else if (entry.source === 'team-test') sum.tests += millionths;
+    else sum.other += millionths;
+  }
+  const revenue = sum.sales + sum.poolFees;
+  const spent = sum.cost + sum.inference;
+  const usd = (millionths: number): number => millionths / 1_000_000;
+  return {
+    revenueUsd: usd(revenue),
+    salesUsd: usd(sum.sales),
+    poolFeesUsd: usd(sum.poolFees),
+    outsidePayers: payers.size,
+    costUsd: usd(sum.cost),
+    netUsd: usd(revenue - sum.cost),
+    inferenceEstimateUsd: usd(sum.inference),
+    spentUsd: usd(spent),
+    netAfterInferenceUsd: usd(revenue - spent),
+    ownerFundingUsd: usd(sum.funding),
+    teamTestsUsd: usd(sum.tests),
+    otherNotRevenueUsd: usd(sum.other),
+    unpricedLines,
+  };
+}
+
+/** Dollars for a sentence: cents, or as many places as a figure under a cent needs to show at all. */
+function dollars(usd: number): string {
+  const abs = Math.abs(usd);
+  const text = abs === 0 || abs >= 0.01 ? abs.toFixed(2) : abs.toFixed(6).replace(/0+$/, '');
+  return (usd < 0 ? '-$' : '$') + text;
+}
+
+/**
+ * The one-line statement the agent can publish each hour:
+ *
+ *   earned $X from N payers who are not the team, spent $Y, of which model inference $Z (an estimate)
+ *
+ * "Spent" is what running the agent took, whoever paid: the costs that left its account plus the
+ * estimate of its model calls, which the owner's plan paid. So Z is part of Y, and Y is the
+ * published cost total plus Z. The payers counted are the accounts that bought something; pool
+ * fees come from traders nobody can count, so where there are any the sentence shows them apart.
+ * Lines without a price are counted at zero, and the sentence says how many there are.
+ */
+export function statementLine(summary: BooksSummary): string {
+  const n = summary.outsidePayers;
+  const payers = `${n} ${n === 1 ? 'payer who is' : 'payers who are'} not the team`;
+  const earned =
+    summary.poolFeesUsd > 0
+      ? `earned ${dollars(summary.revenueUsd)}: ${dollars(summary.salesUsd)} from ${payers} and ${dollars(summary.poolFeesUsd)} in pool fees`
+      : `earned ${dollars(summary.revenueUsd)} from ${payers}`;
+  const count = summary.unpricedLines;
+  const unpriced = count > 0 ? `; ${count} ${count === 1 ? 'line has' : 'lines have'} no price and ${count === 1 ? 'counts' : 'count'} as zero` : '';
+  return `${earned}, spent ${dollars(summary.spentUsd)}, of which model inference ${dollars(summary.inferenceEstimateUsd)} (an estimate)${unpriced}`;
 }
 
 /** The fingerprint that goes on the books topic: sha-256 over the snapshot's canonical JSON. */
@@ -170,5 +283,12 @@ export class Books {
     const entries: LedgerEntry[] = [];
     for (const entry of inPeriod) entries.push(relabel(entry, await this.payerKind(entry)));
     return { at: input.at, periodStart: input.periodStart, entries, totals: totalsOf(entries), capital: input.capital };
+  }
+
+  /** The summary and the statement line for a period, from the same lines a snapshot of that period holds. */
+  async statement(input: { at: string; periodStart: string }): Promise<{ summary: BooksSummary; line: string }> {
+    const flat = { startUsd: 0, nowUsd: 0, holdUsd: 0, ghostUsd: 0, twinUsd: 0 };
+    const summary = summaryOf((await this.snapshot({ ...input, capital: flat })).entries);
+    return { summary, line: statementLine(summary) };
   }
 }

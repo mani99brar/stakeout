@@ -206,7 +206,7 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
 const bookCommon = {
   at: isoTime,
   usd: z.number(),
-  token: z.enum(['USDC', 'HBAR']),
+  token: id, // 'USDC', 'HBAR', or the id of any other token a venue paid out
   amount: z.bigint(),
   txId: text.optional(),
   url: text.optional(),
