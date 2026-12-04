@@ -71,9 +71,12 @@ export function challengePeriodFromEnv(fallbackMs = DEFAULT_CHALLENGE_PERIOD_MS)
   return ms;
 }
 
+/** Where the topic ids are kept: the folder the agent uses (STAKEOUT_DATA_DIR), else data/. */
+export const logDataDir = (): string => process.env.STAKEOUT_DATA_DIR || 'data';
+
 /** A read-only log: no key, works on either network. */
 export function openReader(network: Network): HcsLog {
-  return new HcsLog({ network, topics: loadTopics(network), mirror: new Mirror(NETWORKS[network].mirror) });
+  return new HcsLog({ network, topics: loadTopics(network, process.env, logDataDir()), mirror: new Mirror(NETWORKS[network].mirror) });
 }
 
 /** A log that publishes as the holder of `role`. Testnet only. */
@@ -82,7 +85,7 @@ export async function openWriter(role: Role): Promise<{ log: HcsLog; signer: Sig
   const signer = await signerFromKeyring(network, keyNameFor(role));
   const log = new HcsLog({
     network,
-    topics: loadTopics(network),
+    topics: loadTopics(network, process.env, logDataDir()),
     mirror: new Mirror(NETWORKS[network].mirror),
     submitter: sdkSubmitter(signer),
   });
