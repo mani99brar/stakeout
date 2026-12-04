@@ -24,7 +24,7 @@ export interface LocalState {
   leashRequestAt?: string;
   snapBacks: string[]; // what already shortened the leash, so no cause is applied twice
   // Markets the agent opened: the opening transaction, the reward it put in, and the alarms recorded while it ran.
-  markets: Record<string, { openTx?: string; rewardTinybar?: string; alarms: { what: string; url: string; at?: string }[] }>;
+  markets: Record<string, { openTx?: string; rewardTinybar?: string; alarms: { what: string; url: string; at?: string }[]; mismatch?: boolean }>;
   // Exits not yet scored against the ghost: the books just before and just after, as JSON with bigints as strings.
   exits: { seq: number; at: string; before: string; after: string; costUsd: number }[];
   // A send handed to the action module whose receipt is not on the log yet. Left on disk when the process

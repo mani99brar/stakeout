@@ -991,6 +991,7 @@ export class Agent {
       ...parts.brain,
       feesPerHourUsd: (venueId) => this.upkeep.feesPerHourUsd(s, venueId),
       onTrace: (t) => traces.push(t),
+      marketWindowMs: parts.tune.marketWindowMs,
     });
     this.note(`asking the model (${why})`);
     let mode: 'screen' | 'review' = 'screen';

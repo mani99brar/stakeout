@@ -129,8 +129,15 @@ describe('a round where the model cannot tell', () => {
     const mine = (): string[] => h.fakeMarket.sent.filter((s) => s.from === h.account.evm).map((s) => s.fn);
     expect(mine()).toEqual(['open', 'proposeAnswer']);
 
-    // The owner ends the challenge period on the contract; the agent then settles up and publishes the answer.
+    // The owner ends the challenge period on the contract. The answer waits until the log agrees.
     h.fakeMarket.bypass(h.fakeMarket.roleSet.owner, marketId);
+    h.drill('B');
+    const waiting = await h.round();
+    expect(waiting.notes.join('\n')).toContain('its answer is not in force on the log yet');
+    expect((await h.messages()).some((m) => m.type === 'answer')).toBe(false);
+    // The same bypass on the log, for the same proposal: now both agree, and the agent publishes the answer.
+    await h.ownerLog.publish({ v: 1, type: 'bypass', target: 'challenge-period', proposalId: proposals[0]!.id, note: 'ended early on the contract too', at: h.now().toISOString() });
+    h.advance(1000);
     h.drill('B');
     await h.round();
     const answers = (await h.messages()).flatMap((m) => (m.type === 'answer' ? [m] : []));
@@ -162,5 +169,76 @@ describe('a round where the model cannot tell', () => {
     // A result that forces nothing does not stand in for the round's judgement: the model still reads the finding.
     expect(h.asked.length).toBeGreaterThan(askedBefore);
     expect(h.asked.at(-1)).toContain('a freeze key was used');
+  });
+});
+
+describe('market loose ends', () => {
+  const UNSURE = {
+    word: 'PARTIAL',
+    fractionBps: 2000,
+    kind: 'security',
+    reason: 'A claim of a pause is on record, with nothing yet to confirm it.',
+    evidence: [FREEZE],
+    unsure: { question: 'Will the pool be paused within the hour?', settlesBy: 'the pool contract record on the mirror node', chancePct: 40 },
+  };
+  const talk = [{ id: 'talk', severity: 'unusual' as const, summary: 'A post claims the pool will be paused within the hour', evidence: [{ what: 'The post', url: FREEZE }] }];
+
+  it('a half-exit that failed after the market opened is tried again the next round', async () => {
+    const h = await entered(['market']);
+    const before = h.position().liquidity;
+    h.drill('B', talk);
+    h.model(UNSURE);
+    const sender = h.parts.sender!;
+    const real = sender.contractCall.bind(sender);
+    sender.contractCall = async () => {
+      throw new (await import('../../src/venues/ports.js')).TxFailed('CONTRACT_REVERT_EXECUTED', 'refused by the pool', '0.0.5001@1.1');
+    };
+    const first = await h.round();
+    sender.contractCall = real;
+    expect(first.moved).toEqual([]);
+    expect(h.position().liquidity).toBe(before);
+
+    h.drill('B');
+    const retry = await h.round();
+    const call = (await h.calls()).at(-1)!;
+    expect(call.word).toBe('PARTIAL');
+    expect(call.fractionBps).toBe(5000);
+    expect(call.reason).toContain('Plain rule (market, half out)');
+    expect(retry.moved.map((r) => r.action)).toEqual(['exit']);
+    // The question is still running: the retry is not taken for the call at the close.
+    expect(h.agent.market.holds(h.venueId)).toBe(true);
+  });
+
+  it('the call text states the window the market really runs', async () => {
+    const h = await entered(['market']);
+    h.drill('B', talk);
+    h.model(UNSURE);
+    await h.round();
+    const call = (await h.calls()).at(-1)!;
+    expect(call.reason).toContain(`open for ${h.parts.tune.marketWindowMs === 3_600_000 ? 'one hour' : ''}`);
+    const question = (await h.messages()).flatMap((m) => (m.type === 'question' ? [m.question] : []))[0]!;
+    expect(Date.parse(question.closesAt) - Date.parse(question.opensAt)).toBeLessThanOrEqual(h.parts.tune.marketWindowMs);
+  });
+
+  it('a question published by a process that stopped before opening its market is closed void at the next start', async () => {
+    const h = await entered(['market']);
+    h.drill('B', talk);
+    h.model(UNSURE);
+    await h.round();
+    const asked = (await h.messages()).flatMap((m) => (m.type === 'question' ? [m.question] : []))[0]!;
+    // A second question, on the log with no market behind it: the process stopped between the two steps.
+    const bare = { ...asked, id: `${asked.id}-x` };
+    const orphan = { ...bare, market: { ...asked.market!, marketId: questionKey(bare) } };
+    await h.log.publish({ v: 1, type: 'question', question: orphan });
+    h.advance(1000);
+
+    h.restart();
+    h.drill('B');
+    await h.round();
+    const answers = (await h.messages()).flatMap((m) => (m.type === 'answer' ? [m] : []));
+    expect(answers.map((x) => `${x.questionId} ${x.answer}`)).toEqual([`${orphan.id} void`]);
+    expect((await h.messages()).some((m) => m.type === 'incident' && m.what.includes('before its market was opened'))).toBe(true);
+    // The real question still runs.
+    expect(h.agent.market.holds(h.venueId)).toBe(true);
   });
 });

@@ -87,6 +87,7 @@ export class LogRecord {
   /** The call that applied a market's stated rule at its close, if one was published. */
   closingCall(questionId: string): PublishedCall | undefined {
     const tag = questionTag(questionId);
-    return this.calls.find((c) => c.call.decidedBy.by === 'rule' && c.call.decidedBy.rule === 'market' && c.call.reason.includes(tag));
+    // Only the call at the close opens with these words; a retried half-exit or a retried binding exit does not.
+    return this.calls.find((c) => c.call.decidedBy.by === 'rule' && c.call.decidedBy.rule === 'market' && c.call.reason.startsWith(`Plain rule (market) ${tag}`));
   }
 }

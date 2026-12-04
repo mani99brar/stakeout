@@ -73,13 +73,25 @@ export interface BrainOptions {
   /** Fees the position earns per hour, used to price a cautious exit. Default: the last call's own estimate, else 0. */
   feesPerHourUsd?: (venueId: string, input: DecisionInput) => number;
   onTrace?: (trace: BrainTrace) => void;
+  /** How long a question stays open in the market, as the market will really run it. Default: one hour. */
+  marketWindowMs?: number;
 }
 
 // The one tool the child may report: the channel the CLI itself uses to hand back the structured answer.
 const ANSWER_TOOL = 'StructuredOutput';
-const MARKET_OPEN_MS = 60 * 60 * 1000; // a question stays open one hour
+const MARKET_OPEN_MS = 60 * 60 * 1000; // a question stays open one hour unless the agent says otherwise
 const HALF_BPS = 5000; // while a market runs, exactly half is out
-const UNSURE_NOTE = 'I cannot tell, and a better answer is worth paying for: I am asking a market, open for one hour, and exactly half comes out while it runs.';
+/** The fixed words of an unsure call, with the market's real window in them. */
+export const unsureNote = (windowMs: number): string =>
+  `I cannot tell, and a better answer is worth paying for: I am asking a market, open for ${windowWords(windowMs)}, and exactly half comes out while it runs.`;
+
+/** A window in plain words: "one hour", "90 minutes", "2 hours". */
+export function windowWords(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes === 60) return 'one hour';
+  if (minutes % 60 === 0) return `${minutes / 60} hours`;
+  return minutes === 1 ? 'one minute' : `${minutes} minutes`;
+}
 const HELD_NOTE = 'A question about this venue is already open in a market and half is out while it runs, so nothing more moves on this call.';
 // Variables a network may need to reach the provider. Nothing else of the parent's environment passes.
 const NETWORK_VARS = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'];
@@ -384,12 +396,13 @@ export class ClaudeBrain implements Brain {
     }
     decision.askPlan = plan;
     if (!plan.worthAsking) return;
-    decision.ask = { text: unsure.question, closesAt: new Date(now + MARKET_OPEN_MS).toISOString(), settlesBy: unsure.settlesBy };
+    const windowMs = this.opts.marketWindowMs ?? MARKET_OPEN_MS;
+    decision.ask = { text: unsure.question, closesAt: new Date(now + windowMs).toISOString(), settlesBy: unsure.settlesBy };
     // The owner's ruling: while a market runs, half is out. Not less, and not more because the model said so.
     decision.word = 'PARTIAL';
     decision.fractionBps = HALF_BPS;
     // The model's sentences argued for its own word; say in fixed words why the call is now PARTIAL.
-    decision.reason = `${UNSURE_NOTE} What the model saw: ${decision.reason}`;
+    decision.reason = `${unsureNote(windowMs)} What the model saw: ${decision.reason}`;
   }
 }
 

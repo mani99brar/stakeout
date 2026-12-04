@@ -10,6 +10,10 @@
 //                                            whose fate it could not learn; say in the note what was found
 //   owner-order.ts bypass <proposal id> <note>     lets a waiting proposal through before its
 //                                                  challenge period ends
+//   owner-order.ts end-market <question id> <note>  ends the challenge period of a market's answer early:
+//                                                  on the market contract (STAKEOUT_MARKET_CONTRACT) and,
+//                                                  as a labelled bypass, on the log. The agent publishes the
+//                                                  answer only once both agree
 //   owner-order.ts end-ghost-run <run id> <note>   ends an heir's ghost run early
 //   owner-order.ts state                     prints what is in force and signs nothing
 //
@@ -18,15 +22,18 @@
 //     STAKEOUT_AGENT_ACCOUNT=0.0.C npx tsx scripts/owner-order.ts exit-only "stop now"
 //
 // Every order is a labelled public message; there is no silent way to give one.
-// Cost: one log message, under $0.01, paid by the owner's account.
+// Cost: one log message, under $0.01, paid by the owner's account; end-market also sends one contract call.
 import type { LogMessage } from '../src/types.js';
 import { readPolicy } from '../src/app/wire.js';
+import { NETWORKS } from '../src/config.js';
+import { questionKey } from '../src/market/client.js';
+import { sendMarketCall } from '../src/market/evm.js';
 import { ownerDesk, refuseOptions } from './owner-lib.js';
 
 refuseOptions(process.argv.slice(2));
 const [what, ...rest] = process.argv.slice(2);
-const usage = 'usage: owner-order.ts exit-only <note> | re-arm <note> | resolved <note> | policy | bypass <proposal id> <note> | end-ghost-run <run id> <note> | state';
-if (!what || !['exit-only', 're-arm', 'resolved', 'policy', 'bypass', 'end-ghost-run', 'state'].includes(what)) throw new Error(usage);
+const usage = 'usage: owner-order.ts exit-only <note> | re-arm <note> | resolved <note> | policy | bypass <proposal id> <note> | end-market <question id> <note> | end-ghost-run <run id> <note> | state';
+if (!what || !['exit-only', 're-arm', 'resolved', 'policy', 'bypass', 'end-market', 'end-ghost-run', 'state'].includes(what)) throw new Error(usage);
 
 const desk = await ownerDesk();
 try {
@@ -42,6 +49,21 @@ try {
       const note = rest.join(' ');
       if (!note) throw new Error(usage);
       msg = { v: 1, type: 'approval', what, note, at };
+    } else if (what === 'end-market') {
+      const [questionId, ...words] = rest;
+      const note = words.join(' ');
+      if (!questionId || !note) throw new Error(usage);
+      const contractId = process.env.STAKEOUT_MARKET_CONTRACT?.trim();
+      if (!contractId) throw new Error('STAKEOUT_MARKET_CONTRACT names the market contract');
+      const asked = (await desk.log.read('calls')).find((e) => e.msg.type === 'question' && e.msg.question.id === questionId && e.payer === desk.roles.agent);
+      if (!asked || asked.msg.type !== 'question') throw new Error(`the agent published no question ${questionId}`);
+      const entity = (await (await fetch(`${NETWORKS[desk.network].mirror}/api/v1/contracts/${contractId}`)).json()) as { evm_address?: string };
+      if (!entity.evm_address) throw new Error(`no contract ${contractId} on ${desk.network}`);
+      // 1. On the contract.
+      const receipt = await sendMarketCall(desk.signer.evm, entity.evm_address, 'bypass', [questionKey(asked.msg.question)]);
+      console.log(`ended the challenge period of ${questionId} on ${contractId}: ${receipt.hash}`);
+      // 2. The same on the log, below.
+      msg = { v: 1, type: 'bypass', target: 'challenge-period', proposalId: `market-answer:${questionId}`, note, at };
     } else {
       const [id, ...words] = rest;
       const note = words.join(' ');
