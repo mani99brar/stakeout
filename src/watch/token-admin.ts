@@ -80,6 +80,10 @@ export function tokenAdminWatcher(mirror: Mirror, targets: WatchTarget[], opts: 
   const own = new Set(opts.ownAccounts ?? []);
   const byPoolAccount = new Map<string, WatchTarget[]>();
   for (const t of targets) if (t.poolAccount) byPoolAccount.set(t.poolAccount, [...(byPoolAccount.get(t.poolAccount) ?? []), t]);
+  // A wipe of either token of the pool a held token trades through takes from the way out of the holding, so
+  // a wipe is also matched by the pool's other token. Only wipes: the judge below checks the pool account.
+  const byPoolToken = new Map<string, WatchTarget[]>();
+  for (const t of targets) for (const id of t.poolTokens ?? []) if (!t.tokens.includes(id)) byPoolToken.set(id, [...(byPoolToken.get(id) ?? []), t]);
 
   /**
    * A freeze, unfreeze or KYC record on one account. `whose` says whether the account is the
@@ -107,9 +111,11 @@ export function tokenAdminWatcher(mirror: Mirror, targets: WatchTarget[], opts: 
     const state = freeze ? 'frozen' : 'without KYC';
     if (locked.length > 0) {
       const list = locked.join(' and ');
+      // The record names the account and no token, so the signal does not say which token's key this record
+      // used: only that such a key was used on the account, and what the account is locked for now.
       return whose === 'own'
-        ? { severity: 'alarm', summary: `The ${what} key of token ${list} was used and the agent's own account ${account} is now locked: it is ${state} for ${list} and cannot move it.`, locked }
-        : { severity: 'alarm', summary: `The ${what} key of token ${list} was used on ${who}: it is now ${state} for ${list}, so nothing can be withdrawn in that token.`, locked };
+        ? { severity: 'alarm', summary: `A ${what} key was used, and the agent's own account ${account} is now locked: it is ${state} for ${list} and cannot move it.`, locked }
+        : { severity: 'alarm', summary: `A ${what} key was used on ${who}: it is now ${state} for ${list}, so nothing can be withdrawn in that token.`, locked };
     }
     // An account the agent owns need not hold every token; a pool account always holds its own.
     if (whose === 'pool' && unknown.length > 0) {
@@ -134,7 +140,8 @@ export function tokenAdminWatcher(mirror: Mirror, targets: WatchTarget[], opts: 
       case 'TOKENWIPE': {
         const hit = tx.token_transfers.filter((t) => t.token_id === token && toBig(t.amount) < 0n).map((t) => t.account);
         if (pool && hit.includes(pool)) return { severity: 'alarm', summary: `Token ${token} was wiped from ${poolWords(target)}.` };
-        const mine = hit.find((a) => own.has(a));
+        // The pool's other token is not what the venue holds: only a wipe from the pool account matters there.
+        const mine = target.tokens.includes(token) ? hit.find((a) => own.has(a)) : undefined;
         if (mine) return { severity: 'alarm', summary: `Token ${token} was wiped from the agent's own account ${mine}.` };
         if (hit.length === 0) return { severity: 'unusual', summary: `Token ${token} was wiped, but the record shows no account it was taken from, so who it hit is unknown.` };
         return { severity: 'routine', summary: `Token ${token} was wiped from ${hit.join(', ')}, not from this venue.` };
@@ -201,7 +208,8 @@ export function tokenAdminWatcher(mirror: Mirror, targets: WatchTarget[], opts: 
             }
             continue;
           }
-          for (const target of byToken.get(tx.entity_id) ?? []) {
+          const wipedPools = tx.name === 'TOKENWIPE' ? (byPoolToken.get(tx.entity_id) ?? []) : [];
+          for (const target of [...(byToken.get(tx.entity_id) ?? []), ...wipedPools]) {
             const verdict = await judge(tx, target);
             out.push({
               id: `${name}:${tx.consensus_timestamp}:${target.venue.id}`,

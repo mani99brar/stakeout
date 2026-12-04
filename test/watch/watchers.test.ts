@@ -293,6 +293,23 @@ describe("a held token's trading pool", () => {
     expect(s.summary).toContain(`the pool account ${from} that ${venue.name} trades through`);
   });
 
+  it("raises an alarm when the pool's other token is wiped from the pool it trades through, and stays quiet for a wipe elsewhere", async () => {
+    // The real wipe took its token from one account. Here that account is the pool the held token trades
+    // through, and the wiped token is the pool's money side, not the token held.
+    const wiped = tp.wipe.entity_id;
+    const from = tp.wipe.token_transfers[0]!.account;
+    const venue = held(SAUCE, from, [SAUCE, wiped]);
+    const { mirror } = testnet([txs('TOKENWIPE', [tp.wipe]), noTxs]);
+    const s = only(await tokenAdminWatcher(mirror, [targetFor(venue)]).poll(window));
+    expect(s.severity).toBe('alarm');
+    expect(s.venueId).toBe(venue.id);
+    expect(s.summary).toContain(`Token ${wiped} was wiped from the pool account ${from} that ${venue.name} trades through`);
+    // The same wipe, of an account that is neither this pool nor the agent's own, is routine for the holding.
+    const elsewhere = held(SAUCE, tp.pool, [SAUCE, wiped]);
+    const other = testnet([txs('TOKENWIPE', [tp.wipe]), noTxs]);
+    expect(only(await tokenAdminWatcher(other.mirror, [targetFor(elsewhere)], { ownAccounts: [from] }).poll(window)).severity).toBe('routine');
+  });
+
   it('raises an alarm when the pool it trades through is frozen for the held token', async () => {
     const real = JSON.parse(readFileSync(new URL('./fixtures/token-admin.testnet.json', import.meta.url), 'utf8')) as { transactions: { freeze: Record<string, unknown> }; relationships: { frozen: { account: string; answer: { tokens: { token_id: string }[] } } } };
     const { account, answer } = real.relationships.frozen;
@@ -422,6 +439,14 @@ describe('liquidity watcher', () => {
     expect(only(await liquidityWatcher(looks({ r0: pct(base0, 10n), r1: pct(base1, 10n) }), t, { memory: mem, ownMoves }).poll(at(10))).severity).toBe('alarm');
   });
 
+  it('matches a move of its own by the pool account it went through, as a buy of a held token through this pool', async () => {
+    const mem = memory();
+    const t = [targetFor(venue)];
+    await liquidityWatcher(looks({ r0: base0, r1: base1 }), t, { memory: mem }).poll(at(0));
+    const ownMoves = [{ venueId: `hedera:token:${T1}`, at: '2026-12-03T12:06:00.000Z', pool: tp.pool }];
+    expect(await liquidityWatcher(looks({ r0: pct(base0, 40n), r1: pct(base1, 40n) }), t, { memory: mem, ownMoves }).poll(at(5))).toEqual([]);
+  });
+
   it('counts a move of its own that landed just before the last look, which that look may not have shown', async () => {
     const mem = memory();
     const t = [targetFor(venue)];
@@ -510,13 +535,38 @@ describe('price watcher', () => {
     expect(s.evidence[0]!.url).toBe(`https://hashscan.io/testnet/token/${SAUCE}`);
   });
 
-  it("names a move of the agent's own between the looks rather than hiding the signal", async () => {
+  it("does not signal a move the agent's own swap may have made, and moves the baseline on", async () => {
     const mem = memory();
-    const ownMoves = [{ venueId: pool.id, at: '2026-12-03T12:07:00.000Z' }];
+    const ownMoves = [{ venueId: pool.id, at: '2026-12-03T12:07:00.000Z', pool: tp.pool }];
     await priceWatcher(mirror, [{ venue: pool, state: poolState(sqrt0) }], { memory: mem, ownMoves }).poll(at(0));
-    const s = only(await priceWatcher(mirror, [{ venue: pool, state: poolState((sqrt0 * 105n) / 100n) }], { memory: mem, ownMoves }).poll(at(5)));
-    expect(s.severity).toBe('unusual');
-    expect(s.summary).toContain("A move of the agent's own in this venue is on record at 2026-12-03T12:07:00.000Z");
+    const moved = (sqrt0 * 110n) / 100n; // the price x1.21, by the agent's own entry
+    expect(await priceWatcher(mirror, [{ venue: pool, state: poolState(moved) }], { memory: mem, ownMoves }).poll(at(5))).toEqual([]);
+    expect(mem.disk.get(pool.id)!.sqrtPriceX96).toBe(moved);
+    // The next move, with no move of the agent's own since the last look, is reported.
+    expect(only(await priceWatcher(mirror, [{ venue: pool, state: poolState(sqrt0) }], { memory: mem, ownMoves }).poll(at(10))).severity).toBe('alarm');
+  });
+
+  it("matches the agent's own move by the pool it went through: a buy of the held token moves its pool's price", async () => {
+    const mem = memory();
+    // The agent bought SAUCE as a held token, through the pool; the pool venue's own price moved with it.
+    const ownMoves = [{ venueId: held.id, at: '2026-12-03T12:07:00.000Z', pool: tp.pool }];
+    const looks = (sqrt: bigint, sauceUsd: number) => [{ venue: pool, state: poolState(sqrt, sauceUsd) }, { venue: held, state: tokenState(sauceUsd) }];
+    await priceWatcher(mirror, looks(sqrt0, usd[SAUCE]!), { memory: mem, ownMoves }).poll(at(0));
+    expect(await priceWatcher(mirror, looks((sqrt0 * 95n) / 100n, usd[SAUCE]! * 1.11), { memory: mem, ownMoves }).poll(at(5))).toEqual([]);
+    // A swap of the agent's own in the network's USDC/HBAR pool moves HBAR's dollar price, and with it the
+    // dollar price of a token paired with HBAR; the pool's own price, SAUCE per HBAR, is not moved by it.
+    const hbarPool = [{ venueId: 'hedera:saucerswap-v2:0.0.9283328', at: '2026-12-03T12:12:00.000Z', pool: '0.0.9283328' }];
+    const out = await priceWatcher(mirror, looks((sqrt0 * 90n) / 100n, usd[SAUCE]! * 1.3), { memory: mem, ownMoves: hbarPool }).poll(at(10));
+    expect(out.map((s) => s.venueId)).toEqual([pool.id]);
+  });
+
+  it('counts a move of exactly the line as a move, though the float lands a hair under it', async () => {
+    // A price of 0.1 that rises to 0.105 is a rise of 5%, which in floating point is 4.9999...%.
+    expect(Math.trunc(((0.105 - 0.1) / 0.1) * 10_000)).toBe(499);
+    const mem = memory();
+    const poll = (price: number, min: number) => priceWatcher(mirror, [{ venue: held, state: tokenState(price) }], { memory: mem }).poll(at(min));
+    expect(await poll(0.1, 0)).toEqual([]);
+    expect(only(await poll(0.105, 5)).summary).toContain('rose 5%');
   });
 });
 

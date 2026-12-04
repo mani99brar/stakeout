@@ -137,12 +137,14 @@ export function makeHarness(opts: HarnessOptions = {}) {
       created_timestamp: '1774000000.000000000',
       runtime_bytecode: `0x608063${sel('swap(address,bool,int256,uint160,bytes)').slice(2)}`,
     }),
-    when([`/api/v1/accounts/${poolId}/tokens`], {
-      tokens: [
+    // Like the mirror node: asked with ?token.id= it answers with that token's row only.
+    when([`/api/v1/accounts/${poolId}/tokens`], (url) => {
+      const rows = [
         { token_id: usdc, balance: 30_000_000_000, freeze_status: 'UNFROZEN', kyc_status: 'NOT_APPLICABLE' },
         { token_id: whbar, balance: 800_000_000_000, freeze_status: 'UNFROZEN', kyc_status: 'NOT_APPLICABLE' },
-      ],
-      links: { next: null },
+      ];
+      const asked = url.searchParams.get('token.id');
+      return { tokens: asked ? rows.filter((r) => r.token_id === asked) : rows, links: { next: null } };
     }),
     // Any other pool of the world (a held token's trading pool): its account's row for the token asked
     // for, from the world's balances, as the mirror node answers with ?token.id=.
