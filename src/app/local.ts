@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SteadyGrade } from '../profile/steady.js';
-import type { LogRef } from '../types.js';
+import type { LogRef, Signal } from '../types.js';
 
 export interface LocalState {
   // The loss stop's measure: the book's dollar value when the leash now in force was armed.
@@ -45,6 +45,9 @@ export interface LocalState {
   stopSale?: { since: string; slicesLeft: number };
   // The grade money follows, venue by venue, with the memory it is worked out from (plain JSON).
   steadyGrades?: Record<string, SteadyGrade>;
+  // Signals that are not routine and that no check which answered has been shown yet, oldest first. They are
+  // shown at the next check, and the model is asked at the next round while any wait.
+  waitingSignals?: Signal[];
 }
 
 export const emptyState = (): LocalState => ({ seenSignals: [], pendingFees: [], bookHbarTinybar: '0', heldVenues: [], heirTried: [], snapBacks: [], markets: {}, exits: [] });

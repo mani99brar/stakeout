@@ -109,6 +109,7 @@ export interface Situation {
   networkHbarUsd: number | undefined;
   profiles: RiskProfile[];
   signals: Signal[]; // new this round
+  waiting: Signal[]; // from earlier rounds, not routine, and not yet shown to a check that answered
   capitalUsd: number;
   idleUsdc: bigint;
   bookHbar: bigint;
@@ -413,6 +414,7 @@ export class Agent {
     }
     if (this.drill) signals.push(...this.seen.fresh(this.drill.signals));
     for (const sig of signals) this.state.seenSignals.push(sig.id);
+    const waiting = this.keepWaiting(signals);
 
     void whbar;
     return {
@@ -429,12 +431,47 @@ export class Agent {
       networkHbarUsd,
       profiles,
       signals,
+      waiting,
       capitalUsd,
       idleUsdc,
       bookHbar,
       thresholds: judgement.thresholds,
       incomplete,
     };
+  }
+
+  /**
+   * Keeps every signal of this round that is not routine until a check that answered has been shown it, so an
+   * alarm that lands in a round where a rule speaks, or where the model cannot answer, is not lost. The list
+   * lives in the state on disk and is bounded: past the bound the oldest unusual signals go first, then the
+   * oldest alarms, and the round says so. Returns the ones carried from earlier rounds.
+   */
+  private keepWaiting(fresh: Signal[]): Signal[] {
+    const waiting = [...(this.state.waitingSignals ?? [])];
+    const ids = new Set(waiting.map((s) => s.id));
+    for (const sig of fresh) {
+      if (sig.severity === 'routine' || ids.has(sig.id)) continue;
+      waiting.push(sig);
+      ids.add(sig.id);
+    }
+    const over = waiting.length - LIMITS.maxWaitingSignals;
+    if (over > 0) {
+      const order = [...waiting.filter((s) => s.severity !== 'alarm'), ...waiting.filter((s) => s.severity === 'alarm')];
+      const dropped = new Set(order.slice(0, over).map((s) => s.id));
+      this.note(`${over} waiting signal(s) were dropped, the oldest first, to keep at most ${LIMITS.maxWaitingSignals} for the model: ${[...dropped].join(', ')}`);
+      waiting.splice(0, waiting.length, ...waiting.filter((s) => !dropped.has(s.id)));
+    }
+    this.state.waitingSignals = waiting;
+    const now = new Set(fresh.map((s) => s.id));
+    const carried = waiting.filter((s) => !now.has(s.id));
+    if (carried.length > 0) this.note(`${carried.length} earlier signal(s) wait to be shown to the model`);
+    return carried;
+  }
+
+  /** The signals a check that answered was shown wait no more. */
+  private shown(signals: Signal[]): void {
+    const ids = new Set(signals.map((s) => s.id));
+    this.state.waitingSignals = (this.state.waitingSignals ?? []).filter((s) => !ids.has(s.id));
   }
 
   private async publishGrades(s: Situation): Promise<void> {
@@ -943,7 +980,7 @@ export class Agent {
    */
   private whyAsk(s: Situation, print: { coarse: string; fine: string }): string | null {
     const { tune } = this.parts;
-    const unusual = s.signals.filter((sig) => sig.severity !== 'routine');
+    const unusual = [...s.waiting, ...s.signals].filter((sig) => sig.severity !== 'routine');
     const lastAsked = this.state.lastModelAt ? Date.parse(this.state.lastModelAt) : 0;
     const since = Date.parse(s.at) - lastAsked;
     if (this.state.ownMove && unusual.length === 0 && this.state.lastModelPrint !== undefined) {
@@ -951,7 +988,7 @@ export class Agent {
       this.state.lastModelPrint = print.coarse;
     }
     this.state.ownMove = false;
-    if (unusual.length > 0) return `${unusual.length} new signal(s)`;
+    if (unusual.length > 0) return s.waiting.length > 0 ? `${unusual.length} signal(s), ${s.waiting.length} of them from earlier rounds` : `${unusual.length} new signal(s)`;
     if (print.coarse !== this.state.lastModelPrint) return 'the situation changed';
     if (since >= tune.hourlyMs && print.fine !== this.state.lastModelFine) return 'the hourly check is due and the scores or the money moved';
     if (since >= QUIET_RECHECK_HOURS * tune.hourlyMs) return `nothing changed for ${QUIET_RECHECK_HOURS} hours`;
@@ -1056,7 +1093,7 @@ export class Agent {
       profiles: s.profiles,
       positions: s.positions,
       venues: s.states,
-      signals: s.signals,
+      signals: [...s.waiting, ...s.signals],
       lastCalls: this.record.lastCalls(12),
       openQuestions: this.market.openForBrain(),
       placements,
@@ -1103,6 +1140,8 @@ export class Agent {
     this.state.lastModelAt = s.at;
     this.state.lastModelPrint = print.coarse;
     this.state.lastModelFine = print.fine;
+    // A check that gave the model's own word was shown these signals; one that fell back to the rules was not.
+    if (wordsOf(decision).some((d) => d.decidedBy.by === 'model')) this.shown(input.signals);
     if (this.has('heir')) await this.heir.saw(input, decision, mode);
 
     const answers = (decision.perVenue ?? [decision]).filter((d) => {
