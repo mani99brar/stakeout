@@ -138,3 +138,40 @@ export function checkAnswer(raw: unknown, input: JudgementInput): Checked {
     unsure,
   };
 }
+
+/** The checked answer for every venue: the ones that passed, and the ones dropped with the reason. */
+export type CheckedList =
+  | { ok: true; needsDeepReview: boolean; answers: CheckedAnswer[]; dropped: { venueId: string; why: string }[] }
+  | { ok: false; why: string };
+
+/**
+ * Checks an answer that names a word for each venue. Each venue's answer is checked on its own with
+ * checkAnswer: one that fails is dropped and named, and the others stand. The list as a whole is refused
+ * when it is not a list, or names one venue twice (two words for one venue cannot both be meant). A single
+ * answer in the older one-venue shape is read as a list of one.
+ */
+export function checkAnswers(raw: unknown, input: JudgementInput): CheckedList {
+  if (!isObject(raw)) return { ok: false, why: 'the answer is not an object' };
+  if (!('venues' in raw)) {
+    const one = checkAnswer(raw, input);
+    return one.ok ? { ok: true, needsDeepReview: one.needsDeepReview, answers: [one], dropped: [] } : { ok: false, why: one.why };
+  }
+  if (typeof raw.needsDeepReview !== 'boolean') return { ok: false, why: 'needsDeepReview is not true or false' };
+  const list = raw.venues;
+  if (!Array.isArray(list) || list.length === 0) return { ok: false, why: 'the answer names no venue' };
+  const seen = new Set<string>();
+  for (const item of list) {
+    const id = isObject(item) && typeof item.venueId === 'string' ? item.venueId : '';
+    if (seen.has(id)) return { ok: false, why: 'the answer names one venue twice' };
+    seen.add(id);
+  }
+  const answers: CheckedAnswer[] = [];
+  const dropped: { venueId: string; why: string }[] = [];
+  for (const item of list) {
+    const checked = checkAnswer(isObject(item) ? { ...item, needsDeepReview: raw.needsDeepReview } : item, input);
+    if (checked.ok) answers.push(checked);
+    else dropped.push({ venueId: isObject(item) && typeof item.venueId === 'string' ? item.venueId.slice(0, 80) : '?', why: checked.why });
+  }
+  if (answers.length === 0) return { ok: false, why: `no venue's answer passed: ${dropped.map((d) => d.why).join('; ')}`.slice(0, 500) };
+  return { ok: true, needsDeepReview: raw.needsDeepReview, answers, dropped };
+}

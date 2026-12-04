@@ -103,11 +103,16 @@ export function stampOf(config: BrainConfig): VersionStamp {
   return { by: 'model', model: config.model, promptHash: config.promptHash, thresholdsHash: config.thresholdsHash };
 }
 
-/** True when a decision's stamp names exactly this version: model, prompt and thresholds. */
-export function stampedBy(decidedBy: unknown, config: BrainConfig): boolean {
+/**
+ * True when a decision's stamp names exactly this version: its prompt and thresholds, and either its own
+ * model or one of the models a quick check may run on (`screenModels`), since a version's quick checks can
+ * run on a smaller model while its deep reviews run on its own.
+ */
+export function stampedBy(decidedBy: unknown, config: BrainConfig, screenModels: readonly string[] = []): boolean {
   if (decidedBy === null || typeof decidedBy !== 'object') return false;
   const d = decidedBy as Record<string, unknown>;
-  return d.by === 'model' && d.model === config.model && d.promptHash === config.promptHash && d.thresholdsHash === config.thresholdsHash;
+  const model = d.model === config.model || (typeof d.model === 'string' && screenModels.includes(d.model));
+  return d.by === 'model' && model && d.promptHash === config.promptHash && d.thresholdsHash === config.thresholdsHash;
 }
 
 /** The shared shape of `decidedBy`, for a `Call` on the public log: the same stamp without `thresholdsHash`. */

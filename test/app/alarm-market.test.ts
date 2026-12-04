@@ -2,7 +2,7 @@
 // cannot tell: the question, the market, exactly half out, and the close on each side of the rule.
 import { describe, expect, it } from 'vitest';
 import { questionKey } from '../../src/market/client.js';
-import { makeHarness, type Harness } from './harness.js';
+import { ENTER, makeHarness, type Harness } from './harness.js';
 
 const FREEZE = 'https://hashscan.io/testnet/transaction/1764842400.000000001';
 const CLEARED = 'https://hashscan.io/testnet/transaction/1764846000.000000001';
@@ -13,7 +13,7 @@ async function entered(features: Harness['parts']['features'] extends ReadonlySe
   const h = makeHarness({ usdc: 40_000_000n, features });
   await h.signLeash();
   h.drill('B');
-  h.model({});
+  h.model(ENTER);
   await h.round();
   expect(h.position().open).toBe(true);
   return h;
@@ -35,12 +35,13 @@ describe('an alarm', () => {
     expect(report.moved.map((r) => r.action)).toEqual(['exit']);
     expect(h.position().open).toBe(false);
 
-    // The allocator still has room, but going back is the model's judgement, not a rule.
+    // The allocator still has room, but going back is the model's judgement: no rule puts money in.
     h.drill('B');
     const quiet = await h.round();
     expect(quiet.moved).toEqual([]);
+    expect(quiet.modelCalls).toBe(0);
     expect(h.position().open).toBe(false);
-    expect(quiet.notes.join('\n')).toContain("going back waits for the model's RE-ENTER");
+    expect((await h.calls()).filter((c) => c.word === 'RE-ENTER').every((c) => c.decidedBy.by === 'model')).toBe(true);
   });
 
   it('is followed by RE-ENTER only after the wait in the thresholds, on the model\'s word', async () => {

@@ -3,7 +3,7 @@
 // venue the leash no longer lists is left even when it could not be graded.
 import { describe, expect, it } from 'vitest';
 import { idleDollarsUsd } from '../../src/app/venues.js';
-import { makeHarness, type Harness } from './harness.js';
+import { ENTER, makeHarness, type Harness } from './harness.js';
 
 const MISSING = 'hedera:saucerswap-v2:0.0.424242';
 
@@ -25,7 +25,7 @@ async function entered(leash: Parameters<Harness['signLeash']>[0] = {}): Promise
   const h = makeHarness({ usdc: 40_000_000n });
   await h.signLeash(leash);
   h.drill('B');
-  h.model({});
+  h.model(ENTER);
   await h.round();
   expect(h.position().open).toBe(true);
   return h;
@@ -36,7 +36,7 @@ describe('a venue that could not be read', () => {
     const h = makeHarness({ usdc: 40_000_000n });
     await h.signLeash();
     h.drill('B');
-    h.model({});
+    h.model(ENTER);
     const whole = oneVenueUnread(h);
     const report = await h.round();
     expect(report.notes.join('\n')).toContain('the book is not whole this round');
@@ -44,9 +44,10 @@ describe('a venue that could not be read', () => {
     expect(h.world.sent).toEqual([]);
     expect((await h.calls()).some((c) => c.word === 'RE-ENTER')).toBe(false);
 
+    // Once the read is whole, code lets an entry through again: that is news, and the model is asked.
     whole();
     h.drill('B');
-    h.model({}, {});
+    h.model(ENTER);
     await h.round();
     expect(h.position().open).toBe(true);
   });

@@ -1,6 +1,6 @@
 // A slow public log, on an exit and on a STAY, and a restart in the middle of a move.
 import { describe, expect, it } from 'vitest';
-import { makeHarness, type Harness } from './harness.js';
+import { ENTER, makeHarness, type Harness } from './harness.js';
 
 const FREEZE = 'https://hashscan.io/testnet/transaction/1764842400.000000001';
 
@@ -8,7 +8,7 @@ async function entered(delay: { ms: number }): Promise<Harness> {
   const h = makeHarness({ usdc: 40_000_000n, submitDelayMs: () => delay.ms, tune: { publishDeadlineMs: 60, lateWaitMs: 3_000 } });
   await h.signLeash();
   h.drill('B');
-  h.model({});
+  h.model(ENTER);
   await h.round();
   expect(h.position().open).toBe(true);
   return h;
@@ -71,7 +71,7 @@ describe('a restart in the middle of a move', () => {
     const h = makeHarness({ usdc: 40_000_000n });
     await h.signLeash();
     h.drill('B');
-    h.model({});
+    h.model(ENTER);
     await h.round();
     const sentAfterEntry = h.world.sent.length;
     const liquidity = h.position().liquidity;
@@ -85,7 +85,7 @@ describe('a restart in the middle of a move', () => {
     expect(h.position().liquidity).toBe(liquidity);
     // It picks its call numbers up from the log.
     const seqs = (await h.calls()).map((c) => c.seq);
-    expect(seqs.slice(0, callsBefore)).toEqual([1, 2]);
+    expect(seqs.slice(0, callsBefore)).toEqual([1]);
     expect(new Set(seqs).size).toBe(seqs.length);
   });
 
@@ -93,7 +93,7 @@ describe('a restart in the middle of a move', () => {
     const h = makeHarness({ usdc: 40_000_000n });
     await h.signLeash();
     h.drill('B');
-    h.model({});
+    h.model(ENTER);
     // The process dies right after the swap of the entry: the enter itself is never sent.
     const sender = h.parts.sender!;
     const real = sender.contractCall.bind(sender);
@@ -108,10 +108,10 @@ describe('a restart in the middle of a move', () => {
     expect(h.position().open).toBe(false);
 
     h.restart();
-    h.model({}, {});
+    h.model(ENTER);
     const report = await h.round();
     // The old RE-ENTER is not run again under its old number. The new round reads the chain, sees the
-    // tokens the swap left, and says a fresh call before it places them.
+    // tokens the swap left, asks the model again, and says a fresh call before it places them.
     const calls = await h.calls();
     const entries = calls.filter((c) => c.word === 'RE-ENTER');
     expect(entries.length).toBe(2);

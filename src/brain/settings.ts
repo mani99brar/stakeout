@@ -17,7 +17,18 @@ export interface BrainSettings {
    */
   login: 'token' | 'own-login';
   ask: AskSettings;
+  /**
+   * The model of the quick check. The deep review always runs on the version's own model. A quick check
+   * runs often and must cost cents against cents of pool fees, so it may run on a smaller model; every
+   * answer names the model that gave it. Undefined: the version's own model for both.
+   */
+  screenModel?: string;
 }
+
+/** The models a quick check may run on. */
+export const SCREEN_MODELS: readonly string[] = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2'];
+/** The quick check's model when STAKEOUT_SCREEN_MODEL is not set. */
+export const DEFAULT_SCREEN_MODEL = 'claude-haiku-5-5';
 
 export const DEFAULT_SETTINGS: BrainSettings = {
   bin: 'claude',
@@ -48,7 +59,10 @@ export function settingsFromEnv(env: Record<string, string | undefined> = proces
   const d = DEFAULT_SETTINGS;
   const login = env.STAKEOUT_CLAUDE_LOGIN;
   if (login !== undefined && login !== 'token' && login !== 'own-login') throw new Error('STAKEOUT_CLAUDE_LOGIN must be token or own-login');
+  const screenModel = env.STAKEOUT_SCREEN_MODEL?.trim() || DEFAULT_SCREEN_MODEL;
+  if (!SCREEN_MODELS.includes(screenModel)) throw new Error(`STAKEOUT_SCREEN_MODEL must be one of ${SCREEN_MODELS.join(', ')}`);
   return {
+    screenModel,
     bin: env.STAKEOUT_CLAUDE_BIN || d.bin,
     screenTimeoutMs: num(env.STAKEOUT_SCREEN_TIMEOUT_MS, d.screenTimeoutMs),
     reviewTimeoutMs: num(env.STAKEOUT_REVIEW_TIMEOUT_MS, d.reviewTimeoutMs),

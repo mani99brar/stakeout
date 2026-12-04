@@ -3,14 +3,14 @@
 // the entry is said.
 import { describe, expect, it } from 'vitest';
 import { buildLeashRequest } from '../../src/leash/request.js';
-import { makeHarness } from './harness.js';
+import { ENTER, makeHarness } from './harness.js';
 
 describe('a leash that changes during a round', () => {
   it("does not enter when the owner's exit-only order lands while the model is asked", async () => {
     const h = makeHarness({ usdc: 40_000_000n });
     await h.signLeash();
     h.drill('B');
-    h.model({});
+    h.model(ENTER);
     const inner = h.parts.brain.runner!;
     h.parts.brain.runner = async (req) => {
       await h.ownerLog.publish({ v: 1, type: 'approval', what: 'exit-only', note: 'stop', at: h.now().toISOString() });

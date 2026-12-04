@@ -52,8 +52,11 @@ describe('how the child is started', () => {
     expect(args[args.indexOf('--tools') + 1]).toBe('');
     expect(args[args.indexOf('--setting-sources') + 1]).toBe('');
     const schema = JSON.parse(args[args.indexOf('--json-schema') + 1]!);
-    expect(schema.properties.word.enum).toEqual(['STAY', 'PARTIAL', 'LEAVE', 'RE-ENTER']);
-    expect(schema.properties.venueId.enum).toEqual([POOL, STABLE]);
+    // One answer for each venue: the words and the venue ids are fixed by the schema.
+    const item = schema.properties.venues.items;
+    expect(item.properties.word.enum).toEqual(['STAY', 'PARTIAL', 'LEAVE', 'RE-ENTER']);
+    expect(item.properties.venueId.enum).toEqual([POOL, STABLE]);
+    expect(schema.properties.venues.maxItems).toBe(2);
   });
 
   it('sends the prompt on stdin and never in the arguments', async () => {
@@ -75,10 +78,13 @@ describe('how the child is started', () => {
     expect([flag(0, '--effort'), flag(1, '--effort')]).toEqual(['low', 'high']);
   });
 
-  it('reads how it is run from the environment, and no setting there can name a model', () => {
-    const s = settingsFromEnv({ STAKEOUT_SCREEN_MODEL: 'a', STAKEOUT_REVIEW_MODEL: 'b', STAKEOUT_SCREEN_TIMEOUT_MS: '1500', STAKEOUT_CLAUDE_LOGIN: 'own-login' });
-    expect(s).toMatchObject({ screenTimeoutMs: 1500, login: 'own-login' });
-    expect(JSON.stringify(s)).not.toMatch(/"a"|"b"|[Mm]odel/);
+  it('reads how it is run from the environment; only the model of the quick check can be named, from a fixed list', () => {
+    const s = settingsFromEnv({ STAKEOUT_SCREEN_MODEL: 'claude-sonnet-5-5', STAKEOUT_REVIEW_MODEL: 'b', STAKEOUT_SCREEN_TIMEOUT_MS: '1500', STAKEOUT_CLAUDE_LOGIN: 'own-login' });
+    expect(s).toMatchObject({ screenTimeoutMs: 1500, login: 'own-login', screenModel: 'claude-sonnet-5-5' });
+    // The deep review's model is the version's own: no setting names it.
+    expect(JSON.stringify(s)).not.toMatch(/"b"/);
+    expect(settingsFromEnv({}).screenModel).toBe('claude-haiku-5-5');
+    expect(() => settingsFromEnv({ STAKEOUT_SCREEN_MODEL: 'a' })).toThrow(/STAKEOUT_SCREEN_MODEL/);
     expect(settingsFromEnv({})).toMatchObject({ login: 'token', bin: 'claude' });
     expect(() => settingsFromEnv({ STAKEOUT_CLAUDE_LOGIN: 'anything' })).toThrow();
   });
@@ -146,7 +152,8 @@ describe('a good answer', () => {
   it('becomes a decision by the model that names its version: model, prompt hash and thresholds hash', async () => {
     const version = testVersion({ model: 'claude-test-9' });
     const { brain, traces } = brainWith([reply({ model: 'claude-test-9' })], { version });
-    const d = await brain.screen(decisionInput());
+    const { perVenue, ...d } = await brain.screen(decisionInput());
+    expect(perVenue).toHaveLength(1);
     expect(d).toEqual({
       venueId: POOL,
       word: 'STAY',

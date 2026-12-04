@@ -52,6 +52,14 @@ export interface HarnessOptions {
 
 export type ModelAnswer = Record<string, unknown>;
 
+/** The model's first entry into the harness pool: RE-ENTER, citing the pool's own page from its profile. */
+export const ENTER: ModelAnswer = {
+  word: 'RE-ENTER',
+  kind: 'allocation',
+  reason: 'The pool is graded B with nothing unusual on record, and the leash leaves room there.',
+  evidence: ['https://hashscan.io/testnet/contract/0.0.9283328'],
+};
+
 /** Builds the agent and everything it stands on. */
 export function makeHarness(opts: HarnessOptions = {}) {
   const std = standardWorld();

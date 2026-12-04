@@ -1,13 +1,13 @@
 // The plain rules, which run before any model call: the loss stop, the owner's exit-only order,
 // a grade that falls under what the leash allows, and the model being unavailable.
 import { describe, expect, it } from 'vitest';
-import { makeHarness, type Harness } from './harness.js';
+import { ENTER, makeHarness, type Harness } from './harness.js';
 
 async function entered(): Promise<Harness> {
   const h = makeHarness({ usdc: 40_000_000n });
   await h.signLeash();
   h.drill('B');
-  h.model({});
+  h.model(ENTER);
   await h.round();
   expect(h.position().open).toBe(true);
   return h;
@@ -114,7 +114,7 @@ describe('a grade that falls', () => {
     const h = makeHarness({ usdc: 40_000_000n, leash: { maxUsdByGrade: { A: 500, B: 300, C: 10, D: 0 } } });
     await h.signLeash();
     h.drill('B');
-    h.model({});
+    h.model(ENTER);
     await h.round();
     const before = h.position().liquidity;
     h.drill('C', [], { security: 70, price: 50, profit: 50, sentiment: 60 });

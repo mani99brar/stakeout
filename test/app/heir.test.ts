@@ -2,7 +2,7 @@
 // decision, and the run ends early only on the owner's public bypass. Nothing takes over on its own.
 import { describe, expect, it } from 'vitest';
 import { BrainStore } from '../../src/heir/store.js';
-import { makeHarness } from './harness.js';
+import { ENTER, makeHarness } from './harness.js';
 
 describe('an heir on trial', () => {
   it('runs as a ghost on the live decisions and cannot take over without the owner and the waiting period', async () => {
@@ -16,7 +16,7 @@ describe('an heir on trial', () => {
     );
     await h.signLeash();
     h.drill('B');
-    h.model({}); // the live quick check; the run starts at the end of this round, in the hourly step
+    h.model(ENTER); // the live quick check; the run starts at the end of this round, in the hourly step
     const first = await h.round();
     const started = first.notes.find((n) => n.includes('ghost run'))!;
     expect(started).toContain(candidate.hash.slice(0, 12));

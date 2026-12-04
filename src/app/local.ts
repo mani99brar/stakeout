@@ -10,6 +10,7 @@ export interface LocalState {
   armed?: { since: string; startUsd: number; book: string }; // `book` is the starting book, as JSON with bigints as strings
   lastModelAt?: string;
   lastModelPrint?: string; // what the situation looked like when the model was last asked
+  lastModelFine?: string; // the same, in the finer grain of scores and money placed
   ownMove?: boolean; // the agent itself moved money since the model was last asked
   lastHourlyAt?: string;
   booksPeriodStart?: string;

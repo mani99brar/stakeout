@@ -18,7 +18,35 @@ export interface ModelAnswer {
   unsure: null | { question: string; settlesBy: string; chancePct: number };
 }
 
-/** JSON Schema for one answer. The venue ids of this call are written in, so no other id fits. */
+/**
+ * The shape the model answers in: one answer for each venue it is shown, and one flag asking for a deep
+ * review. The venue ids of this call are written in, so no other id fits.
+ */
+export interface ModelAnswerList {
+  needsDeepReview: boolean;
+  venues: Omit<ModelAnswer, 'needsDeepReview'>[];
+}
+
+export function answerListSchema(venueIds: string[]): Record<string, unknown> {
+  const one = answerSchema(venueIds) as { required: string[]; properties: Record<string, unknown> };
+  const { needsDeepReview: _flag, ...itemProperties } = one.properties;
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['needsDeepReview', 'venues'],
+    properties: {
+      needsDeepReview: { type: 'boolean' },
+      venues: {
+        type: 'array',
+        minItems: 1,
+        maxItems: Math.max(1, venueIds.length),
+        items: { type: 'object', additionalProperties: false, required: one.required.filter((r) => r !== 'needsDeepReview'), properties: itemProperties },
+      },
+    },
+  };
+}
+
+/** JSON Schema for one answer about one venue. The venue ids of this call are written in, so no other id fits. */
 export function answerSchema(venueIds: string[]): Record<string, unknown> {
   return {
     type: 'object',

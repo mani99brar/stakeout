@@ -20,6 +20,29 @@ export interface JudgementInput extends DecisionInput {
    * market's result has been applied. Absent means none.
    */
   openQuestions?: Question[];
+  /** Where money is and where it could go: one line per venue in play, worked out by code. Absent means none was given. */
+  placements?: PlacementView[];
+  /** Money that sits in the agent's account and is free to place, in dollars. */
+  idleUsd?: number;
+}
+
+/**
+ * One venue as the model weighs a placement there. Every figure is worked out by code from this round's reads;
+ * the model never names an amount, and code sizes any entry from `roomUsd`.
+ */
+export interface PlacementView {
+  venueId: string;
+  name: string;
+  kind: 'pool' | 'token';
+  exposure: 'steady' | 'moving';
+  grade: string; // the steady grade money follows
+  rawGrade: string; // what this read alone gives
+  scores: { security: number; price: number; profit: number; sentiment: number };
+  placedUsd: number; // what the agent holds there now
+  roomUsd: number; // what an entry would place: the leash's room for that grade, less what is there
+  feesPerDayUsd: number; // expected fee income per day on what is placed, or on the room for a venue with nothing placed
+  moveCostUsd: number; // what going in and coming out again costs in network and venue fees
+  entryBlockedBy?: string; // when code would refuse an entry here, why (a wait after leaving, the day's re-centrings, the leash)
 }
 
 /** JSON with bigint amounts written as decimal strings. */
@@ -90,10 +113,14 @@ function answerRules(venues: string[], open: string[]): string {
     'return one answer in the required structure. You choose a word; you never name an amount, an account or a',
     'destination.',
     '',
-    'Pick the one venue that most needs a call right now and answer for it. If nothing needs attention, answer',
-    'STAY for the venue that holds the most money.',
+    'Answer once for every venue below, each in its own entry of `venues`, and set `needsDeepReview` once for the',
+    'whole answer. Where money goes is your judgement: RE-ENTER puts money into a venue, a first entry too, and',
+    'code then places the room the records show for it (`placements[].roomUsd`) and nothing more. STAY keeps a',
+    'venue as it is, and for a venue with nothing in it, keeps it empty. An entry costs money to make and to undo',
+    '(`moveCostUsd`), so put money in only where the fees it should earn (`feesPerDayUsd`) pay for that within',
+    "days and the grade and the records support it. Where `entryBlockedBy` is set, code will refuse an entry: answer STAY.",
     '',
-    `- \`venueId\`: one of these ids, exactly as written, and no other: ${venues.length ? ids(venues) : '(none)'}`,
+    `- \`venueId\`: one of these ids, exactly as written, each at most once: ${venues.length ? ids(venues) : '(none)'}`,
     '- `word`: exactly one of STAY, PARTIAL, LEAVE, RE-ENTER, used as the policy defines them.',
     '- `fractionBps`: for PARTIAL, the share of the position that leaves, in basis points from 1 to 9999. For any',
     '  other word, null.',
@@ -105,8 +132,8 @@ function answerRules(venues: string[], open: string[]): string {
     '- `evidence`: the links that support the reason, copied character for character from the list named',
     '  `linksYouMayCite` inside the records. You may not cite, write or hint at any link that is not in that',
     '  list. If the list is empty, return an empty list.',
-    '- `needsDeepReview`: true when this is a quick check and something in the records deserves a slower, closer',
-    '  look before money moves on your word. Otherwise false.',
+    '- `needsDeepReview` (once, for the whole answer): true when this is a quick check and something in the records',
+    '  deserves a slower, closer look before money moves on your word. Otherwise false.',
     '- `unsure`: null when you can tell. When you cannot tell whether a fear is real, and the answer is a fact',
     '  that public records will settle within about an hour, fill it in: `question` is one yes-or-no question',
     '  where YES means danger, `settlesBy` names the public record that will settle it (in words, no link), and',

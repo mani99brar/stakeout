@@ -4,6 +4,7 @@
 // This module can publish one kind of message only, `ghost-call`. It never publishes `call`, the message
 // the action module follows, and it holds no handle to that module, a venue or a signer. Its whole reach
 // is a Brain to ask and a PublicLog to write to.
+import { SCREEN_MODELS } from '../brain/settings.js';
 import { WORDS } from '../config.js';
 import type { Brain, BrainConfig, Call, Decision, DecisionInput, Evidence, LogRef, PublicLog } from '../types.js';
 import { canonical, fromCanonical, hashOf, sha256Hex } from './canon.js';
@@ -101,8 +102,8 @@ export function cleanDecision(raw: unknown, input: DecisionInput, version: Brain
   else if (decidedBy.by === 'model') {
     // An answer from a different prompt, model or set of thresholds is not this version's answer. All three
     // must be named: two versions that differ in thresholds alone share a model and a prompt.
-    if (!stampedBy(decidedBy, version)) problems.push('the answer was not made by the version under trial');
-    else cleanBy = stampOf(version);
+    if (!stampedBy(decidedBy, version, SCREEN_MODELS)) problems.push('the answer was not made by the version under trial');
+    else cleanBy = { ...stampOf(version), model: decidedBy.model as string };
   } else if (decidedBy.by === 'rule' && typeof decidedBy.rule === 'string' && RULES.includes(decidedBy.rule)) {
     cleanBy = { by: 'rule', rule: decidedBy.rule as Extract<Decision['decidedBy'], { by: 'rule' }>['rule'] };
   } else problems.push('the answer does not say who decided');

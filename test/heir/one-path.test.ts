@@ -30,7 +30,7 @@ function cli(word: 'STAY' | 'LEAVE' = 'STAY') {
   return fakeRunner([
     (req: RunRequest) => {
       const model = req.args[req.args.indexOf('--model') + 1]!;
-      const venueId = (JSON.parse(req.args[req.args.indexOf('--json-schema') + 1]!) as { properties: { venueId: { enum: string[] } } }).properties.venueId.enum[0]!;
+      const venueId = (JSON.parse(req.args[req.args.indexOf('--json-schema') + 1]!) as { properties: { venues: { items: { properties: { venueId: { enum: string[] } } } } } }).properties.venues.items.properties.venueId.enum[0]!;
       return { stdout: stream({ model, structured: answer({ venueId, word, evidence: [] }) }) };
     },
   ]);
@@ -133,7 +133,7 @@ describe('the store, the loader, the brain and a whole cycle', () => {
           (req: RunRequest) => {
             const model = req.args[req.args.indexOf('--model') + 1]!;
             seen.push({ version: v.hash, stdin: req.stdin, model });
-            const venueId = (JSON.parse(req.args[req.args.indexOf('--json-schema') + 1]!) as { properties: { venueId: { enum: string[] } } }).properties.venueId.enum[0]!;
+            const venueId = (JSON.parse(req.args[req.args.indexOf('--json-schema') + 1]!) as { properties: { venues: { items: { properties: { venueId: { enum: string[] } } } } } }).properties.venues.items.properties.venueId.enum[0]!;
             return { stdout: stream({ model, structured: answer({ venueId, word: 'STAY', evidence: [] }) }) };
           },
         ]).runner,

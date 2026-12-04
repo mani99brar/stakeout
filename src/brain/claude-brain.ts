@@ -23,13 +23,26 @@ import type { Brain, DecisionInput, PositionState } from '../types.js';
 import { type FailureCause, ruleDecision } from './fallback.js';
 import { type JudgementInput, type Mode, renderPrompt, venuesInPlay, venuesWithOpenQuestion } from './prompt.js';
 import { type Runner, readStream, spawnRunner, type StreamReport } from './runner.js';
-import { answerSchema } from './schema.js';
+import { answerListSchema } from './schema.js';
 import { type BrainSettings, DEFAULT_SETTINGS, EFFORT } from './settings.js';
-import { checkAnswer } from './validate.js';
+import { checkAnswers } from './validate.js';
 import { type AskPlan, answerValue, planAsk } from './value.js';
 
 /** A decision that names its version in full, plus the sums behind a question when one is asked. */
-export type BrainDecision = VersionedDecision & { askPlan?: AskPlan };
+export type BrainDecision = VersionedDecision & {
+  askPlan?: AskPlan;
+  /**
+   * The answer for every venue the model was shown, most urgent first (LEAVE, PARTIAL, RE-ENTER, STAY). The
+   * decision itself is the first of them. Absent on a rule decision, which speaks for one venue only.
+   */
+  perVenue?: BrainDecision[];
+};
+
+const URGENCY: Record<string, number> = { LEAVE: 0, PARTIAL: 1, 'RE-ENTER': 2, STAY: 3 };
+/** The same decisions, most urgent first; the model's own order within one word. */
+function byUrgency(decisions: BrainDecision[]): BrainDecision[] {
+  return decisions.map((d, i) => ({ d, i })).sort((a, b) => (URGENCY[a.d.word] ?? 9) - (URGENCY[b.d.word] ?? 9) || a.i - b.i).map((x) => x.d);
+}
 
 /** What one call looked like from outside. Holds names and counts only, never a secret. */
 export interface BrainTrace {
@@ -179,7 +192,8 @@ export class ClaudeBrain implements Brain {
     // starts: a record the caller adds while the child runs is not one the model may cite.
     const input = snapshot(given);
     const prompt = renderPrompt(this.version, mode, input);
-    const schema = JSON.stringify(answerSchema(venuesInPlay(input)));
+    const schema = JSON.stringify(answerListSchema(venuesInPlay(input)));
+    const model = this.modelFor(mode);
     const timeoutMs = mode === 'screen' ? this.settings.screenTimeoutMs : this.settings.reviewTimeoutMs;
     const flags = [
       '-p',
@@ -192,7 +206,7 @@ export class ClaudeBrain implements Brain {
       '--no-session-persistence',
       '--disable-slash-commands',
       '--model',
-      this.version.model,
+      model,
       '--effort',
       EFFORT[mode],
       '--output-format',
@@ -210,7 +224,7 @@ export class ClaudeBrain implements Brain {
       const left = deadline - Date.now();
       if (left <= 0) throw new Failed('timeout', 'no time left for another try');
       try {
-        report = await this.runOnce([...flags, schema], prompt.text, left, trace);
+        report = await this.runOnce([...flags, schema], prompt.text, left, trace, model);
         break;
       } catch (e) {
         if (!(e instanceof Failed && e.cause === 'refused' && attempt === 1)) throw e;
@@ -218,28 +232,45 @@ export class ClaudeBrain implements Brain {
     }
     if (!report?.result || !report.init) throw new Failed('cli-error', 'no report');
 
-    const checked = checkAnswer(report.result.structured, input);
+    const checked = checkAnswers(report.result.structured, input);
     if (!checked.ok) throw new Failed('invalid-answer', checked.why);
+    if (checked.dropped.length > 0) trace.detail = `answers dropped: ${checked.dropped.map((d) => `${d.venueId} (${d.why})`).join('; ')}`.slice(0, 500);
 
-    const decision: BrainDecision = {
-      venueId: checked.venueId,
-      word: checked.word,
-      ...(checked.fractionBps === undefined ? {} : { fractionBps: checked.fractionBps }),
-      reason: checked.reason,
-      kind: checked.kind,
-      evidence: checked.evidence,
-      // The stamp comes from the version, never from what the child says about itself; runOnce has already
-      // refused an answer from any other model.
-      decidedBy: stampOf(this.version.config),
-      ...(mode === 'screen' && checked.needsDeepReview ? { needsDeepReview: true } : {}),
-    };
-    if (venuesWithOpenQuestion(input).has(decision.venueId)) holdWhileMarketRuns(decision);
-    else if (checked.unsure) this.weighQuestion(decision, checked.unsure, input);
-    return decision;
+    // The stamp comes from the version and the model this call ran on, never from what the child says about
+    // itself; runOnce has already refused an answer from any other model.
+    const stamp = { ...stampOf(this.version.config), model };
+    const decisions: BrainDecision[] = checked.answers.map((a) => ({
+      venueId: a.venueId,
+      word: a.word,
+      ...(a.fractionBps === undefined ? {} : { fractionBps: a.fractionBps }),
+      reason: a.reason,
+      kind: a.kind,
+      evidence: a.evidence,
+      decidedBy: stamp,
+    }));
+    // At most one market a round: the first unsure answer, in the order of urgency, may ask one.
+    const ordered = byUrgency(decisions);
+    let asked = false;
+    for (const decision of ordered) {
+      const unsure = checked.answers.find((a) => a.venueId === decision.venueId)?.unsure ?? null;
+      if (venuesWithOpenQuestion(input).has(decision.venueId)) holdWhileMarketRuns(decision);
+      else if (unsure && !asked) {
+        this.weighQuestion(decision, unsure, input);
+        asked = decision.ask !== undefined;
+      }
+    }
+    const urgent = byUrgency(ordered);
+    const primary = urgent[0]!;
+    return { ...primary, ...(mode === 'screen' && checked.needsDeepReview ? { needsDeepReview: true } : {}), perVenue: urgent };
+  }
+
+  /** The quick check runs on the screen model when one is set; the deep review always on the version's own. */
+  modelFor(mode: Mode): string {
+    return mode === 'screen' && this.settings.screenModel ? this.settings.screenModel : this.version.model;
   }
 
   /** Starts the child once and returns its report, or throws the reason it cannot be used. */
-  private async runOnce(args: string[], stdin: string, timeoutMs: number, trace: BrainTrace): Promise<StreamReport> {
+  private async runOnce(args: string[], stdin: string, timeoutMs: number, trace: BrainTrace, wanted: string): Promise<StreamReport> {
     const dir = mkdtempSync(join(tmpdir(), 'stakeout-brain-'));
     try {
       const cwd = join(dir, 'cwd');
@@ -289,9 +320,8 @@ export class ClaudeBrain implements Brain {
         ...report.init.plugins.map((n) => `plugin ${n}`),
       ];
       if (custom.length) throw new Failed('settings-present', `the child loaded: ${custom.join(', ')}`);
-      // Only the version's own model counts: the child must have resolved exactly that name, and no other
-      // model may have produced tokens (a fallback model can answer in silence).
-      const wanted = this.version.model;
+      // Only the model this call was made for counts: the child must have resolved exactly that name, and no
+      // other model may have produced tokens (a fallback model can answer in silence).
       if (baseModel(report.init.model) !== wanted || r.models.some((m) => baseModel(m) !== wanted)) {
         throw new Failed('other-model', "a model other than the version's own produced the answer");
       }

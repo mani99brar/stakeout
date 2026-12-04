@@ -58,7 +58,9 @@ if (model === 'fake-limit') {
   process.exit(1);
 }
 
-const venueId = schema.properties.venueId.enum?.[0] ?? 'none';
+// One answer for each venue the schema names, in the shape the brain asks for.
+const venueIds = schema.properties.venues?.items?.properties?.venueId?.enum ?? schema.properties.venueId?.enum ?? ['none'];
+const venueId = venueIds[0] ?? 'none';
 let reason = 'Nothing unusual is on record.';
 if (model === 'fake-report') {
   // Says what the child can see of the world, so a test can check the launch.
@@ -66,6 +68,6 @@ if (model === 'fake-report') {
   const config = process.env.CLAUDE_CONFIG_DIR ? readdirSync(process.env.CLAUDE_CONFIG_DIR).length : -1;
   reason = `env=${names} cwd=${readdirSync(process.cwd()).length} config=${config} stdin=${stdin.length} prompt-in-args=${argv.some((a) => a.includes('owner'))} effort=${valueOf('--effort')}`;
 }
-const structured = { venueId, word: 'STAY', fractionBps: null, kind: 'security', reason, evidence: [], needsDeepReview: false, unsure: null };
+const structured = { needsDeepReview: false, venues: venueIds.map((id) => ({ venueId: id, word: 'STAY', fractionBps: null, kind: 'security', reason, evidence: [], unsure: null })) };
 emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'StructuredOutput', input: structured }] } });
 emit({ type: 'result', subtype: 'success', is_error: false, api_error: null, result: JSON.stringify(structured), structured_output: structured, modelUsage: { [model]: {} }, total_cost_usd: 0 });

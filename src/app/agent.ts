@@ -18,6 +18,7 @@ import { FileDoneLedger } from '../actions/done-ledger.js';
 import { PlanRefused, planEnter, planEntry, planExit, planFullExit, planStopSales, usdcAmount } from '../actions/plan.js';
 import { allocate, type Allocation } from '../allocator/allocate.js';
 import { brainFromVersion, type BrainDecision, type BrainTrace } from '../brain/claude-brain.js';
+import type { JudgementInput, PlacementView } from '../brain/prompt.js';
 import { loadActiveJudgement } from '../heir/active.js';
 import { makeGuard } from '../leash/guard.js';
 import { ranStepsOf, readNetworkHbarUsd, unfinishedActionLines } from '../log/book-lines.js';
@@ -49,7 +50,9 @@ import type {
   VenueRef,
   VenueState,
 } from '../types.js';
-import type { SaucerV2Adapter } from '../venues/saucer-v2-adapter.js';
+import { SaucerV2Adapter } from '../venues/saucer-v2-adapter.js';
+import { TokenHoldingAdapter } from '../venues/token-holding-adapter.js';
+import type { PoolQuote } from '../rules/sale.js';
 import { TxFailed } from '../venues/ports.js';
 import { allWatchers, nextWindow, runWatchers, SeenSignals, type WatchTarget } from '../watch/index.js';
 import { isDollarToken } from '../watch/registry.js';
@@ -60,7 +63,7 @@ import { MarketFlow } from './market-flow.js';
 import type { Parts } from './parts.js';
 import { LogRecord } from './record.js';
 import { Upkeep } from './upkeep.js';
-import { hbarUsd, idleDollarsUsd, priceOf, Venues } from './venues.js';
+import { hbarUsd, idleDollarsUsd, priceOf, Venues, type AgentAdapter } from './venues.js';
 
 const NATIVE = 'HBAR';
 const FULL = 10_000;
@@ -90,7 +93,7 @@ export interface Situation {
   leash: Leash | null;
   leashVia: string;
   refs: VenueRef[];
-  adapters: SaucerV2Adapter[];
+  adapters: AgentAdapter[];
   states: VenueState[];
   positions: PositionState[];
   wallet: TokenAmount[];
@@ -196,6 +199,11 @@ export class Agent {
     if (last && last.call.word !== 'STAY' && !this.record.hasReceipt(last.call.seq)) {
       this.parts.say(`call #${last.call.seq} (${last.call.word}) has no receipt on the log; it is not run again, and the position is read from the chain`);
     }
+    // An entry that stopped before its enter (a swap went through, the enter did not) leaves money waiting
+    // that the model meant to place: the model is asked again in the first round rather than at the next hour.
+    if (last && last.call.word === 'RE-ENTER' && !this.record.receipts.some((r) => r.callSeq === last.call.seq && r.action === 'enter')) {
+      this.state.lastModelPrint = undefined;
+    }
     this.started = true;
   }
 
@@ -235,7 +243,6 @@ export class Agent {
       const closed = ruled ? false : await this.market.closeDue(s);
       if (!ruled && !closed) {
         await this.judge(s, this.report.allocation);
-        await this.placeByGrade(s, this.report.allocation);
       }
       await this.market.settle(s);
       if (this.has('leash-requests')) await this.upkeep.leashRequests(s, this.report.allocation);
@@ -445,7 +452,7 @@ export class Agent {
 
     if (decisions.length === 0 && open.length > 0) {
       const armed = this.upkeep.armed(s);
-      const quotes = s.adapters.map((a, i) => ({ venueId: a.ref.id, token0: a.ref.tokens[0]!, token1: a.ref.tokens[1]!, sqrtPriceX96: s.states[i]!.pool!.sqrtPriceX96, feePips: s.states[i]!.pool!.feePips }));
+      const quotes = poolQuotes(s);
       const dollarTokens = [...new Set(s.refs.flatMap((r) => r.tokens))].filter((t) => t !== usdc && isDollarToken(parts.network, t));
       const fired = plainRules({
         // A book with a venue missing from it looks like a loss. The stop is measured on a whole book only.
@@ -530,33 +537,130 @@ export class Agent {
 
   venueLink(s: Situation, venueId: string): Evidence {
     const ref = s.refs.find((r) => r.id === venueId);
-    return { what: `${ref?.name ?? venueId} on HashScan`, url: `${NETWORKS[this.parts.network].hashscan}/contract/${ref?.contract ?? ''}` };
+    const page = ref?.kind === 'token-holding' ? 'token' : 'contract';
+    return { what: `${ref?.name ?? venueId} on HashScan`, url: `${NETWORKS[this.parts.network].hashscan}/${page}/${ref?.contract ?? ref?.tokens[0] ?? ''}` };
   }
 
   // ---------- (f) the model, only when something changed ----------
 
-  private situationPrint(s: Situation, allocation: Allocation): string {
-    const lines = allocation.targets.map((t) => {
-      const gap = t.changeUsd;
-      const line = Math.abs(gap) < this.parts.tune.minMoveUsd ? 'in line' : gap > 0 ? 'under' : 'over';
-      return `${t.venueId}:${t.grade}:${line}:${s.positions.find((p) => p.venueId === t.venueId)?.open ? 'open' : 'closed'}`;
+  /**
+   * What the model's attention follows, in two grains. The coarse print changes when something it must
+   * weigh changes: the leash, a steady grade, a position opened or closed, room appearing or going, code
+   * starting or ceasing to let an entry through, the idle money by steps of the smallest move, or a question
+   * opened. The fine print also follows the scores and
+   * the money placed, by steps.
+   */
+  private situationPrint(s: Situation, allocation: Allocation): { coarse: string; fine: string } {
+    const step = Math.max(this.parts.tune.minMoveUsd, 0.01);
+    const coarse = allocation.targets.map((t) => {
+      const room = t.changeUsd >= this.parts.tune.minMoveUsd ? 'room' : t.changeUsd <= -this.parts.tune.minMoveUsd ? 'over' : 'in line';
+      // Whether code would let an entry through: a wait that ends or a read that is whole again is news.
+      const door = this.entryBlock(s, t.venueId) === null ? 'may-enter' : 'shut';
+      return `${t.venueId}:${t.grade}:${room}:${s.positions.find((p) => p.venueId === t.venueId)?.open ? 'open' : 'closed'}:${door}`;
     });
-    return [`leash ${s.leash!.version} ${s.leash!.exitOnly ? 'exit-only' : 'armed'}`, ...lines.sort(), ...this.market.openForBrain().map((q) => `question ${q.id}`)].join('|');
+    const head = `leash ${s.leash!.version} ${s.leash!.exitOnly ? 'exit-only' : 'armed'}|idle ${Math.floor(idleUsdOf(s) / step)}`;
+    const base = [head, ...coarse.sort(), ...this.market.openForBrain().map((q) => `question ${q.id}`)].join('|');
+    const fine = s.profiles
+      .map((p) => `${p.venue.id}:${Math.round(p.scores.security / 5)}/${Math.round(p.scores.price / 5)}/${Math.round(p.scores.profit / 5)}/${Math.round(p.scores.sentiment / 5)}:${Math.round((s.positions.find((x) => x.venueId === p.venue.id)?.valueUsd ?? 0) / step)}`)
+      .sort()
+      .join('|');
+    return { coarse: base, fine: `${base}|${fine}` };
+  }
+
+  /**
+   * When the model is asked. At once on an unusual signal, or when the coarse print changed for a reason other
+   * than the agent's own move. Otherwise a quiet book is asked at most once an hour, and only if the fine print
+   * changed; when nothing at all changed, once every QUIET_RECHECK_HOURS hours. Null: not now.
+   */
+  private whyAsk(s: Situation, print: { coarse: string; fine: string }): string | null {
+    const { tune } = this.parts;
+    const unusual = s.signals.filter((sig) => sig.severity !== 'routine');
+    const lastAsked = this.state.lastModelAt ? Date.parse(this.state.lastModelAt) : 0;
+    const since = Date.parse(s.at) - lastAsked;
+    if (this.state.ownMove && unusual.length === 0 && this.state.lastModelPrint !== undefined) {
+      // The only thing that changed since the model was asked is the agent's own move: that is no news.
+      this.state.lastModelPrint = print.coarse;
+    }
+    this.state.ownMove = false;
+    if (unusual.length > 0) return `${unusual.length} new signal(s)`;
+    if (print.coarse !== this.state.lastModelPrint) return 'the situation changed';
+    if (since >= tune.hourlyMs && print.fine !== this.state.lastModelFine) return 'the hourly check is due and the scores or the money moved';
+    if (since >= QUIET_RECHECK_HOURS * tune.hourlyMs) return `nothing changed for ${QUIET_RECHECK_HOURS} hours`;
+    return null;
+  }
+
+  /** The placements the model weighs: every venue the leash allows, with what code would and would not let in. */
+  private placements(s: Situation, allocation: Allocation): PlacementView[] {
+    const out: PlacementView[] = [];
+    for (const venueId of s.leash!.allowedVenues) {
+      const profile = s.profiles.find((p) => p.venue.id === venueId) as (RiskProfile & { rawGrade?: string; estimates?: { feeAprPct?: number } }) | undefined;
+      if (!profile) continue;
+      const target = allocation.targets.find((t) => t.venueId === venueId);
+      const placedUsd = s.positions.find((p) => p.venueId === venueId && p.open)?.valueUsd ?? 0;
+      const roomUsd = Math.max(0, target?.changeUsd ?? 0);
+      const apr = profile.estimates?.feeAprPct;
+      const base = placedUsd > 0 ? placedUsd : roomUsd;
+      const feesPerDayUsd = typeof apr === 'number' && Number.isFinite(apr) && apr > 0 ? (base * apr) / 100 / 365 : 0;
+      const blocked = this.entryBlock(s, venueId);
+      out.push({
+        venueId,
+        name: profile.venue.name,
+        kind: profile.venue.kind === 'token-holding' ? 'token' : 'pool',
+        exposure: profile.venue.exposure,
+        grade: profile.grade,
+        rawGrade: profile.rawGrade ?? profile.grade,
+        scores: profile.scores,
+        placedUsd: round2(placedUsd),
+        roomUsd: round2(roomUsd),
+        feesPerDayUsd: round4(feesPerDayUsd),
+        moveCostUsd: round4(moveCostUsd(s, profile.venue.kind, roomUsd)),
+        ...(blocked ? { entryBlockedBy: blocked } : {}),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Why code would refuse to put money into a venue now, or null when an entry may go ahead. The model decides
+   * whether money goes in; this decides only what the leash and the policy's waits let through.
+   */
+  entryBlock(s: Situation, venueId: string): string | null {
+    const leash = s.leash;
+    if (!leash) return 'no leash is in force';
+    if (leash.exitOnly) return 'the leash is exit-only';
+    if (this.stopping) return 'the agent is stopping';
+    if (!leash.allowedVenues.includes(venueId)) return 'the leash does not list it';
+    if (s.incomplete.length > 0) return `${s.incomplete.join(', ')} could not be read, so the book is not whole`;
+    if (this.market.holds(venueId)) return 'a market about it is open';
+    const profile = s.profiles.find((p) => p.venue.id === venueId);
+    if (!profile) return 'it has no grade this round';
+    if (profile.grade === 'D' || !(leash.maxUsdByGrade[profile.grade] > 0)) return `grade ${profile.grade} may hold nothing under the leash`;
+    if (!(profile.scores.security >= leash.securityFloor)) return "its security score is under the leash's floor";
+    const position = s.positions.find((p) => p.venueId === venueId);
+    if (position?.open && position.range) return 'a pool position is open there; a top-up would open a second position, so it is re-centred by leaving first';
+    const now = Date.parse(s.at);
+    // The policy's wait: no going back in sooner than the thresholds say after money left on a reason that
+    // was not price (an alarm, the leash, the owner).
+    const left = [...this.record.calls].reverse().find((c) => c.call.venueId === venueId && (c.call.word === 'LEAVE' || (c.call.word === 'PARTIAL' && c.call.kind === 'security')));
+    const waitMs = s.thresholds.reenterAfterHours * 3_600_000;
+    if (left && left.call.kind !== 'price' && now - Date.parse(left.ref.consensusAt) < waitMs) {
+      return `call #${left.call.seq} took money out ${left.call.kind === 'security' ? 'on a security reason' : 'on a ' + left.call.kind + ' reason'} less than ${s.thresholds.reenterAfterHours} hours ago`;
+    }
+    // Moving costs money: at most LIMITS.maxRecentresPerDay entries a day after the first ever.
+    const entries = this.record.calls.filter((c) => c.call.venueId === venueId && c.call.word === 'RE-ENTER' && this.record.hasReceipt(c.call.seq));
+    const recent = entries.slice(1).filter((c) => now - Date.parse(c.ref.consensusAt) < 24 * 3_600_000);
+    if (recent.length >= LIMITS.maxRecentresPerDay) return `it was re-entered ${recent.length} times in the last 24 hours, the most a day allows`;
+    const target = this.report.allocation?.targets.find((t) => t.venueId === venueId);
+    if (!target || target.changeUsd < this.parts.tune.minMoveUsd) return `the leash leaves less room there than the smallest move ($${this.parts.tune.minMoveUsd})`;
+    if (this.entryGive(s, venueId).length === 0) return 'the agent holds nothing that can pay for it inside that venue';
+    return null;
   }
 
   private async judge(s: Situation, allocation: Allocation): Promise<void> {
     const { parts } = this;
     const leash = s.leash!;
     const print = this.situationPrint(s, allocation);
-    const unusual = s.signals.filter((sig) => sig.severity !== 'routine');
-    const lastAsked = this.state.lastModelAt ? Date.parse(this.state.lastModelAt) : 0;
-    const hourDue = Date.parse(s.at) - lastAsked >= parts.tune.hourlyMs;
-    if (this.state.ownMove && unusual.length === 0 && !hourDue && this.state.lastModelPrint !== undefined) {
-      // The only thing that changed since the model was asked is the agent's own move: that is no news.
-      this.state.lastModelPrint = print;
-    }
-    this.state.ownMove = false;
-    const why = unusual.length > 0 ? `${unusual.length} new signal(s)` : print !== this.state.lastModelPrint ? 'the situation changed' : hourDue ? 'the hourly check is due' : null;
+    const why = this.whyAsk(s, print);
     if (why === null) {
       this.note('a quiet round: nothing changed, the model is not asked');
       return;
@@ -564,7 +668,8 @@ export class Agent {
     const venuesInPlay = new Set([...leash.allowedVenues, ...s.positions.filter((p) => p.open).map((p) => p.venueId)]);
     if (venuesInPlay.size === 0) return;
 
-    const input: DecisionInput = {
+    const placements = this.placements(s, allocation);
+    const input: JudgementInput = {
       now: s.at,
       policy: parts.policy.text,
       leash,
@@ -574,6 +679,8 @@ export class Agent {
       signals: s.signals,
       lastCalls: this.record.lastCalls(12),
       openQuestions: this.market.openForBrain(),
+      placements,
+      idleUsd: round2(idleUsdOf(s)),
     };
     const judgement = loadActiveJudgement(parts.brainsDir);
     const traces: BrainTrace[] = [];
@@ -592,78 +699,55 @@ export class Agent {
     // Every start of the model's CLI counts, a second try inside one check included; a check that never
     // reached the model counts nothing.
     this.report.modelCalls += traces.reduce((n, t) => n + t.attempts, 0);
-    for (const t of traces) await this.upkeep.bookModelCall(s, t);
+    for (const t of traces) {
+      await this.upkeep.bookModelCall(s, t);
+      if (t.detail && !t.cause) this.note(`the model's answer: ${t.detail}`);
+    }
     this.state.lastModelAt = s.at;
-    this.state.lastModelPrint = print;
+    this.state.lastModelPrint = print.coarse;
+    this.state.lastModelFine = print.fine;
     if (this.has('heir')) await this.heir.saw(input, decision, mode);
 
-    if (decision.venueId === 'none' || !venuesInPlay.has(decision.venueId)) {
-      this.note(`the model gave no usable answer: ${decision.reason}`);
-      return;
-    }
-    if (decision.ask) {
-      await this.market.ask(s, decision);
-      return;
-    }
-    if (decision.word === 'RE-ENTER') {
-      // The policy's wait: no going back in sooner than the live version's thresholds say after a security exit.
-      const left = [...this.record.calls].reverse().find((c) => c.call.venueId === decision.venueId && c.call.kind === 'security' && (c.call.word === 'LEAVE' || c.call.word === 'PARTIAL'));
-      const waitMs = judgement.thresholds.reenterAfterHours * 3_600_000;
-      if (left && Date.parse(s.at) - Date.parse(left.ref.consensusAt) < waitMs) {
-        this.note(`the model said RE-ENTER for ${decision.venueId}, but call #${left.call.seq} took money out on a security reason less than ${judgement.thresholds.reenterAfterHours} hours ago; nothing moves`);
-        return;
-      }
-      const target = allocation.targets.find((t) => t.venueId === decision.venueId);
-      if (!target || target.changeUsd < parts.tune.minMoveUsd) {
-        this.note(`the model said RE-ENTER for ${decision.venueId}, but the allocator has no room there (${target?.why ?? 'no target'}); nothing moves`);
-        return;
-      }
-    }
-    await this.sayAndAct(s, decision);
-  }
+    const answers = (decision.perVenue ?? [decision]).filter((d) => {
+      const usable = d.venueId !== 'none' && venuesInPlay.has(d.venueId);
+      if (!usable) this.note(`the model gave no usable answer: ${d.reason}`);
+      return usable;
+    });
+    if (answers.length === 0) return;
+    if (answers.every((d) => d.decidedBy.by === 'rule')) this.note('the model did not answer: the plain rules alone run this round, and nothing is entered');
 
-  // ---------- (i) where the money goes ----------
-
-  /**
-   * The owner's policy: money goes among the venues the leash allows, by grade. When nothing was said this
-   * round that takes money out, and no alarm stands on a venue, the gap to the allocator's target is entered.
-   * It is a rule and is labelled as one. A venue the agent left on an alarm is different: going back there
-   * is a judgement, and waits for the model's own RE-ENTER.
-   */
-  private async placeByGrade(s: Situation, allocation: Allocation): Promise<void> {
-    const leash = s.leash!;
-    if (leash.exitOnly || this.stopping) return;
-    const saidThisRound = this.report.said.flatMap((m) => (m.type === 'call' ? [m.call] : []));
-    if (saidThisRound.some((c) => c.word !== 'STAY')) return;
-    const targets = [...allocation.targets].sort((x, y) => y.changeUsd - x.changeUsd);
-    for (const target of targets) {
-      if (target.changeUsd < this.parts.tune.minMoveUsd) continue;
-      const venueId = target.venueId;
-      if (this.market.holds(venueId)) continue;
-      if (s.signals.some((sig) => sig.severity === 'alarm' && (sig.venueId === undefined || sig.venueId === venueId))) continue;
-      const last = [...this.record.calls].reverse().find((c) => c.call.venueId === venueId && c.call.word !== 'STAY');
-      if (last && last.call.word !== 'RE-ENTER') {
-        this.note(`${venueId}: the allocator has room for $${target.changeUsd.toFixed(2)}, but the agent left it under call #${last.call.seq}; going back waits for the model's RE-ENTER`);
+    // Money out first, then the standing calls, then money in: an entry is sized on what the exits freed.
+    const asking = answers.find((d) => d.ask);
+    if (asking) await this.market.ask(s, asking);
+    const rest = answers.filter((d) => d !== asking);
+    for (const d of rest.filter((x) => x.word === 'LEAVE' || x.word === 'PARTIAL')) await this.sayAndAct(s, d);
+    for (const d of rest.filter((x) => x.word === 'STAY')) {
+      // A standing STAY is said for money that is placed; an empty venue the model keeps empty needs no call.
+      if (s.positions.some((p) => p.venueId === d.venueId && p.open)) await this.sayAndAct(s, d);
+    }
+    const entries = rest.filter((x) => x.word === 'RE-ENTER').sort((a, b) => roomOf(placements, b.venueId) - roomOf(placements, a.venueId));
+    for (const d of entries) {
+      if (d.decidedBy.by !== 'model') continue; // only the model's own judgement puts money in
+      const blocked = this.entryBlock(s, d.venueId);
+      if (blocked) {
+        this.note(`the model said RE-ENTER for ${d.venueId}, but ${blocked}; nothing moves`);
         continue;
       }
-      const check = this.report.entryChecks.find((c) => c.venueId === venueId);
-      if (check && !check.ok) continue;
-      if (this.entryGive(s, venueId).length === 0) continue;
-      const profile = s.profiles.find((p) => p.venue.id === venueId);
-      const evidence: Evidence[] = [this.venueLink(s, venueId)];
-      await this.sayAndAct(s, {
-        venueId,
-        word: 'RE-ENTER',
-        reason:
-          `Plain rule (allocation): ${profile?.venue.name ?? venueId} is graded ${target.grade ?? '-'} and the leash allows it. ` +
-          `The agent holds $${target.currentUsd.toFixed(2)} there and the target is $${target.targetUsd.toFixed(2)} (${target.why}). ` +
-          'No alarm is on record for it, so the gap is placed.',
-        kind: 'allocation',
-        evidence,
-        decidedBy: { by: 'rule', rule: 'allocation' },
-      });
-      return; // one entry a round: the next round reads the chain again before placing more
+      const moved = await this.sayAndAct(s, d);
+      if (moved.length > 0) await this.refreshWallet(s);
     }
+  }
+
+  /** After an entry, what the account holds now, so the next entry of the round is sized on what is left. */
+  private async refreshWallet(s: Situation): Promise<void> {
+    if (!this.parts.agentAccount) return;
+    const { usdc } = NETWORKS[this.parts.network].tokens;
+    s.wallet = await this.venues.wallet(this.parts.agentAccount, s.refs);
+    s.idleUsdc = s.wallet.find((w) => w.token === usdc)?.amount ?? 0n;
+    const held = s.wallet.find((w) => w.token === NATIVE)?.amount ?? 0n;
+    const spare = held > this.parts.tune.feeReserveTinybar ? held - this.parts.tune.feeReserveTinybar : 0n;
+    const mine = BigInt(this.state.bookHbarTinybar);
+    s.bookHbar = mine < spare ? mine : spare;
   }
 
   // ---------- (h) say it, then do it, then publish the receipt ----------
@@ -858,13 +942,13 @@ export class Agent {
         return position.open && !collected && worth >= this.parts.tune.collectMinUsd ? [{ kind: 'collect', venueId: call.venueId }] : [];
       }
       case 'PARTIAL':
-        return position.open ? [planExit({ venue: adapter.ref, position, fractionBps: call.fractionBps ?? 0, state })] : [];
+        return position.open ? [planExit({ venue: adapter.ref, position, fractionBps: call.fractionBps ?? 0, state, ...(await tradedThrough(adapter)) })] : [];
       case 'LEAVE':
-        return position.open ? [planFullExit({ venue: adapter.ref, position, state })] : [];
+        return position.open ? [planFullExit({ venue: adapter.ref, position, state, ...(await tradedThrough(adapter)) })] : [];
       case 'RE-ENTER': {
         const give = this.entryGive(s, call.venueId);
         if (give.length === 0) return [];
-        return planEntry({ venue: adapter.ref, state, wallet: s.wallet, give, feeReserveTinybar: this.parts.tune.feeReserveTinybar }).actions;
+        return planEntry({ venue: adapter.ref, state, wallet: s.wallet, give, feeReserveTinybar: this.parts.tune.feeReserveTinybar, ...(await tradedThrough(adapter)) }).actions;
       }
     }
   }
@@ -877,6 +961,21 @@ export class Agent {
     const { usdc, whbar } = NETWORKS[this.parts.network].tokens;
     const give: TokenAmount[] = [];
     const gap = target.changeUsd;
+    const adapter = s.adapters.find((a) => a.ref.id === venueId);
+    if (adapter instanceof TokenHoldingAdapter) {
+      // A held token is bought with the one money its trading pool pairs it with: USDC, or the book's own HBAR.
+      // Turning one into the other first would be a swap outside this venue, which no call allows.
+      if (adapter.money.isHbar) {
+        const usd = Math.min(gap, (Number(s.bookHbar) / TINYBAR) * s.hbarUsd);
+        if (usd < 0.01 || !(s.hbarUsd > 0)) return [];
+        const wanted = BigInt(Math.floor((usd / s.hbarUsd) * TINYBAR));
+        return [{ token: NATIVE, amount: wanted > s.bookHbar ? s.bookHbar : wanted }].filter((g) => g.amount > 0n);
+      }
+      const usd = Math.min(gap, Number(s.idleUsdc) / 1e6);
+      if (usd < 0.01) return [];
+      const amount = usdcAmount(this.parts.network, usd).amount;
+      return [{ token: usdc, amount: amount > s.idleUsdc ? s.idleUsdc : amount }];
+    }
     const idleUsd = Number(s.idleUsdc) / 1e6;
     const hbarUsd = ref.tokens.includes(whbar) ? (Number(s.bookHbar) / TINYBAR) * s.hbarUsd : 0;
     const hasUsdc = ref.tokens.includes(usdc);
@@ -970,7 +1069,7 @@ export class Agent {
       return;
     }
     const feeReserveTinybar = this.parts.tune.feeReserveTinybar;
-    const plan = planEntry({ venue: adapter.ref, state, wallet: s.wallet, give, feeReserveTinybar });
+    const plan = planEntry({ venue: adapter.ref, state, wallet: s.wallet, give, feeReserveTinybar, ...(await tradedThrough(adapter)) });
     for (const n of plan.notes) this.note(n);
     // Both steps are put to the leash before the first is sent, so a swap is never left without its enter.
     const ctx = this.guardCtx(s);
@@ -981,7 +1080,7 @@ export class Agent {
         return;
       }
     }
-    if (!plan.swap) {
+    if (!plan.swap || !(adapter instanceof SaucerV2Adapter)) {
       await run(plan.enter);
       return;
     }
@@ -1094,6 +1193,49 @@ export class Agent {
     };
   }
 }
+
+/** The pool quote a held token's plans need: the pool it is bought and sold through. A pool needs none. */
+async function tradedThrough(adapter: AgentAdapter): Promise<{ tradedThrough?: PoolQuote }> {
+  return adapter instanceof TokenHoldingAdapter ? { tradedThrough: await adapter.poolQuote() } : {};
+}
+
+/** The price and fee of every liquidity pool read this round, for the loss stop's sales. */
+function poolQuotes(s: Situation): PoolQuote[] {
+  const out: PoolQuote[] = [];
+  s.adapters.forEach((a, i) => {
+    const pool = s.states[i]?.pool;
+    if (!(a instanceof SaucerV2Adapter) || !pool || a.ref.tokens.length !== 2) return;
+    out.push({ venueId: a.ref.id, token0: a.ref.tokens[0]!, token1: a.ref.tokens[1]!, sqrtPriceX96: pool.sqrtPriceX96, feePips: pool.feePips });
+  });
+  return out;
+}
+
+/** When nothing at all changed, the model is still asked this often, in hours. */
+export const QUIET_RECHECK_HOURS = 6;
+
+// Fees of going into a venue and coming out again, as measured on Hedera testnet in December 2026, in HBAR.
+// A pool: a swap, an allowance, the position and SaucerSwap's fee for a new position, then the exit. A held
+// token: a swap in and a swap out, each with its allowance.
+const POOL_ROUND_TRIP_HBAR = 3.5 + 1.6;
+const TOKEN_ROUND_TRIP_HBAR = 1.3 + 1.3;
+
+/** What going into a venue with `usd` and out again costs: network and venue fees, and the pool's swap fee on what is swapped. */
+function moveCostUsd(s: Situation, kind: string, usd: number): number {
+  const rate = s.networkHbarUsd ?? s.hbarUsd;
+  const feeHbar = kind === 'token-holding' ? TOKEN_ROUND_TRIP_HBAR : POOL_ROUND_TRIP_HBAR;
+  // A pool entry swaps about half; a held token is swapped whole, in and out. At the default 0.3% a swap.
+  const swapped = kind === 'token-holding' ? 2 * usd : usd / 2;
+  return feeHbar * rate + swapped * 0.003;
+}
+
+/** The dollars that sit idle and free to place: the account's USDC and the book's own HBAR. */
+function idleUsdOf(s: Situation): number {
+  return Number(s.idleUsdc) / 1e6 + (Number(s.bookHbar) / TINYBAR) * s.hbarUsd;
+}
+
+const roomOf = (placements: PlacementView[], venueId: string): number => placements.find((p) => p.venueId === venueId)?.roomUsd ?? 0;
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+const round4 = (n: number): number => Math.round(n * 10_000) / 10_000;
 
 function withDrill(msg: LogMessage): LogMessage {
   switch (msg.type) {

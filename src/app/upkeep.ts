@@ -39,7 +39,7 @@ export class Upkeep {
   /** The book as it stands: the open positions, the idle USDC and the HBAR that belongs to the book. */
   book(s: Situation, positions: PositionState[] = s.positions): Book {
     const { usdc, whbar } = NETWORKS[this.agent.parts.network].tokens;
-    const pairs = Object.fromEntries(s.refs.map((r) => [r.id, { token0: r.tokens[0]!, token1: r.tokens[1]! }]));
+    const pairs = Object.fromEntries(s.refs.filter((r) => r.tokens.length === 2).map((r) => [r.id, { token0: r.tokens[0]!, token1: r.tokens[1]! }]));
     return bookFromPositions(
       positions,
       pairs,
