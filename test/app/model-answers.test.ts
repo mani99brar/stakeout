@@ -124,9 +124,12 @@ describe("the model's answers on record", () => {
     h.model({ venues: [ENTER, { venueId: HOLDING, word: 'RE-ENTER', kind: 'allocation', reason: 'Room is there.', evidence: [] }] });
     const report = await h.round();
     expect(h.position().open).toBe(false);
-    expect(report.notes).toContain(`the model gave no usable word for ${HOLDING}: nothing is entered this round`);
+    // The pool's RE-ENTER asks for the deep review, which gives the same answer and so no word for the token.
+    expect(report.notes).toContain(`the deep review gave no word for ${HOLDING}: nothing is entered this round`);
     const records = recordsOf(h);
-    expect(records.map((r) => `${r.venueId} ${r.word} ${r.outcome}`).sort()).toEqual([`${h.venueId} RE-ENTER answered`, `${HOLDING} RE-ENTER refused`].sort());
+    expect(records.map((r) => `${r.check} ${r.venueId} ${r.word} ${r.outcome}`).sort()).toEqual(
+      ['quick', 'deep'].flatMap((check) => [`${check} ${h.venueId} RE-ENTER answered`, `${check} ${HOLDING} RE-ENTER refused`]).sort(),
+    );
   });
 
   it('a dry run prints the answers and writes nothing', async () => {

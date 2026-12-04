@@ -15,8 +15,8 @@ decision: staying earns fees and carries the risk, leaving earns nothing and car
    speaks, the model is not asked. Otherwise the model is asked at once on an unusual signal or when
    something it weighs changes, at most hourly if only scores or the money placed moved, and every six hours
    when nothing changed (details in [docs/runbook.md](docs/runbook.md), section 5). A quick check runs on the
-   `STAKEOUT_SCREEN_MODEL` model; a deep review, when the quick check asks for one, on the active version's
-   model. In one call the model answers every venue the leash allows with one of four words: STAY, PARTIAL,
+   `STAKEOUT_SCREEN_MODEL` model; a deep review, when the quick check asks for one or says RE-ENTER for any
+   venue, on the active version's model. Money goes in only on the deep review's RE-ENTER. In one call the model answers every venue the leash allows with one of four words: STAY, PARTIAL,
    LEAVE, RE-ENTER. It follows the owner's written policy.
 4. **Say it.** The call goes on a Hedera Consensus Service topic in plain words, with evidence links.
 5. **Move.** Seconds later a fixed action module builds the transactions that call allows. The model never

@@ -146,6 +146,8 @@ export function makeHarness(opts: HarnessOptions = {}) {
   const readers = makeReaders('testnet', { http: net.http, now: () => net.clock.now });
 
   // ----- the model: what the CLI prints -----
+  const entersOn = (a: ModelAnswer): boolean =>
+    a.needsDeepReview !== true && a.unavailable !== true && (a.word === 'RE-ENTER' || (Array.isArray(a.venues) && (a.venues as ModelAnswer[]).some((v) => v.word === 'RE-ENTER')));
   const answers: ModelAnswer[] = [];
   const asked: string[] = [];
   const runner: NonNullable<Parts['brain']['runner']> = async (req) => {
@@ -276,8 +278,16 @@ export function makeHarness(opts: HarnessOptions = {}) {
       await ownerLog.publish({ v: 1, type: 'leash', leash: { ...leash, ...over } });
       h.advance(1000);
     },
-    /** What the model's CLI will print next. */
+    /**
+     * What the model's CLI will print next. A quick check that says RE-ENTER without asking for a deep
+     * review is always followed by one, which code asks for; here the deep review gives the same answer.
+     * Use `checks` to set the two answers apart.
+     */
     model(...next: ModelAnswer[]): void {
+      for (const a of next) answers.push(...(entersOn(a) ? [a, a] : [a]));
+    },
+    /** Exactly these answers, in order: each quick check and each deep review given on its own. */
+    checks(...next: ModelAnswer[]): void {
       answers.push(...next);
     },
     /** A labelled drill for the next rounds: a graded profile, and findings if any. */

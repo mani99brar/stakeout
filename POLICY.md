@@ -60,6 +60,8 @@ every venue was read, the wait set in the thresholds has passed since money last
 than price, the venue had fewer than two entries in the last day after its first, no pool position is open
 there, the move is at least the smallest move, and the model gave a usable word for every venue it was
 shown. **(draft)**
+A quick check's RE-ENTER moves no money by itself: the deep review is always asked, money goes in only where
+it says RE-ENTER, and when it gives no word nothing goes in. **(draft)**
 
 **Where money goes after a move.** The agent picks among the venues the leash allows, by grade. If none
 qualifies, the money waits as USDC in its own account. **(ruling)** As built, the model names the venue and

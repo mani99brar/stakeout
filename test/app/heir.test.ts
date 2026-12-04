@@ -16,7 +16,7 @@ describe('an heir on trial', () => {
     );
     await h.signLeash();
     h.drill('B');
-    h.model(ENTER); // the live quick check; the run starts at the end of this round, in the hourly step
+    h.model(ENTER); // the live quick check and the deep review it asks for; the run starts at the end of this round, in the hourly step
     const first = await h.round();
     const started = first.notes.find((n) => n.includes('ghost run'))!;
     expect(started).toContain(candidate.hash.slice(0, 12));
@@ -28,7 +28,7 @@ describe('an heir on trial', () => {
     h.model({ reason: 'Nothing unusual (live).' }, { reason: 'Nothing unusual (candidate).' });
     const second = await h.round();
     expect(second.modelCalls).toBe(2);
-    expect(h.asked.length).toBe(3);
+    expect(h.asked.length).toBe(4);
     const ghostCalls = (await h.messages()).filter((m) => m.type === 'call' && m.call.reason.includes('candidate'));
     // A ghost's answer is never a call of the agent: it moves nothing and takes no call number.
     expect(ghostCalls).toEqual([]);

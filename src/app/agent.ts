@@ -1076,6 +1076,12 @@ export class Agent {
     if (decision.needsDeepReview) {
       mode = 'review';
       decision = await brain.review(input);
+    } else if (wordsOf(decision).some((d) => d.word === 'RE-ENTER' && d.decidedBy.by === 'model')) {
+      // Money goes in only on the deep review's word: a quick check's RE-ENTER always asks for it.
+      const enters = wordsOf(decision).filter((d) => d.word === 'RE-ENTER' && d.decidedBy.by === 'model').map((d) => d.venueId);
+      this.note(`the quick check said RE-ENTER for ${enters.join(', ')}: the deep review decides every entry`);
+      mode = 'review';
+      decision = this.withDeepReview(decision, await brain.review(input), placements.map((p) => p.venueId));
     }
     // Every start of the model's CLI counts, a second try inside one check included; a check that never
     // reached the model counts nothing.
@@ -1354,6 +1360,31 @@ export class Agent {
     // and the model is asked afresh rather than acting on a call made for an earlier moment.
     this.note(`call #${landed.call.seq} reached the log late; nothing moved under it, and this round decides again`);
     this.state.lastModelPrint = undefined;
+  }
+
+  /**
+   * The answer to act on when a quick check said RE-ENTER and the deep review was asked. A RE-ENTER stands
+   * only where the deep review said it, and only on a deep review that gave a word for every venue shown. A
+   * LEAVE or PARTIAL of the quick check stands as it would have without the review; for every other venue
+   * the deep review's word decides. When the deep review gave no word, nothing is entered.
+   */
+  private withDeepReview(quick: BrainDecision, deep: BrainDecision, shown: string[]): BrainDecision {
+    const deepWords = new Map(wordsOf(deep).filter((d) => d.decidedBy.by === 'model').map((d) => [d.venueId, d]));
+    const whole = shown.every((id) => deepWords.has(id));
+    if (deepWords.size === 0) this.note('the deep review gave no word: nothing is entered, and the quick check\'s other words stand');
+    else if (!whole) this.note(`the deep review gave no word for ${shown.filter((id) => !deepWords.has(id)).join(', ')}: nothing is entered this round`);
+    const merged = wordsOf(quick).map((q): BrainDecision => {
+      if (q.decidedBy.by === 'model' && (q.word === 'LEAVE' || q.word === 'PARTIAL')) return q;
+      const d = deepWords.get(q.venueId);
+      const word = d ?? q;
+      if (word.word !== 'RE-ENTER') return word;
+      if (d && whole) return d;
+      const { fractionBps: _drop, ...rest } = word;
+      return { ...rest, word: 'STAY', reason: `${word.reason} (no entry: the deep review did not say RE-ENTER here)` };
+    });
+    // Venues the deep review answered that the quick check did not.
+    for (const [id, d] of deepWords) if (!merged.some((m) => m.venueId === id)) merged.push(d.word === 'RE-ENTER' && !whole ? { ...d, word: 'STAY' } : d);
+    return { ...(deepWords.size > 0 ? deep : quick), perVenue: merged };
   }
 
   // ---------- paying for a move before it starts ----------
@@ -1760,6 +1791,11 @@ function poolQuotes(s: Situation): PoolQuote[] {
     out.push({ venueId: a.ref.id, token0: a.ref.tokens[0]!, token1: a.ref.tokens[1]!, sqrtPriceX96: pool.sqrtPriceX96, feePips: pool.feePips });
   });
   return out;
+}
+
+/** The words of an answer, one per venue. */
+function wordsOf(decision: BrainDecision): BrainDecision[] {
+  return decision.perVenue ?? [decision];
 }
 
 /** When nothing at all changed, the model is still asked this often, in hours. */

@@ -251,7 +251,7 @@ What it costs to run:
 - A market: about 0.3 HBAR to open and settle, plus the reward the agent puts in, which is never more
   than `STAKEOUT_MAX_REWARD_USD`.
 - The model: a quiet round asks nothing. Otherwise one quick check, and a deep review only when the
-  quick check asks for one. How often it is asked is in section 5.
+  quick check asks for one or says RE-ENTER. How often it is asked is in section 5.
 
 On mainnet every extra part is off unless you name it in `STAKEOUT_FEATURES`: `market`, `heir`, `shop`,
 `leash-requests`.
