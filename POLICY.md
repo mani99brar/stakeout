@@ -111,7 +111,8 @@ caps it. **(ruling)**
 - If a send's fate is unknown and money may have moved with no receipt, the agent holds every money move,
   the loss stop included, says so on the log and waits for the owner. **(draft)**
 - The owner's orders are public, labelled messages: exit-only, re-arm, the policy's fingerprint, resolved
-  (ends a hold), a bypass of a waiting period, and the early end of a market's challenge period. **(draft)**
+  (ends a hold), a bypass of a waiting period, the early end of a market's challenge period, and an order
+  to draft an heir now. **(draft)**
 - The owner may end a waiting period early. Every such bypass is a labelled message on the public log. **(ruling)**
 
 ## 6. The heir
@@ -119,6 +120,8 @@ caps it. **(ruling)**
 - Only the agent's judgement may change this way: its prompt, its thresholds and its model. Keys, the leash and
   these rules never do. **(ruling)**
 - The agent writes a new version from its own misses and false alarms. **(ruling)**
+- It drafts at most once a day, when its record holds new scored calls, or when the owner orders a draft on
+  the public log. An order skips the wait and nothing else. **(ruling)**
 - The new version runs as a ghost beside the live one for six hours, logging every decision on the public log.
   The comparison is posted, a four-hour challenge period follows, and the better version takes over. **(ruling)**
 
