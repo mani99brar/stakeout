@@ -30,7 +30,7 @@ import {
 } from '../../src/log/book-lines.js';
 import { Books, statementLine, summaryOf, totalsByLine, totalsOf } from '../../src/log/books.js';
 import { teamWallets } from '../../src/log/team-wallets.js';
-import { TxFailed, VenueRefused } from '../../src/venues/ports.js';
+import { TxFailed, VenueRefused, type ChainReader } from '../../src/venues/ports.js';
 
 const { usdc: USDC, whbar: WHBAR } = NETWORKS.mainnet.tokens;
 // The other dollar token of the mainnet dollar-to-dollar pool (6 decimals), as the pool itself lists it.
@@ -186,6 +186,9 @@ describe('one HBAR price', () => {
     const mirror = { get: async (path: string): Promise<unknown> => (asked.push(path), reply) };
     expect(await readNetworkHbarUsd(mirror)).toBeCloseTo(0.0500927, 7);
     expect(asked).toEqual(['/api/v1/network/exchangerate']);
+    // The venues' chain reader fits as well as the log's mirror: both answer a path with the reply.
+    const chain: Pick<ChainReader, 'get'> = { get: async <T>(): Promise<T> => reply as T };
+    expect(await readNetworkHbarUsd(chain)).toBeCloseTo(0.0500927, 7);
   });
 
   it('is not known when the mirror node does not answer or gives no rate', async () => {

@@ -98,7 +98,12 @@ export interface BooksSummary {
   salesUsd: number;
   /** The part of revenue that came from pool fees. Their payers are the pools' traders, who are not counted one by one. */
   poolFeesUsd: number;
-  /** How many different accounts paid for a sale. Team wallets and payers that could not be told from the team are not among them. */
+  /**
+   * How many different accounts paid for a sale. Team wallets and payers that could not be told from
+   * the team are not among them. Accounts are told apart by the id on the line: the shop writes the
+   * paying account's id as the public record of the payment gives it, so one account has one id. A
+   * line written by hand with the same account's address instead would count as a second payer.
+   */
   outsidePayers: number;
   /** Money that left the agent's account: every cost label. The same figure as the published totals. */
   costUsd: number;
