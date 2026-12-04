@@ -60,9 +60,15 @@ export class LogRecord {
     }
   }
 
-  /** The number the next call takes: one above the highest on the log. */
+  /**
+   * The number the next call takes: one above the highest on the log. A number that already has a receipt
+   * is spent too, even when its call never reached the log (an exit that went ahead of a slow log): a new
+   * call must not share a number with money that already moved.
+   */
   get nextCallSeq(): number {
-    return this.calls.reduce((max, c) => Math.max(max, c.call.seq), 0) + 1;
+    const said = this.calls.reduce((max, c) => Math.max(max, c.call.seq), 0);
+    const acted = this.receipts.reduce((max, r) => Math.max(max, r.callSeq), 0);
+    return Math.max(said, acted) + 1;
   }
 
   lastCalls(count: number): Call[] {
