@@ -833,7 +833,9 @@ export class Agent {
     switch (call.word) {
       case 'STAY': {
         const worth = this.upkeep.unclaimedUsd(s, position);
-        return position.open && worth >= this.parts.tune.collectMinUsd ? [{ kind: 'collect', venueId: call.venueId }] : [];
+        // Fees already collected this round are gone from the position, whatever the round's earlier read says.
+        const collected = this.report.moved.some((r) => r.action === 'collect' && r.venueId === call.venueId);
+        return position.open && !collected && worth >= this.parts.tune.collectMinUsd ? [{ kind: 'collect', venueId: call.venueId }] : [];
       }
       case 'PARTIAL':
         return position.open ? [planExit({ venue: adapter.ref, position, fractionBps: call.fractionBps ?? 0, state })] : [];

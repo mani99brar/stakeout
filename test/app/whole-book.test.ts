@@ -92,6 +92,19 @@ describe('a venue the leash no longer lists', () => {
   });
 });
 
+describe('the decimals of an idle token', () => {
+  it('are found by the same token id the wallet read uses', async () => {
+    const h = makeHarness({ usdc: 40_000_000n });
+    await h.signLeash();
+    h.drill('B');
+    h.model({});
+    await h.round();
+    const adapter = h.agent.venues.adapter(h.venueId)!;
+    expect(adapter.pool.tokens.map((t) => t.id)).toEqual([h.usdc, h.whbar]);
+    expect(adapter.pool.tokens.map((t) => t.id)).toEqual(adapter.ref.tokens);
+  });
+});
+
 describe('idle dollar tokens', () => {
   const USDC = '0.0.456858';
   const USDT0 = '0.0.10282787';
