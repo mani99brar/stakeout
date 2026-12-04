@@ -29,6 +29,12 @@ describe('which of the agent\'s transactions could have moved money', () => {
     expect(movedMoney(withTransfers([{ account: '0.0.7', amount: 5_000_000_000 }, { account: '0.0.802', amount: 203432 }, { account: AGENT, amount: -5_000_203_432 }]), AGENT)).toBe(true);
   });
 
+  it('counts a transfer of real size to a network fee account', () => {
+    const row = withTransfers([{ account: '0.0.7', amount: 19 }, { account: '0.0.802', amount: 5_000_203_432 }, { account: AGENT, amount: -5_000_203_451 }]);
+    expect(movedMoney(row, AGENT)).toBe(true);
+    expect(movedMoney(withTransfers([{ account: '0.0.98', amount: 5_000_000_000 }, { account: AGENT, amount: -5_000_000_000 }]), AGENT)).toBe(true);
+  });
+
   it('counts a transfer that moves a token or an NFT, or that the mirror node lists without its transfers', () => {
     expect(movedMoney({ ...first, token_transfers: [{ token_id: '0.0.5449', account: '0.0.5002', amount: 1 }] }, AGENT)).toBe(true);
     expect(movedMoney({ ...first, nft_transfers: [{ token_id: '0.0.1310436', serial_number: 1 }] }, AGENT)).toBe(true);
