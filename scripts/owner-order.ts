@@ -15,6 +15,11 @@
 //                                                  as a labelled bypass, on the log. The agent publishes the
 //                                                  answer only once both agree
 //   owner-order.ts end-ghost-run <run id> <note>   ends an heir's ghost run early
+//   owner-order.ts draft-heir <note>         asks the agent to draft the next version of its judgement at its
+//                                            next hourly pass, without the day's wait or the count of scored
+//                                            calls. Each order is applied once; with no scored call of the live
+//                                            version it is refused with a note. The draft only goes on trial:
+//                                            it takes the seat only through the public handover
 //   owner-order.ts state                     prints what is in force and signs nothing
 //
 //   STAKEOUT_NETWORK=mainnet STAKEOUT_CONFIRM_MAINNET=yes STAKEOUT_KEYRING_SERVICE=<service> \
@@ -32,8 +37,8 @@ import { ownerDesk, refuseOptions } from './owner-lib.js';
 
 refuseOptions(process.argv.slice(2));
 const [what, ...rest] = process.argv.slice(2);
-const usage = 'usage: owner-order.ts exit-only <note> | re-arm <note> | resolved <note> | policy | bypass <proposal id> <note> | end-market <question id> <note> | end-ghost-run <run id> <note> | state';
-if (!what || !['exit-only', 're-arm', 'resolved', 'policy', 'bypass', 'end-market', 'end-ghost-run', 'state'].includes(what)) throw new Error(usage);
+const usage = 'usage: owner-order.ts exit-only <note> | re-arm <note> | resolved <note> | draft-heir <note> | policy | bypass <proposal id> <note> | end-market <question id> <note> | end-ghost-run <run id> <note> | state';
+if (!what || !['exit-only', 're-arm', 'resolved', 'draft-heir', 'policy', 'bypass', 'end-market', 'end-ghost-run', 'state'].includes(what)) throw new Error(usage);
 
 const desk = await ownerDesk();
 try {
@@ -45,7 +50,7 @@ try {
     if (what === 'policy') {
       const { hash } = readPolicy(process.env);
       msg = { v: 1, type: 'policy', hash, at };
-    } else if (what === 'exit-only' || what === 're-arm' || what === 'resolved') {
+    } else if (what === 'exit-only' || what === 're-arm' || what === 'resolved' || what === 'draft-heir') {
       const note = rest.join(' ');
       if (!note) throw new Error(usage);
       msg = { v: 1, type: 'approval', what, note, at };

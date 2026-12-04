@@ -30,6 +30,7 @@ The owner's orders, each a labelled message on the public log (`npx tsx scripts/
 | `bypass <proposal id> <note>` | Lets a waiting proposal through before its challenge period ends. |
 | `end-market <question id> <note>` | Ends a market answer's challenge period, on the contract and on the log. |
 | `end-ghost-run <run id> <note>` | Ends an heir's ghost run early. |
+| `draft-heir <note>` | The agent drafts its heir at its next hourly pass, without the day's wait; applied once. |
 | `state` | Prints what is in force. Signs nothing. |
 
 Two settings of note (the rest are in the runbook, section 4): `STAKEOUT_SCREEN_MODEL` picks the model of
