@@ -144,6 +144,9 @@ export class Agent {
   // Why the watchers that compare two looks have no earlier look on record, when they have none; said once, at
   // the first round, since their first look then only sets the baselines.
   private baselineGap: string | null = null;
+  // The latest moves this process made, kept beside the log's receipts: a receipt that could not be published
+  // is still the agent's own move, and the watchers must not report it as someone else's.
+  private readonly movedHere: ActionReceipt[] = [];
   private done: FileDoneLedger | Set<string> | null = null;
   private module: ActionModule | null = null;
   private moduleFor = '';
@@ -552,9 +555,9 @@ export class Agent {
   }
 
   /**
-   * The agent's own moves, which the watchers leave out or name as the agent's: every receipt on the log, the receipts
-   * of an exit whose call is still on its way to the log, and a send whose receipt is not on the log yet (its
-   * fate unknown, or held), from the time it went out. Each names the pool account it went through where the
+   * The agent's own moves, which the watchers leave out: every receipt on the log, every move this process made
+   * (its receipt published or not), the receipts of an exit whose call is still on its way to the log, and a
+   * send whose receipt is not on the log yet (its fate unknown, or held), from the time it went out. Each names the pool account it went through where the
    * venue is known, so that a buy of a held token counts for the pool it trades through. A fee collection
    * moves no price and only fees, so it is not one.
    */
@@ -564,7 +567,7 @@ export class Agent {
       const pool = ref?.kind === 'saucerswap-v2-pool' ? ref.contract : ref?.tradingPool?.contract;
       return { venueId, at, ...(pool ? { pool } : {}) };
     };
-    const moves: OwnMove[] = [...this.record.receipts, ...(this.pendingReport?.receipts ?? [])].filter((r) => r.action !== 'collect').map((r) => move(r.venueId, r.consensusAt));
+    const moves: OwnMove[] = [...this.record.receipts, ...(this.pendingReport?.receipts ?? []), ...this.movedHere].filter((r) => r.action !== 'collect').map((r) => move(r.venueId, r.consensusAt));
     if (this.state.unsettled) moves.push(move(this.state.unsettled.venueId, this.state.unsettled.since));
     if (this.state.held) moves.push(move(this.state.held.venueId, this.state.held.since));
     return moves;
@@ -1850,6 +1853,8 @@ export class Agent {
 
   private async afterMove(s: Situation, receipt: ActionReceipt, publishNow = true, under?: Call): Promise<void> {
     this.report.moved.push(receipt);
+    this.movedHere.push(receipt);
+    this.movedHere.splice(0, Math.max(0, this.movedHere.length - 50));
     this.state.ownMove = true;
     // HBAR that came out of a position belongs to the book; HBAR that went into one leaves it.
     const venueFee = (receipt as { venueFee?: TokenAmount }).venueFee;
