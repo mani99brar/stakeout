@@ -20,10 +20,17 @@ export interface CaseOutcome {
   estimate: boolean; // true when the figures are worked out from prices, not read from the agent's own books
 }
 
-/** Returns the outcome of a case, or null if it is not known yet. A case with no outcome is left out. */
-export type OutcomeSource = (trialCase: TrialCase) => Promise<CaseOutcome | null>;
+/**
+ * Returns the outcome of a case, or null if it is not known yet. A case with no outcome is left out. Where the
+ * agent held several venues, it returns one outcome for each, and each venue is scored once; an empty list
+ * counts as not known yet.
+ */
+export type OutcomeSource = (trialCase: TrialCase) => Promise<CaseOutcome | readonly CaseOutcome[] | null>;
 
-/** One version's answer to one case, with what then happened. `decision` is null if it gave no usable answer. */
+/**
+ * One version's answer to one case, with what then happened in one venue. A case where several venues were
+ * held gives one entry per venue, all with the same case id. `decision` is null if it gave no usable answer.
+ */
 export interface ScoreEntry {
   caseId: string;
   input: DecisionInput;
@@ -75,13 +82,17 @@ export function dollarsSaved(opts: DollarsSavedOptions = {}): Scorer {
   const noAnswer = opts.noAnswerPenaltyUsd ?? 5;
   return (entries) => {
     let total = 0;
+    const charged = new Set<string>(); // a case with several venues pays the no-answer penalty once
     for (const entry of entries) {
       const { before, after } = exposureAfter(entry);
       const o = entry.outcome;
       const gap = o.outPnlUsd - o.inPnlUsd; // what being out was worth, compared with the ghost
       total += (1 - after) * gap - Math.abs(after - before) * o.moveCostUsd;
       if (after < before && gap <= 0) total -= falseAlarm;
-      if (entry.decision === null) total -= noAnswer;
+      if (entry.decision === null && !charged.has(entry.caseId)) {
+        charged.add(entry.caseId);
+        total -= noAnswer;
+      }
     }
     return Math.round(total * 100) / 100;
   };
@@ -145,17 +156,23 @@ export async function compareVersions(opts: CompareOptions): Promise<Comparison>
       leftOut.push({ id: c.id, why: `the live answer came from a plain rule (${c.live.decidedBy.rule}), not from the version` });
       continue;
     }
-    const outcome = await opts.outcomes(c);
-    if (outcome === null) {
+    const given = await opts.outcomes(c);
+    const outcomes: readonly CaseOutcome[] = given === null ? [] : 'venueId' in given ? [given] : given;
+    if (outcomes.length === 0) {
       leftOut.push({ id: c.id, why: 'the outcome is not known yet' });
       pending.push(c.id);
       continue;
     }
-    for (const n of [outcome.inPnlUsd, outcome.outPnlUsd, outcome.moveCostUsd]) {
-      if (!Number.isFinite(n)) throw new Error(`case ${c.id} has an outcome that is not a number`);
+    const venues = new Set<string>();
+    for (const outcome of outcomes) {
+      if (venues.has(outcome.venueId)) throw new Error(`case ${c.id} has two outcomes for ${outcome.venueId}; each venue is scored once`);
+      venues.add(outcome.venueId);
+      for (const n of [outcome.inPnlUsd, outcome.outPnlUsd, outcome.moveCostUsd]) {
+        if (!Number.isFinite(n)) throw new Error(`case ${c.id} has an outcome that is not a number`);
+      }
     }
     counted.push(c);
-    from.push({ caseId: c.id, input: c.input, decision: c.live, outcome });
+    for (const outcome of outcomes) from.push({ caseId: c.id, input: c.input, decision: c.live, outcome });
     // A candidate that fell back to a rule gave no judgement of its own; that counts as no answer, so a
     // version cannot duck a hard case by failing to answer it.
     const own = c.candidate?.decidedBy.by === 'model' ? c.candidate : null;
@@ -163,7 +180,7 @@ export async function compareVersions(opts: CompareOptions): Promise<Comparison>
       const rule = c.candidate?.decidedBy.by === 'rule' ? c.candidate.decidedBy.rule : null;
       unanswered.push({ id: c.id, why: rule !== null ? `it fell back to a plain rule (${rule})` : (c.candidateFault ?? 'no answer recorded') });
     }
-    to.push({ caseId: c.id, input: c.input, decision: own, outcome });
+    for (const outcome of outcomes) to.push({ caseId: c.id, input: c.input, decision: own, outcome });
   }
 
   const scoreFrom = await scorer(from);

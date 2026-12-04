@@ -44,28 +44,8 @@ export class HeirFlow {
     return this.cycle;
   }
 
-  /**
-   * What happened after a case, for the comparison. The figures are an estimate from prices: the venue's
-   * position left alone against the same money taken out, over the time since the case.
-   */
-  private async outcome(input: DecisionInput): Promise<CaseOutcome | null> {
-    const s = this.latest;
-    if (!s) return null;
-    const hours = (Date.parse(s.at) - Date.parse(input.now)) / 3_600_000;
-    if (!(hours > 0)) return null;
-    const held = input.positions.find((p) => p.open);
-    if (!held) return null;
-    const now = s.positions.find((p) => p.venueId === held.venueId);
-    const inPnlUsd = now?.open ? now.valueUsd - held.valueUsd : 0;
-    return {
-      venueId: held.venueId,
-      inPnlUsd,
-      outPnlUsd: 0,
-      moveCostUsd: 0.25,
-      horizonHours: hours,
-      basis: `The position's dollar value then and now, read from the pool; ${hours.toFixed(2)} hours apart.`,
-      estimate: true,
-    };
+  private async outcome(input: DecisionInput): Promise<CaseOutcome[] | null> {
+    return this.latest ? outcomesSince(input, this.latest) : null;
   }
 
   async saw(input: DecisionInput, decision: Decision, mode: 'screen' | 'review'): Promise<void> {
@@ -126,4 +106,28 @@ export class HeirFlow {
   get phase(): string {
     return this.cycle?.where ?? 'idle';
   }
+}
+
+/**
+ * What happened after a case, for the comparison: one outcome for every venue the agent held at the case,
+ * each venue once. The figures are an estimate from prices: each position left alone against the same money
+ * taken out, over the time since the case. Null while nothing can be said yet.
+ */
+export function outcomesSince(input: DecisionInput, latest: Pick<Situation, 'at' | 'positions'>): CaseOutcome[] | null {
+  const hours = (Date.parse(latest.at) - Date.parse(input.now)) / 3_600_000;
+  if (!(hours > 0)) return null;
+  const held = input.positions.filter((p, i, all) => p.open && all.findIndex((q) => q.venueId === p.venueId) === i);
+  if (held.length === 0) return null;
+  return held.map((then) => {
+    const now = latest.positions.find((p) => p.venueId === then.venueId);
+    return {
+      venueId: then.venueId,
+      inPnlUsd: now?.open ? now.valueUsd - then.valueUsd : 0,
+      outPnlUsd: 0,
+      moveCostUsd: 0.25,
+      horizonHours: hours,
+      basis: `The position's dollar value then and now, read from the venue; ${hours.toFixed(2)} hours apart.`,
+      estimate: true,
+    };
+  });
 }
