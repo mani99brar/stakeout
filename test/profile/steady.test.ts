@@ -264,17 +264,24 @@ describe('steadyGrade', () => {
     const p = scoreVenue(healthyPool(), T);
     const first = steadyGrade(undefined, p, T);
     expect(first.grade).toBe(gradeFor(p.weighted - 3, T));
-    const m = forMoney(p, steadyFromLetter(p.venue.id, 'C', at(-60)));
+    const m = forMoney(p, steadyGrade(steadyFromLetter(p.venue.id, 'C', new Date(Date.parse(p.at) - 3_600_000).toISOString()), p, T));
     expect(m.grade).toBe('C');
     expect(m.rawGrade).toBe(p.grade);
     expect(m.rawScores).toEqual(p.scores);
-    expect(m.weighted).toBe(p.weighted);
+    expect(m.rawWeighted).toBe(p.weighted);
+    // Money follows the steady scores: on a current read they are the read's own.
+    const followed = forMoney(p, first);
+    expect(followed.scores).toEqual(p.scores);
+    expect(followed.weighted).toBe(p.weighted);
     expect(m.summary).toContain(`Acting on grade C`);
     expect(m.summary).toContain(p.summary);
     expect(m.steady.venueId).toBe(`hedera:saucerswap-v2:${POOL}`);
     expect(() => forMoney(p, steadyFromLetter('hedera:token:' + USDC, 'C', at(-60)))).toThrow(/steady grade is for/);
+    // A carried-over state was not worked out from this read, and has no scores money could follow.
+    expect(() => forMoney(p, steadyFromLetter(p.venue.id, 'C', new Date(Date.parse(p.at) - 3_600_000).toISOString()))).toThrow(/worked out from the read at/);
     // A pool that is all but empty is D for money at once.
     const empty = scoreVenue(healthyPool({ pool: pool({ reserves: [{ tokenId: USDC, amount: 1_000_000n, frozen: false, kycRevoked: false, associated: true }, { tokenId: '0.0.1456986', amount: 100_000_000n, frozen: false, kycRevoked: false, associated: true }] }) }), T);
-    expect(forMoney(empty, steadyGrade(first, { ...empty, at: at(5) }, T)).grade).toBe('D');
+    const emptyLater = { ...empty, at: at(5) };
+    expect(forMoney(emptyLater, steadyGrade(first, emptyLater, T)).grade).toBe('D');
   });
 });

@@ -263,23 +263,28 @@ export function steadyGrade(previous: SteadyGrade | undefined, profile: RiskProf
 export type SteadiedProfile<P extends RiskProfile> = P & {
   rawGrade: Grade; // the letter this read alone gives
   rawScores: Scores; // the scores this read alone gives
+  rawWeighted?: number; // those combined, when the profile carries a weighted score: the score this read alone gives
   unsure: boolean; // a new finding is waiting to be judged
   steady: SteadyGrade;
 };
 
 /**
  * The profile to hand to everything that acts: the allocator, the leash check, the plain rules
- * and the model. Its `grade` is the steady letter and its `scores` are the ones money follows;
- * the raw letter, the raw scores and the full steady state ride along for the public record.
+ * and the model. Its `grade` is the steady letter and its `scores` (and `weighted`, when the
+ * profile has one) are the ones money follows; the raw letter, the raw scores and the full steady
+ * state ride along for the public record.
  */
 export function forMoney<P extends RiskProfile>(profile: P, steady: SteadyGrade): SteadiedProfile<P> {
   if (steady.venueId !== profile.venue.id) throw new Error(`forMoney: the steady grade is for ${steady.venueId}, the profile is for ${profile.venue.id}`);
+  // The state must have been worked out from this very read (by steadyGrade); a carried-over state has no scores to follow.
+  if (steady.at !== profile.at) throw new Error(`forMoney: the steady grade was worked out from the read at ${steady.at}, not from this read at ${profile.at}`);
   const same = steady.grade === profile.grade;
   const lead = same ? '' : `Acting on grade ${steady.grade}, in force since ${steady.since}; this read alone gives ${profile.grade}. ${steady.why} `;
   return {
     ...profile,
     grade: steady.grade,
     scores: steady.scores,
+    ...(typeof (profile as Partial<GradedProfile>).weighted === 'number' ? { weighted: steady.weighted, rawWeighted: (profile as Partial<GradedProfile>).weighted } : {}),
     summary: `${lead}${profile.summary}`,
     unsure: steady.unsure,
     rawGrade: profile.grade,
