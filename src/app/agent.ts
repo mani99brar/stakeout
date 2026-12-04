@@ -214,9 +214,11 @@ export class Agent {
     if (!s.leash) {
       this.note('no leash is in force: watching and publishing only, nothing moves');
     } else {
+      // A cut made this round counts in this round: it is applied before anything is planned or checked.
+      await this.upkeep.snapBacks(s);
+      this.report.leash = { version: s.leash.version, exitOnly: s.leash.exitOnly, via: s.leashVia };
       this.report.allocation = allocate({ leash: s.leash, profiles: s.profiles, positions: s.positions, capitalUsd: s.capitalUsd });
       this.report.entryChecks = this.entryChecks(s, this.report.allocation);
-      await this.upkeep.snapBacks(s);
       const ruled = await this.rulesFirst(s);
       const closed = ruled ? false : await this.market.closeDue(s);
       if (!ruled && !closed) {
@@ -651,8 +653,12 @@ export class Agent {
       this.note('an earlier call is still on its way to the log; nothing new is said until its fate is known');
       return [];
     }
+    const live = !this.parts.dryRun && this.parts.log !== null && this.parts.sender !== null;
+    // The round read the leash before it graded and asked the model, which takes time. An entry is said
+    // only under the leash that is in force now.
+    if (live && decision.word === 'RE-ENTER' && !(await this.leashStillStands(s, `the RE-ENTER for ${decision.venueId} is not said`))) return [];
     const call = this.buildCall(s, decision);
-    if (this.parts.dryRun || !this.parts.log || !this.parts.sender) {
+    if (!live || !this.parts.log || !this.parts.sender) {
       this.report.said.push({ v: 1, type: 'call', call });
       this.parts.say(`SAY ${describe({ v: 1, type: 'call', call })}`);
       const actions = await this.plan(s, call).catch((err: unknown) => {
@@ -675,6 +681,25 @@ export class Agent {
       return this.slowLog(s, call, decision, err.late);
     }
     return this.act(s, { call, ref });
+  }
+
+  /**
+   * Reads the leash again. True only when the leash the round planned under is still the one in force and
+   * it is not exit-only. A cut or the owner's order that landed since the round's read stops an entry here.
+   */
+  private async leashStillStands(s: Situation, otherwise: string): Promise<boolean> {
+    const { parts } = this;
+    if (parts.draftLeash || !parts.log || !parts.roles) return true;
+    let why: string;
+    try {
+      const now = (await readGovernance(parts.log, parts.roles, parts.challengePeriodMs)).leash?.leash;
+      if (now && now.network === parts.network && now.version === s.leash!.version && !now.exitOnly && !s.leash!.exitOnly) return true;
+      why = !now ? 'no leash is in force any more' : now.exitOnly || s.leash!.exitOnly ? 'the leash is exit-only' : `the leash in force is version ${now.version}, and the round planned under version ${s.leash!.version}`;
+    } catch (err) {
+      why = `the leash could not be read again (${err instanceof Error ? err.message : String(err)})`;
+    }
+    this.note(`${why}: ${otherwise}`);
+    return false;
   }
 
   /** SPEC rule 5: a slow log. */
@@ -905,6 +930,8 @@ export class Agent {
     for (const t of [...left, ...swapped.received]) offered.set(t.token, (offered.get(t.token) ?? 0n) + t.amount);
     const both = [...offered].map(([token, amount]) => ({ token, amount }));
     const second = planEnter({ venue: adapter.ref, state: freshState, wallet, give: both, feeReserveTinybar, ...(plan.range ? { range: plan.range } : {}) });
+    // The swap took a transaction's time. What it bought waits in the agent's own account if the leash changed meanwhile.
+    if (!(await this.leashStillStands(s, `the enter under call #${call.seq} is not sent`))) return;
     await run(second.enter);
   }
 

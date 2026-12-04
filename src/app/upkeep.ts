@@ -269,6 +269,8 @@ export class Upkeep {
     this.agent.note(`shortening the leash at once: ${why}`);
     try {
       await this.agent.publish({ v: 1, type: 'leash', leash: shorter });
+      // The shorter leash is the one the rest of this round runs under: its guard, its entries, its requests.
+      s.leash = shorter;
       state.snapBacks.push(cause);
       this.agent.save();
     } catch (err) {
