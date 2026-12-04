@@ -7,7 +7,7 @@ import type { PositionState, VenueRef } from '../types.js';
 import { EIP1967_IMPLEMENTATION_SLOT } from '../watch/contracts.js';
 import { parseVenueId } from '../watch/discover.js';
 import { decodeMirrorKey, type KeyShape } from '../watch/hedera-key.js';
-import { toBig } from '../watch/http.js';
+import { toBig, type Http } from '../watch/http.js';
 import { idFromLongZero, type Mirror, type MirrorToken } from '../watch/mirror.js';
 import { allowedSources, isNegative, itemsAbout, tidy, type OffchainItem, type OffchainSource } from '../watch/offchain.js';
 import { isDollarToken, knownToken, SAUCERSWAP_V2 } from '../watch/registry.js';
@@ -396,16 +396,19 @@ async function readTalk(r: Readers, words: string[], protocols: LlamaProtocol[],
   };
 }
 
+const readersHttp = (r: Readers): Set<Http> => new Set([r.mirror.http, r.saucer.http, r.llama.http]);
+
 const agoWords = (ms: number): string => (ms < 90 * 60_000 ? `${Math.max(1, Math.round(ms / 60_000))} minutes` : `${(ms / 3_600_000).toFixed(1)} hours`);
 
 /**
  * The inputs of this venue's read that are standing in from an earlier answer because their
  * source could not be read. Answers held for other venues (another pool's history) are left out.
  */
-function heldInputs(r: Readers, asked: Map<string, string>, nowMs: number): HeldInput[] {
+function heldInputs(r: Readers, asked: Map<string, string>, nowMs: number, began: Map<Http, number>): HeldInput[] {
   const out = new Map<string, HeldInput>();
-  for (const http of new Set([r.mirror.http, r.saucer.http, r.llama.http])) {
-    for (const h of http.heldNow()) {
+  for (const http of readersHttp(r)) {
+    // Only what stood in during this read: an answer held for an earlier read is not this one's.
+    for (const h of http.heldNow(began.get(http) ?? -Infinity)) {
       let what = asked.get(h.url);
       if (what === undefined) {
         if (h.url.startsWith(r.saucer.base) || h.url.startsWith('https://coins.llama.fi/')) continue; // another venue's
@@ -436,6 +439,7 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
   const steady = venue.tokens.every((id) => isDollarToken(venue.network, id));
   if ((venue.exposure === 'steady') !== steady) throw new Error(`venue ${venue.id} is marked "${venue.exposure}", but its tokens say ${steady ? 'steady' : 'moving'}`);
   const nowMs = (r.now ?? Date.now)();
+  const began = new Map([...readersHttp(r)].map((h) => [h, h.clock()] as const));
   const c = new Collector(r);
 
   let protocols: LlamaProtocol[] = [];
@@ -475,7 +479,7 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
   const words = [...new Set([...(isPool ? SAUCERSWAP_V2.talk : []), ...tokens.flatMap((t) => t.talkWords)])];
   const talk = await readTalk(r, words, allProtocols, hacks, nowMs);
   if (llamaDown) talk.sourcesDown = [...talk.sourcesDown, 'defillama-protocols'].sort();
-  const held = heldInputs(r, c.asked, nowMs);
+  const held = heldInputs(r, c.asked, nowMs, began);
 
   return {
     venue,

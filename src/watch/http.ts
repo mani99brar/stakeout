@@ -60,6 +60,7 @@ export interface RequestOptions {
 export interface HeldAnswer {
   url: string;
   fetchedAt: number; // when the server last gave it, epoch milliseconds
+  servedAt: number; // when it was last given out in place of a fresh answer, epoch milliseconds
   why: string; // what went wrong with the newer read
 }
 
@@ -145,10 +146,12 @@ export class Http {
 
   /**
    * Answers now in use that are older than their reuse time, because the server could not be read
-   * when they were asked for again. An entry leaves this list when the server answers.
+   * when they were asked for again. An entry leaves this list when the server answers. With
+   * `since`, only the answers given out at or after that time (by this reader's clock): a read
+   * that began then names what stood in for it, and not what stood in for an earlier read.
    */
-  heldNow(): HeldAnswer[] {
-    return [...this.held.values()];
+  heldNow(since = -Infinity): HeldAnswer[] {
+    return [...this.held.values()].filter((h) => h.servedAt >= since);
   }
 
   private async request(url: string, body: string | undefined, opts: RequestOptions): Promise<string> {
@@ -169,7 +172,7 @@ export class Http {
         this.held.delete(key);
         return undefined;
       }
-      this.held.set(key, { url, fetchedAt: old.at, why });
+      this.held.set(key, { url, fetchedAt: old.at, servedAt: this.now(), why });
       return old.text;
     };
     // HTTP 429 means wait: the whole host is left alone until the time it asked for has passed.

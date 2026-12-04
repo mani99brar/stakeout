@@ -106,7 +106,12 @@ describe('Http', () => {
     down = true;
     net.clock.now += 10 * 60_000; // past the 5-minute reuse time
     expect(await net.http.getJson(url)).toEqual([{ id: 1 }]);
-    expect(net.http.heldNow()).toEqual([{ url, fetchedAt, why: 'HTTP 503' }]);
+    expect(net.http.heldNow()).toEqual([{ url, fetchedAt, servedAt: net.clock.now, why: 'HTTP 503' }]);
+    // A read that begins later and does not ask for it (another venue's, say) is not told it was held,
+    // although the answer stays on the list until the server answers again.
+    net.clock.now += 1_000;
+    expect(net.http.heldNow(net.clock.now)).toEqual([]);
+    expect(net.http.heldNow()).toHaveLength(1);
     // A URL that just failed is not asked again at once.
     const asked = net.calls.length;
     expect(await net.http.getJson(url)).toEqual([{ id: 1 }]);
