@@ -326,8 +326,9 @@ what is in force and signs nothing (it still loads your key; `scripts/log-state.
 no key). `bypass <proposal id> "why"` lets a waiting proposal of the agent
 through before its challenge period ends, and `end-ghost-run <run id> "why"` ends an heir's ghost run
 early. `draft-heir "why"` has the agent draft its heir at its next hourly pass, without the day's wait or
-the count of scored calls; each order is applied once, and refused with a note while none of the live
-version's calls is scored. The draft only goes on trial.
+the count of scored calls; each order is applied once, and refused with a note, not kept for later, when it
+cannot be acted on (no leash, exit-only, a trial under way, an untried draft, or no scored call yet). The
+draft only goes on trial.
 
 ## 4. Settings
 

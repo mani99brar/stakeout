@@ -3,7 +3,7 @@
 // It reads the live version's calls from the public calls topic (the mirror node, no key), the books the agent
 // kept and the price series from the data folder, builds the record the agent would draft from, and prints it.
 // With --ask it makes one real call to the writer (the `claude` tool, on its own login) and keeps a valid
-// candidate in a scratch store under data/heir-try/ (never brains/). Nothing is signed or published.
+// candidate in a new scratch store under data/heir-try/ (never brains/). Nothing is signed or published.
 //
 // When the folder holds too few scored calls to draft from, --sample adds the smallest labelled sample on top:
 // each exit the agent kept a book for whose call the record left out, scored over the stretch of the price
@@ -11,7 +11,7 @@
 //
 // Usage: STAKEOUT_NETWORK=testnet npx tsx scripts/heir-try.ts <data folder> --agent 0.0.N [--brains <folder>] [--sample] [--ask] [--out <file>]
 //   --brains: the store whose active version made the calls, when it is not <data folder>/brains
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fromBigJson, readState } from '../src/app/local.js';
 import { NETWORKS, netFromEnv } from '../src/config.js';
@@ -72,7 +72,7 @@ for (const id of new Set(series.flatMap((p) => Object.keys(p.priceUsd)))) {
 }
 
 const now = new Date().toISOString();
-const built = buildTrackRecord({ live: live.config, calls, books, series, tokens, dollarToken: usdc, now });
+const built = buildTrackRecord({ live: live.config, calls, books, series, tokens, dollarToken: usdc, now, scoreDrills: network !== 'mainnet' });
 const mine = calls.filter((c) => isLiveVersionCall(c.call, live.config));
 console.log(`live version ${live.hash} (model ${live.model})`);
 console.log(`calls on the log by ${agent}: ${calls.length}; of the live version: ${mine.length}; books kept: ${books.length}; price points: ${series.length}`);
@@ -121,9 +121,10 @@ const result: Record<string, unknown> = {
 };
 
 if (flag('ask')) {
-  // A scratch store with a copy of the live version, so a candidate is kept the way the agent keeps one.
-  const root = resolve('data/heir-try/brains');
-  rmSync(root, { recursive: true, force: true });
+  // A fresh scratch store of its own with a copy of the live version, so a candidate is kept the way the agent
+  // keeps one. A new folder each time: nothing an agent uses is ever cleared or activated here.
+  mkdirSync(resolve('data/heir-try'), { recursive: true });
+  const root = mkdtempSync(resolve('data/heir-try/brains-'));
   const store = new BrainStore(root);
   const parent = store.putFirst({ promptTemplate: live.promptTemplate, thresholds: live.thresholds, model: live.model }, { createdAt: now, writtenBy: 'the owner', note: 'Scratch copy of the live version, for a try.' });
   store.activate(parent.hash);
