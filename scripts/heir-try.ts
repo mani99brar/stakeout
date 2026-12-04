@@ -3,13 +3,13 @@
 // It reads the live version's calls from the public calls topic (the mirror node, no key), the books the agent
 // kept and the price series from the data folder, builds the record the agent would draft from, and prints it.
 // With --ask it makes one real call to the writer (the `claude` tool, on its own login) and keeps a valid
-// candidate in a scratch store under data/heir-draft-try/ (never brains/). Nothing is signed or published.
+// candidate in a scratch store under data/heir-try/ (never brains/). Nothing is signed or published.
 //
 // When the folder holds too few scored calls to draft from, --sample adds the smallest labelled sample on top:
 // each exit the agent kept a book for whose call the record left out, scored over the stretch of the price
 // series the folder does hold, and marked SAMPLE in what the writer is shown.
 //
-// Usage: STAKEOUT_NETWORK=testnet npx tsx scripts/heir-draft-try.ts <data folder> --agent 0.0.N [--brains <folder>] [--sample] [--ask] [--out <file>]
+// Usage: STAKEOUT_NETWORK=testnet npx tsx scripts/heir-try.ts <data folder> --agent 0.0.N [--brains <folder>] [--sample] [--ask] [--out <file>]
 //   --brains: the store whose active version made the calls, when it is not <data folder>/brains
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -34,7 +34,7 @@ const value = (name: string): string | undefined => {
 const folder = args[0];
 const agent = value('agent');
 if (!folder || folder.startsWith('--') || !agent || !/^\d+\.\d+\.\d+$/.test(agent)) {
-  throw new Error('usage: heir-draft-try.ts <data folder> --agent 0.0.N [--sample] [--ask] [--out <file>]');
+  throw new Error('usage: heir-try.ts <data folder> --agent 0.0.N [--sample] [--ask] [--out <file>]');
 }
 const network = netFromEnv();
 const dir = resolve(folder);
@@ -106,7 +106,7 @@ if (flag('sample')) {
 const record = { ...built.record, outcomes: [...built.record.outcomes, ...sample] };
 const policy = readFileSync(resolve('POLICY.md'), 'utf8');
 
-const out = resolve(value('out') ?? 'data/heir-draft-try/result.json');
+const out = resolve(value('out') ?? 'data/heir-try/result.json');
 mkdirSync(join(out, '..'), { recursive: true });
 const result: Record<string, unknown> = {
   at: now,
@@ -122,7 +122,7 @@ const result: Record<string, unknown> = {
 
 if (flag('ask')) {
   // A scratch store with a copy of the live version, so a candidate is kept the way the agent keeps one.
-  const root = resolve('data/heir-draft-try/brains');
+  const root = resolve('data/heir-try/brains');
   rmSync(root, { recursive: true, force: true });
   const store = new BrainStore(root);
   const parent = store.putFirst({ promptTemplate: live.promptTemplate, thresholds: live.thresholds, model: live.model }, { createdAt: now, writtenBy: 'the owner', note: 'Scratch copy of the live version, for a try.' });

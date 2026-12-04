@@ -19,7 +19,7 @@ import { type BuiltRecord, buildTrackRecord, recordCounts } from '../heir/record
 import { BrainStore, type StoredVersion } from '../heir/store.js';
 import { writeCandidate } from '../heir/writer.js';
 import { proposalStanding } from '../log/governance.js';
-import type { Decision, DecisionInput, HeirDraftRecord, ProposalState } from '../types.js';
+import type { Decision, DecisionInput, CandidateRecord, ProposalState } from '../types.js';
 import type { Agent, Situation } from './agent.js';
 import type { Parts } from './parts.js';
 
@@ -93,11 +93,19 @@ export class HeirFlow {
    * Nothing here moves money; the draft is only kept and announced. A dry run drafts nothing.
    */
   async draftNext(s: Situation): Promise<void> {
-    const { parts, state } = this.agent;
     this.latest = s;
     const cycle = this.cycleNow();
     if (!cycle) return;
-    const d = (state.heirDraft ??= { since: s.at });
+    try {
+      await this.draftWith(s, cycle);
+    } catch (err) {
+      this.agent.note(`heir: no draft this pass: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private async draftWith(s: Situation, cycle: HeirCycle): Promise<void> {
+    const { parts, state } = this.agent;
+    const d = (state.ownDrafts ??= { since: s.at });
     if (d.unannounced && !(await this.announce(s))) return;
 
     // The owner's orders since the agent began keeping drafts, not yet applied. Several count as one.
@@ -131,7 +139,7 @@ export class HeirFlow {
       return;
     }
 
-    const due = Date.parse(d.lastAt ?? d.since) + LIMITS.heirDraftEveryHours * parts.tune.hourlyMs;
+    const due = Date.parse(d.lastAt ?? d.since) + LIMITS.heirWriteEveryHours * parts.tune.hourlyMs;
     if (Date.parse(s.at) < due) return;
     const scored = built.record.outcomes;
     if (scored.length < LIMITS.heirMinScoredCalls) return;
@@ -169,7 +177,7 @@ export class HeirFlow {
   private async draft(s: Situation, store: BrainStore, live: StoredVersion, built: BuiltRecord, order?: number): Promise<void> {
     const { agent } = this;
     const { parts, state } = agent;
-    const d = state.heirDraft!;
+    const d = state.ownDrafts!;
     d.lastAt = s.at;
     d.lastRecord = built.fingerprint;
     agent.save();
@@ -216,7 +224,7 @@ export class HeirFlow {
   /** Says on the public log that a draft was kept. True once it is there; tried again at the next pass otherwise. */
   private async announce(s: Situation): Promise<boolean> {
     const { agent } = this;
-    const d = agent.state.heirDraft;
+    const d = agent.state.ownDrafts;
     const pending = d?.unannounced;
     if (!d || !pending) return true;
     const store = new BrainStore(agent.parts.brainsDir);
@@ -236,11 +244,11 @@ export class HeirFlow {
       agent.note(`heir: the kept draft ${pending.hash.slice(0, 12)} has no parent in the store and is not announced`);
       return true;
     }
-    const record: HeirDraftRecord = pending.record;
+    const record: CandidateRecord = pending.record;
     try {
       await agent.publish({
         v: 1,
-        type: 'heir-draft',
+        type: 'heir-candidate',
         version: draft.config,
         parent: parent.config,
         why: pending.why.length > 1500 ? pending.why.slice(0, 1497) + '...' : pending.why,
@@ -266,7 +274,7 @@ export class HeirFlow {
     const live = store.activeHash();
     for (const hash of store.list()) {
       if (hash === live || this.agent.state.heirTried.includes(hash)) continue;
-      if (this.agent.state.heirDraft?.unannounced?.hash === hash) continue; // a draft is tried only once it is public
+      if (this.agent.state.ownDrafts?.unannounced?.hash === hash) continue; // a draft is tried only once it is public
       let candidate;
       try {
         candidate = store.get(hash);

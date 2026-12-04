@@ -101,15 +101,15 @@ export const LIMITS = {
   // The heir's record. A call of the live version is scored one hour after it was made: twelve rounds of five
   // minutes, long enough for a drain, a freeze or a depeg the call was about to show in the price record, and
   // short enough that it is scored at the next hourly pass and seldom overlaps the next call on the same venue
-  // (a standing STAY is said at most hourly). It is the same span the false-alarm check scores an exit over, so
-  // the two never disagree about one exit.
+  // (a standing STAY is said at most hourly). The false-alarm check waits the same hour before it scores an
+  // exit, though it scores up to the pass it runs at, so its figure can differ a little from this one.
   heirScoreAfterMs: 60 * 60_000,
   // The agent drafts an heir by itself only once at least this many of the live version's calls are scored,
   // so that no single call shapes the draft. A quiet day gives about four (the model is asked every six hours
   // when nothing changes); six asks for more than that, and a day with any movement (a check at most hourly)
   // passes it.
   heirMinScoredCalls: 6,
-  heirDraftEveryHours: 24, // the least time between two drafts the agent starts by itself, in hourly passes
+  heirWriteEveryHours: 24, // the least time between two drafts the agent starts by itself, in hourly passes
 } as const;
 
 /**

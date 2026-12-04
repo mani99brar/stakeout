@@ -124,6 +124,13 @@ describe('the record of the live version', () => {
     expect(r.leftOut.map((l) => l.why).join('\n')).toMatch(/drill[\s\S]*entry[\s\S]*no exit[\s\S]*nothing was placed[\s\S]*no point at the call[\s\S]*several exits/);
   });
 
+  it('takes a book only for the call it was kept at: the same number at another time is another call', () => {
+    const stay = call('STAY');
+    const r = built([stay], [{ ...stayBook(stay.call.seq), at: at(-30) }]);
+    expect(r.record.outcomes).toEqual([]);
+    expect(r.leftOut[0]?.why).toMatch(/no book was kept/);
+  });
+
   it('leaves out a call whose scoring time falls in a gap of the price record', () => {
     const stay = call('STAY');
     const r = built([stay], [stayBook(stay.call.seq)], [priceAt(0, 0.047), priceAt(200, 0.04)], at(201));

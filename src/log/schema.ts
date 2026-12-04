@@ -201,7 +201,7 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     v,
-    type: z.literal('heir-draft'),
+    type: z.literal('heir-candidate'),
     version: BrainConfigSchema,
     parent: BrainConfigSchema,
     why: text,
@@ -259,7 +259,7 @@ export const TOPIC_OF: Record<LogMessage['type'], TopicName> = {
   answer: 'calls',
   handover: 'calls',
   'ghost-call': 'calls',
-  'heir-draft': 'calls',
+  'heir-candidate': 'calls',
   profile: 'calls',
   incident: 'calls',
   config: 'calls',

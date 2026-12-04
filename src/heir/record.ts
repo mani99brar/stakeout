@@ -118,7 +118,9 @@ export function buildTrackRecord(input: RecordInput): BuiltRecord {
       out('an entry is not scored: the book after it is not kept');
       continue;
     }
-    const kept = input.books.filter((b) => b.seq === call.seq && b.venueId === call.venueId);
+    // A book belongs to a call by its number, venue and time: a call that never reached the log leaves a book
+    // under a number the next call may take, at another time.
+    const kept = input.books.filter((b) => b.seq === call.seq && b.venueId === call.venueId && Date.parse(b.at) === Date.parse(call.at));
     const exits = kept.filter((b) => b.kind === 'exit');
     const stays = kept.filter((b) => b.kind === 'stay');
     let book: KeptBook;

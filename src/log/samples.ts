@@ -111,7 +111,7 @@ export function sampleMessages(at: string, closesAt: string): LogMessage[] {
     { v: 1, type: 'ghost-call', runId: 'rehearsal-ghost-run-1', version: BRAIN_B, call: sampleCall(at, { seq: 1, reason: 'Rehearsal: the candidate version agrees.' }) },
     {
       v: 1,
-      type: 'heir-draft',
+      type: 'heir-candidate',
       version: BRAIN_B,
       parent: BRAIN_A,
       why: 'Rehearsal: a draft that weighs liquidity leaving a pool more heavily.',

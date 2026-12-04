@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { Agent } from '../../src/app/agent.js';
 import { bigJson } from '../../src/app/local.js';
+import { readGovernance } from '../../src/log/standing.js';
 import type { ClaudeAnswer, ClaudeAsk } from '../../src/heir/claude.js';
 import { BrainStore } from '../../src/heir/store.js';
 import type { Book } from '../../src/score/book.js';
@@ -72,8 +73,8 @@ async function seedCalls(h: Harness, at: string, words: Call['word'][]): Promise
   return seqs;
 }
 
-async function drafts(h: Harness): Promise<Extract<LogMessage, { type: 'heir-draft' }>[]> {
-  return (await h.log.read('calls')).flatMap((e) => (e.msg.type === 'heir-draft' ? [e.msg] : []));
+async function drafts(h: Harness): Promise<Extract<LogMessage, { type: 'heir-candidate' }>[]> {
+  return (await h.log.read('calls')).flatMap((e) => (e.msg.type === 'heir-candidate' ? [e.msg] : []));
 }
 
 /** One round, then the clock to just past the next hourly pass. */
@@ -158,10 +159,14 @@ describe('the agent drafts its own heir', () => {
     expect(w.asked).toHaveLength(1);
     expect((await drafts(h))[0]).toMatchObject({ order: order.sequenceNumber, record: { scored: 1, falseAlarms: 1 } });
 
-    // Applied once: a restart and more passes do not apply it again, nor do they draft by themselves.
+    // Applied once: a restart and more passes do not apply it again, nor do they draft by themselves. The
+    // order is marked applied on disk, so it does not even wait for the trial now under way.
     h.restart();
+    expect(h.agent.state.ownDrafts?.ordersThrough).toBe(order.sequenceNumber);
+    const from = h.lines.length;
     for (let i = 0; i < 3; i++) await hourOn(h);
     expect(w.asked).toHaveLength(1);
+    expect(h.lines.slice(from).filter((l) => l.includes('order to draft'))).toEqual([]);
   });
 
   it('refuses an order when none of the live version’s calls is scored, says why, and does not apply it later', async () => {
@@ -187,13 +192,23 @@ describe('the agent drafts its own heir', () => {
     h = makeHarness({ features: ['heir'], heirAsk: w.ask });
     const first = await h.round();
     await seedCalls(h, first.at, ['STAY', 'STAY', 'STAY', 'STAY', 'STAY', 'LEAVE']);
+    h.advance(HOUR);
+    await hourOn(h); // the calls are scored now
+    expect(w.asked).toHaveLength(0);
     await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: 'draft one now', at: h.now().toISOString() });
-    h.advance(30 * HOUR);
+    h.advance(1000);
+    // A dry run on the same disk and log, given the live agent's memory: a draft would be due on both counts.
     const dry = new Agent({ ...h.parts, dryRun: true });
+    dry.state = structuredClone(h.agent.state);
     await dry.round();
-    await dry.heir.draftNext({ at: h.now().toISOString(), gov: null } as never);
+    const gov = await readGovernance(h.parts.log!, h.parts.roles!, h.parts.challengePeriodMs);
+    expect(gov.ownerNotes.some((n) => n.what === 'draft-heir')).toBe(true);
+    await dry.heir.draftNext({ at: h.now().toISOString(), gov, adapters: [], states: [], refs: [] } as never);
     expect(w.asked).toHaveLength(0);
     expect(await drafts(h)).toEqual([]);
+    // The same moment, run for real, drafts.
+    await h.round();
+    expect(w.asked).toHaveLength(1);
   });
 });
 

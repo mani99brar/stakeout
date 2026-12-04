@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SteadyGrade } from '../profile/steady.js';
-import type { HeirDraftRecord, LogRef, Signal } from '../types.js';
+import type { CandidateRecord, LogRef, Signal } from '../types.js';
 
 export interface LocalState {
   // The loss stop's measure: the book's dollar value when the leash now in force was armed.
@@ -58,13 +58,13 @@ export interface LocalState {
   // the writer is asked, so a failed or interrupted draft is never retried on the same record. `ordersThrough`:
   // the last owner's order on the log already applied. `unannounced`: a kept draft whose message is not on the
   // log yet; it is not tried until it is.
-  heirDraft?: {
+  ownDrafts?: {
     since: string;
     lastAt?: string;
     lastRecord?: string;
     ordersThrough?: number;
     last?: { at: string; ok: boolean; why: string; hash?: string };
-    unannounced?: { hash: string; why: string; record: HeirDraftRecord; order?: number };
+    unannounced?: { hash: string; why: string; record: CandidateRecord; order?: number };
   };
 }
 
