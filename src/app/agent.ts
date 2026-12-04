@@ -53,11 +53,12 @@ import type {
 import { SaucerV2Adapter } from '../venues/saucer-v2-adapter.js';
 import { TokenHoldingAdapter } from '../venues/token-holding-adapter.js';
 import type { PoolQuote } from '../rules/sale.js';
-import { TxFailed } from '../venues/ports.js';
+import { TxFailed, VenueRefused } from '../venues/ports.js';
 import { allWatchers, nextWindow, runWatchers, SeenSignals, type WatchTarget } from '../watch/index.js';
 import { isDollarToken } from '../watch/registry.js';
 import { drillProfile, loadDrill, type Drill } from './drill.js';
 import { HeirFlow } from './heir-flow.js';
+import { KeyLock, lockFile } from './lock.js';
 import { emptyState, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState } from './local.js';
 import { MarketFlow } from './market-flow.js';
 import type { Parts } from './parts.js';
@@ -173,6 +174,24 @@ export class Agent {
     else if (this.report) writeSteadyFile(this.steadyFile, this.state.steadyGrades ?? {});
   }
 
+  private keyLock: KeyLock | null = null;
+
+  /**
+   * Takes the lock that keeps a second process from signing with this key (see lock.ts). A dry run signs
+   * nothing and takes none. Throws KeyLockRefused when another live process holds it.
+   */
+  lock(): void {
+    const { dryRun, agentAccount, sender, dataDir, network } = this.parts;
+    if (dryRun || !agentAccount || !sender || this.keyLock) return;
+    this.keyLock = KeyLock.take(lockFile(dataDir, network, agentAccount), this.parts.now);
+  }
+
+  /** Gives the lock back; called when the process ends. */
+  unlock(): void {
+    this.keyLock?.release();
+    this.keyLock = null;
+  }
+
   /** Asks the agent to stop: the transaction in flight finishes, nothing new is sent. */
   stop(): Promise<unknown> {
     this.stopping = true;
@@ -186,6 +205,7 @@ export class Agent {
   /** Rebuilds what the agent knows from the public log. Called once before the first round. */
   async start(): Promise<void> {
     if (this.started) return;
+    this.lock();
     const { log, agentAccount, dryRun, dataDir, network } = this.parts;
     if (log && agentAccount) await this.record.refresh(log, agentAccount);
     if (!dryRun) {
@@ -241,12 +261,15 @@ export class Agent {
       this.report.leash = { version: s.leash.version, exitOnly: s.leash.exitOnly, via: s.leashVia };
       this.report.allocation = allocate({ leash: s.leash, profiles: s.profiles, positions: s.positions, capitalUsd: s.capitalUsd });
       this.report.entryChecks = this.entryChecks(s, this.report.allocation);
-      const ruled = await this.rulesFirst(s);
-      const closed = ruled ? false : await this.market.closeDue(s);
-      if (!ruled && !closed) {
-        await this.judge(s, this.report.allocation);
+      // A send whose fate is unknown holds every money move, the plain rules' included, until it is known.
+      if (!(await this.checkUnsettled(s))) {
+        const ruled = await this.rulesFirst(s);
+        const closed = ruled ? false : await this.market.closeDue(s);
+        if (!ruled && !closed) {
+          await this.judge(s, this.report.allocation);
+        }
+        await this.market.settle(s);
       }
-      await this.market.settle(s);
       if (this.has('leash-requests')) await this.upkeep.leashRequests(s, this.report.allocation);
     }
     if (this.has('heir')) await this.heir.tick(s);
@@ -680,15 +703,120 @@ export class Agent {
     }
   }
 
+  /**
+   * Hands one action to the action module, with a mark on disk from just before it goes out until its receipt
+   * is on the log (see settled). A process that dies in between finds the mark at its next start and learns
+   * the send's fate from the mirror node before it moves money again (see checkUnsettled).
+   */
+  private async send(published: PublishedCall, action: Action, module: ActionModule, ctx: ReturnType<Agent['guardCtx']>): Promise<ActionReceipt> {
+    if (!this.parts.dryRun) {
+      this.state.unsettled = { callSeq: published.call.seq, venueId: action.venueId, action: action.kind, since: this.parts.now().toISOString() };
+      this.save();
+    }
+    const sending = module.execute(published, action, this.guard, ctx);
+    this.inFlight = sending.catch(() => undefined);
+    return sending;
+  }
+
+  /** The send under the mark is accounted for: its receipt is on the log, or it provably moved nothing. */
+  private settled(): void {
+    if (!this.state.unsettled) return;
+    this.state.unsettled = undefined;
+    this.save();
+  }
+
+  /**
+   * A send whose fate this process never learned: the mark from send() is still on disk. The agent's own
+   * transactions since the mark are read from the mirror node. None that moved money, once the time a
+   * transaction can still land has passed: nothing happened, and the mark goes. One that moved money with
+   * no receipt on the log, or a mirror node that cannot say: money moves are held, the agent reports it
+   * on the log, and it waits for the owner to mark the matter resolved. True while money must not move.
+   */
+  private async checkUnsettled(s: Situation): Promise<boolean> {
+    const held = this.state.held;
+    if (held) {
+      const resolved = (s.gov?.ownerNotes ?? []).find((n) => n.what === 'resolved' && n.ref.consensusAt > held.since);
+      if (resolved) {
+        this.state.held = undefined;
+        this.state.unsettled = undefined;
+        this.note(`the owner marked the unknown send resolved on the log (message #${resolved.ref.sequenceNumber}): money moves again`);
+        this.save();
+        return false;
+      }
+      this.note(`money is held: ${held.why}. Waiting for the owner to mark it resolved (owner-order.ts resolved <note>)`);
+      if (!held.reported) await this.reportHeld(held);
+      return true;
+    }
+    const u = this.state.unsettled;
+    if (!u || this.parts.dryRun) return false;
+    const booked = this.record.receipts.filter((r) => r.callSeq === u.callSeq);
+    if (booked.some((r) => r.action === u.action && r.venueId === u.venueId)) {
+      this.settled();
+      return false;
+    }
+    const account = this.parts.agentAccount;
+    // A minute early: the local clock and consensus time need not agree to the second.
+    const sinceSec = Math.floor(Date.parse(u.since) / 1000) - 60;
+    let rows: { transaction_id?: string; name?: string; result?: string }[];
+    try {
+      if (!account) throw new Error('no agent account is set');
+      const page = await this.parts.chain.get<{ transactions?: typeof rows }>(`/api/v1/transactions?account.id=${account}&timestamp=gte:${sinceSec}&order=asc&limit=100`);
+      rows = page.transactions ?? [];
+    } catch (err) {
+      return this.hold(u, `the ${u.action} in ${u.venueId} under call #${u.callSeq} was being sent when the process stopped, and the mirror node could not say what became of it (${err instanceof Error ? err.message : String(err)})`);
+    }
+    const bookedIds = new Set(this.record.receipts.map((r) => txKey(r.txId)));
+    const moved = rows.filter(
+      (r) => typeof r.transaction_id === 'string' && r.transaction_id.startsWith(`${account}-`) && MONEY_TX.has(r.name ?? '') && r.result === 'SUCCESS' && !bookedIds.has(txKey(r.transaction_id)),
+    );
+    if (moved.length > 0) {
+      return this.hold(u, `the ${u.action} in ${u.venueId} under call #${u.callSeq} was being sent when the process stopped, and ${moved.length} transaction(s) of the agent went through after it with no receipt on the log: ${moved.map((r) => r.transaction_id).join(', ')}`.slice(0, 1200), moved.map((r) => r.transaction_id!));
+    }
+    if (this.parts.now().getTime() - Date.parse(u.since) < TX_SETTLE_MS) {
+      this.note(`the ${u.action} under call #${u.callSeq} may still land: no money moves until the mirror node can tell`);
+      return true;
+    }
+    this.note(`the ${u.action} under call #${u.callSeq} was being sent when the process stopped; the mirror node shows nothing of the agent's that moved money since, so it did not go through`);
+    this.settled();
+    return false;
+  }
+
+  private async hold(u: NonNullable<LocalState['unsettled']>, why: string, txIds: string[] = []): Promise<true> {
+    this.state.held = { since: this.parts.now().toISOString(), why, txIds, reported: false, venueId: u.venueId };
+    this.save();
+    this.note(`money is held: ${why}`);
+    await this.reportHeld(this.state.held);
+    return true;
+  }
+
+  /** The agent says on the log, once, that it holds money moves until the owner looks. */
+  private async reportHeld(held: NonNullable<LocalState['held']>): Promise<void> {
+    if (!this.parts.log || this.parts.dryRun) return;
+    const hashscan = NETWORKS[this.parts.network].hashscan;
+    try {
+      await this.publish({
+        v: 1,
+        type: 'incident',
+        what: `Money moves are held: ${held.why}. Nothing moves until the owner marks this resolved on the log.`.slice(0, 1500),
+        at: this.parts.now().toISOString(),
+        evidence: held.txIds.slice(0, 20).map((id) => ({ what: 'A transaction of the agent with no receipt', url: `${hashscan}/transaction/${id}` })),
+      });
+      held.reported = true;
+      this.save();
+    } catch (err) {
+      this.note(`the report that money is held did not reach the log; it is tried again next round (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+
   /** Sends one action under a published call and books it. Null when it did not go through. */
   private async runAction(s: Situation, published: PublishedCall, action: Action): Promise<ActionReceipt | null> {
     try {
-      const sending = this.moduleNow(s).execute(published, action, this.guard, this.guardCtx(s));
-      this.inFlight = sending.catch(() => undefined);
-      const receipt = await sending;
+      const receipt = await this.send(published, action, this.moduleNow(s), this.guardCtx(s));
       await this.afterMove(s, receipt, true, published.call);
+      this.settled();
       return receipt;
     } catch (err) {
+      if (outcomeKnown(err)) this.settled();
       await this.failed(s, published.call, action, err);
       return null;
     }
@@ -1194,13 +1322,13 @@ export class Agent {
         return null;
       }
       try {
-        const sending = module.execute(published, action, this.guard, ctx);
-        this.inFlight = sending.catch(() => undefined);
-        const receipt = await sending;
+        const receipt = await this.send(published, action, module, ctx);
         receipts.push(receipt);
         await this.afterMove(s, receipt, true, call);
+        this.settled();
         return receipt;
       } catch (err) {
+        if (outcomeKnown(err)) this.settled();
         await this.failed(s, call, action, err);
         return null;
       }
@@ -1440,4 +1568,17 @@ export function describe(msg: LogMessage): string {
     default:
       return msg.type;
   }
+}
+
+/** Transactions that can move money; allowances, associations and log messages cannot. */
+const MONEY_TX = new Set(['CONTRACTCALL', 'CRYPTOTRANSFER', 'ETHEREUMTRANSACTION']);
+/** How long after a send its transaction may still reach consensus: the longest valid window, three minutes, and a minute for the mirror node. */
+const TX_SETTLE_MS = 4 * 60_000;
+/** One form for a transaction id: the mirror node writes 0.0.N-secs-nanos, the SDK 0.0.N@secs.nanos. */
+const txKey = (id: string): string => id.replace('@', '-').replace(/\.(\d+)$/, '-$1');
+
+/** True when the error says for certain what the send did: refused before sending, or failed on the chain. */
+function outcomeKnown(err: unknown): boolean {
+  if (err instanceof ActionRefused || err instanceof PlanRefused || err instanceof VenueRefused) return true;
+  return err instanceof TxFailed && err.txId !== null && err.reason !== 'no receipt';
 }

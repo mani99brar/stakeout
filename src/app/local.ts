@@ -27,6 +27,11 @@ export interface LocalState {
   markets: Record<string, { openTx?: string; rewardTinybar?: string; alarms: { what: string; url: string; at?: string }[] }>;
   // Exits not yet scored against the ghost: the books just before and just after, as JSON with bigints as strings.
   exits: { seq: number; at: string; before: string; after: string; costUsd: number }[];
+  // A send handed to the action module whose receipt is not on the log yet. Left on disk when the process
+  // stops before it is accounted for; the next start learns its fate before money moves again.
+  unsettled?: { callSeq: number; venueId: string; action: string; since: string };
+  // Money moves held after a send whose fate is unknown, until the owner marks it resolved on the log.
+  held?: { since: string; why: string; txIds: string[]; reported: boolean; venueId: string };
   // The loss stop fired and its sale is not finished: the arming it fired under, and the slices still to go.
   stopSale?: { since: string; slicesLeft: number };
   // The grade money follows, venue by venue, with the memory it is worked out from (plain JSON).

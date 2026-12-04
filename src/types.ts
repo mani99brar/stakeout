@@ -293,7 +293,7 @@ export type LogMessage =
   | { v: 1; type: 'books'; hash: string; totals: BooksSnapshot['totals']; capital: BooksSnapshot['capital']; at: string; statement?: string; drill?: boolean }
   | { v: 1; type: 'incident'; what: string; at: string; evidence: Evidence[]; drill?: boolean } // the agent reporting on itself
   | { v: 1; type: 'config'; what: 'prompt' | 'model' | 'thresholds'; hash: string; at: string }
-  | { v: 1; type: 'approval'; what: 'step-up' | 're-arm' | 'drill' | 'exit-only'; note: string; at: string };
+  | { v: 1; type: 'approval'; what: 'step-up' | 're-arm' | 'drill' | 'exit-only' | 'resolved'; note: string; at: string };
 
 export interface PublicLog {
   publish(msg: LogMessage, opts?: { deadlineMs?: number }): Promise<LogRef>;

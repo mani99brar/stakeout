@@ -3,6 +3,8 @@
 //   owner-order.ts exit-only <note>          the emergency order: the agent takes everything out and
 //                                            enters nothing until re-armed
 //   owner-order.ts re-arm <note>             ends exit-only; the loss stop is measured afresh
+//   owner-order.ts resolved <note>           ends a hold: the agent held every money move after a send
+//                                            whose fate it could not learn; say in the note what was found
 //   owner-order.ts bypass <proposal id> <note>     lets a waiting proposal through before its
 //                                                  challenge period ends
 //   owner-order.ts end-ghost-run <run id> <note>   ends an heir's ghost run early
@@ -19,8 +21,8 @@ import { ownerDesk, refuseOptions } from './owner-lib.js';
 
 refuseOptions(process.argv.slice(2));
 const [what, ...rest] = process.argv.slice(2);
-const usage = 'usage: owner-order.ts exit-only <note> | re-arm <note> | bypass <proposal id> <note> | end-ghost-run <run id> <note> | state';
-if (!what || !['exit-only', 're-arm', 'bypass', 'end-ghost-run', 'state'].includes(what)) throw new Error(usage);
+const usage = 'usage: owner-order.ts exit-only <note> | re-arm <note> | resolved <note> | bypass <proposal id> <note> | end-ghost-run <run id> <note> | state';
+if (!what || !['exit-only', 're-arm', 'resolved', 'bypass', 'end-ghost-run', 'state'].includes(what)) throw new Error(usage);
 
 const desk = await ownerDesk();
 try {
@@ -29,7 +31,7 @@ try {
   } else {
     const at = new Date().toISOString();
     let msg: LogMessage;
-    if (what === 'exit-only' || what === 're-arm') {
+    if (what === 'exit-only' || what === 're-arm' || what === 'resolved') {
       const note = rest.join(' ');
       if (!note) throw new Error(usage);
       msg = { v: 1, type: 'approval', what, note, at };

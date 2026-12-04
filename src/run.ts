@@ -140,6 +140,10 @@ function print(report: RoundReport): void {
   }
 }
 
+// One process per key: a second agent signing with the same account stops here, before its first round.
+agent.lock();
+process.on('exit', () => agent.unlock());
+
 let stopping = false;
 let wake: (() => void) | null = null;
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {

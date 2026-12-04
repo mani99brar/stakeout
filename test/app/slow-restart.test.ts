@@ -108,8 +108,14 @@ describe('a restart in the middle of a move', () => {
     expect(h.position().open).toBe(false);
 
     h.restart();
+    // The enter was being sent when the process died. Until it can no longer land, nothing moves.
+    const waiting = await h.round();
+    expect(waiting.moved).toEqual([]);
+    expect(waiting.notes.join('\n')).toContain('may still land');
+    h.advance(5 * 60_000);
     h.model(ENTER);
     const report = await h.round();
+    expect(report.notes.join('\n')).toContain('so it did not go through');
     // The old RE-ENTER is not run again under its old number. The new round reads the chain, sees the
     // tokens the swap left, asks the model again, and says a fresh call before it places them.
     const calls = await h.calls();

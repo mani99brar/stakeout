@@ -195,7 +195,7 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({
     v,
     type: z.literal('approval'),
-    what: z.enum(['step-up', 're-arm', 'drill', 'exit-only']),
+    what: z.enum(['step-up', 're-arm', 'drill', 'exit-only', 'resolved']),
     note: text,
     at: isoTime,
   }),

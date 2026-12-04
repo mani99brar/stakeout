@@ -96,6 +96,8 @@ describe('the loss stop over the whole book', () => {
 
     h.restart();
     expect(h.agent.state.stopSale).toBeDefined(); // kept on disk
+    // The dropped send's fate is learnt from the mirror node once it can no longer land.
+    h.advance(5 * 60_000);
     h.drill('B');
     const report = await h.round();
     expect(report.moved.some((r) => r.action === 'swap')).toBe(true);

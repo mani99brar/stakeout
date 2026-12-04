@@ -56,6 +56,7 @@ export interface SentRecord {
   spenderId?: string;
   amount?: bigint;
   failed?: string;
+  txId?: string; // set once the transaction reached consensus, failed or not
 }
 
 const lower = (address: string): string => address.toLowerCase();
@@ -179,6 +180,20 @@ export class FakeWorld implements ChainReader {
       const info = this.tokenInfo.get(parts[1]);
       if (info) return { symbol: info.symbol, decimals: String(info.decimals), type: 'FUNGIBLE_COMMON' } as T;
     }
+    if (parts[0] === 'transactions' && !parts[1]) {
+      // The agent's own transactions since a time, as the mirror node lists them (payer first in the id).
+      const account = url.searchParams.get('account.id');
+      const since = Number((url.searchParams.get('timestamp') ?? 'gte:0').replace(/^gte:/, ''));
+      const name = { call: 'CONTRACTCALL', approve: 'CRYPTOAPPROVEALLOWANCE', associate: 'TOKENASSOCIATE' } as const;
+      const transactions = this.sent
+        .filter((r) => r.txId && r.from === account && Number(r.txId.split('@')[1]!.split('.')[0]) >= since)
+        .map((r) => {
+          const [payer, time] = r.txId!.split('@') as [string, string];
+          const [sec, nanos] = time.split('.') as [string, string];
+          return { transaction_id: `${payer}-${sec}-${nanos}`, name: name[r.kind], result: r.failed ? 'CONTRACT_REVERT_EXECUTED' : 'SUCCESS', consensus_timestamp: `${sec}.${nanos}` };
+        });
+      return { transactions, links: { next: null } } as T;
+    }
     if (parts[0] === 'network' && parts[1] === 'exchangerate') return { current_rate: this.rate, next_rate: this.rate } as T;
     if (parts[0] === 'accounts' && parts[1]) {
       const account = this.accounts.get(parts[1]) ?? [...this.accounts.values()].find((a) => a.evm === lower(parts[1]!));
@@ -252,6 +267,7 @@ export class FakeWorld implements ChainReader {
 
   private transact(account: FakeAccount, record: SentRecord, body: () => string | null): TxOutcome {
     const txId = `${account.id}@${this.nowSeconds}.${String(++this.txCounter).padStart(9, '0')}`;
+    record.txId = txId;
     const before = this.state;
     const snapshot = cloneState(before);
     this.state = cloneState(before);
