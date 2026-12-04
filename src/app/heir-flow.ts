@@ -15,11 +15,13 @@ import { LIMITS, NETWORKS } from '../config.js';
 import { type AskClaude, type ClaudeAnswer, askClaude } from '../heir/claude.js';
 import type { CaseOutcome } from '../heir/compare.js';
 import { HeirCycle } from '../heir/cycle.js';
-import { type BuiltRecord, buildTrackRecord, recordCounts } from '../heir/record.js';
+import { type BuiltRecord, buildTrackRecord, recordCounts, takenOut } from '../heir/record.js';
 import { BrainStore, type StoredVersion } from '../heir/store.js';
+import { changedParts } from '../heir/version.js';
 import { writeCandidate } from '../heir/writer.js';
 import { proposalStanding } from '../log/governance.js';
-import type { Decision, DecisionInput, CandidateRecord, ProposalState } from '../types.js';
+import { bookFromPositions, bookValueUsd, ghostLine, type SeriesPoint, type TokenTable } from '../score/index.js';
+import type { Decision, DecisionInput, CandidateRecord, PositionState, ProposalState } from '../types.js';
 import type { Agent, Situation } from './agent.js';
 import type { Parts } from './parts.js';
 
@@ -58,7 +60,25 @@ export class HeirFlow {
   }
 
   private async outcome(input: DecisionInput): Promise<CaseOutcome[] | null> {
-    return this.latest ? outcomesSince(input, this.latest) : null;
+    return this.latest ? outcomesSince(input, this.latest, this.valuer(this.latest)) : null;
+  }
+
+  /**
+   * Values one position the agent held at a case along the price series it keeps: the position left alone
+   * against the same position taken out at the case (a pool's tokens held as they came out, a held token sold
+   * for dollars). It reads the case's own quantities, so what the live version did since does not count as a
+   * change in value. Null when the series cannot say.
+   */
+  private valuer(s: Situation): PositionValuer {
+    const { agent } = this;
+    const { usdc, whbar } = NETWORKS[agent.parts.network].tokens;
+    return valueAlongSeries({
+      series: agent.upkeep.seriesSoFar(),
+      tokens: agent.upkeep.tokenTable(s),
+      pairs: Object.fromEntries(s.refs.filter((r) => r.tokens.length === 2).map((r) => [r.id, { token0: r.tokens[0]!, token1: r.tokens[1]! }])),
+      wrappedHbar: whbar,
+      dollarToken: usdc,
+    });
   }
 
   async saw(input: DecisionInput, decision: Decision, mode: 'screen' | 'review'): Promise<void> {
@@ -106,43 +126,45 @@ export class HeirFlow {
   private async draftWith(s: Situation, cycle: HeirCycle): Promise<void> {
     const { parts, state } = this.agent;
     const d = (state.ownDrafts ??= { since: s.at });
-    if (d.unannounced && !(await this.announce(s))) return;
 
-    // The owner's orders since the agent began keeping drafts, not yet applied. Several count as one.
+    // The owner's orders since the agent began keeping drafts, not yet applied. Several count as one. They are
+    // marked applied on disk before anything else is done, so each causes at most one draft, across a restart;
+    // an order that cannot be acted on now is answered with the reason and not kept for later.
     const orders = (s.gov?.ownerNotes ?? []).filter(
       (n) => n.what === 'draft-heir' && n.ref.sequenceNumber > (d.ordersThrough ?? 0) && Date.parse(n.ref.consensusAt) >= Date.parse(d.since),
     );
     const order = orders.at(-1);
-    if (cycle.where !== 'idle') {
-      if (order) this.agent.note(`heir: the owner's order to draft (message #${order.ref.sequenceNumber}) waits: a trial is under way`);
-      return;
-    }
-    const store = new BrainStore(parts.brainsDir);
-    const live = store.active();
-    if (this.untriedChildOf(store, live.hash)) {
-      if (order) this.agent.note(`heir: the owner's order to draft (message #${order.ref.sequenceNumber}) waits: a draft of the live version is kept and not tried yet`);
-      return;
-    }
-    const built = this.record(s, live);
-
     if (order) {
       d.ordersThrough = Math.max(...orders.map((o) => o.ref.sequenceNumber));
       this.agent.save();
+    }
+    const refuse = (why: string): void => {
+      if (order) this.agent.note(`heir: the owner's order to draft (message #${order.ref.sequenceNumber}) is refused: ${why}`);
+    };
+
+    if (d.unannounced && !(await this.announce(s))) return refuse('a kept draft is not on the public log yet');
+    if (!s.leash) return refuse('no leash is in force');
+    if (s.leash.exitOnly) return refuse('the leash is exit-only');
+    if (cycle.where !== 'idle') return refuse('a trial is under way');
+    const store = new BrainStore(parts.brainsDir);
+    const live = store.active();
+    if (this.untriedChildOf(store, live.hash)) return refuse('a draft of the live version is kept and not tried yet');
+    const built = this.record(s, live);
+
+    if (order) {
       if (built.record.outcomes.length === 0) {
-        this.agent.note(
-          `heir: the owner's order to draft (message #${order.ref.sequenceNumber}) is refused: none of the live version's calls is scored yet ` +
-            `(${built.pending.length} waiting for their time, ${built.leftOut.length} left out)`,
-        );
-        return;
+        return refuse(`none of the live version's calls is scored yet (${built.pending.length} waiting for their time, ${built.leftOut.length} left out)`);
       }
       await this.draft(s, store, live, built, order.ref.sequenceNumber);
       return;
     }
 
-    const due = Date.parse(d.lastAt ?? d.since) + LIMITS.heirWriteEveryHours * parts.tune.hourlyMs;
+    // A day of real time, whatever the hourly pass is tuned to.
+    const due = Date.parse(d.lastAt ?? d.since) + LIMITS.heirWriteEveryHours * 3_600_000;
     if (Date.parse(s.at) < due) return;
     const scored = built.record.outcomes;
-    if (scored.length < LIMITS.heirMinScoredCalls) return;
+    const fresh = scored.filter((o) => o.call.seq > (d.throughSeq ?? 0));
+    if (fresh.length < LIMITS.heirMinScoredCalls) return; // too few scored calls newer than the last draft's record
     if (!scored.some((o) => o.result !== 'right')) return; // every call was right: nothing to draft from, and no model call
     if (built.fingerprint === d.lastRecord) return; // a draft was already tried on exactly this record
     await this.draft(s, store, live, built);
@@ -159,6 +181,7 @@ export class HeirFlow {
       tokens: agent.upkeep.tokenTable(s),
       dollarToken: NETWORKS[agent.parts.network].tokens.usdc,
       now: s.at,
+      scoreDrills: agent.parts.network !== 'mainnet',
     });
   }
 
@@ -180,6 +203,7 @@ export class HeirFlow {
     const d = state.ownDrafts!;
     d.lastAt = s.at;
     d.lastRecord = built.fingerprint;
+    d.throughSeq = Math.max(d.throughSeq ?? 0, ...built.record.outcomes.map((o) => o.call.seq));
     agent.save();
     const counts = recordCounts(built);
     agent.note(
@@ -205,18 +229,29 @@ export class HeirFlow {
       },
     });
     if (asked) agent.report.modelCalls += 1;
-    if (answer) await agent.upkeep.bookWriterCall(s, answer, result.ok ? 'a draft kept' : 'a draft dropped');
+    const kept = result.ok && result.stored !== undefined;
+    if (kept) {
+      // On disk before anything else can fail, so a kept draft is never tried before its message is public.
+      const hash = result.stored!.hash;
+      d.last = { at: s.at, ok: true, why: result.why.slice(0, 1000), hash };
+      d.unannounced = { hash, why: result.why, record: counts, changed: result.changed, ...(order !== undefined ? { order } : {}) };
+      agent.save();
+    }
+    if (answer) {
+      try {
+        await agent.upkeep.bookWriterCall(s, answer, kept ? 'a draft kept' : 'a draft dropped');
+      } catch (err) {
+        agent.note(`heir: the writer's cost could not be booked: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     if (!result.ok || !result.stored) {
       const why = result.ok ? 'the draft was not kept' : result.dropped.join('; ');
       d.last = { at: s.at, ok: false, why: why.slice(0, 1000) };
       agent.save();
-      agent.note(`heir: no draft this time, and none is tried again on this record: ${why}`);
+      agent.note(`heir: no draft this time, and none is tried again before the next order or the next day: ${why}`);
       return;
     }
     const hash = result.stored.hash;
-    d.last = { at: s.at, ok: true, why: result.why.slice(0, 1000), hash };
-    d.unannounced = { hash, why: result.why, record: counts, ...(order !== undefined ? { order } : {}) };
-    agent.save();
     agent.note(`heir: kept the draft ${hash.slice(0, 12)} (${result.changed.join(', ')} changed): ${result.why}`);
     await this.announce(s);
   }
@@ -228,14 +263,19 @@ export class HeirFlow {
     const pending = d?.unannounced;
     if (!d || !pending) return true;
     const store = new BrainStore(agent.parts.brainsDir);
+    if (!store.has(pending.hash)) {
+      d.unannounced = undefined;
+      agent.save();
+      agent.note(`heir: the kept draft ${pending.hash.slice(0, 12)} is no longer in the store and is not announced`);
+      return true;
+    }
     let draft: StoredVersion;
     try {
       draft = store.get(pending.hash);
     } catch (err) {
-      d.unannounced = undefined;
-      agent.save();
-      agent.note(`heir: the kept draft ${pending.hash.slice(0, 12)} can no longer be read and is not announced: ${err instanceof Error ? err.message : String(err)}`);
-      return true;
+      // It stays marked: not tried and not announced until it can be read, so a passing fault cannot let it run unannounced.
+      agent.note(`heir: the kept draft ${pending.hash.slice(0, 12)} could not be read; tried again at the next pass: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
     }
     const parent = draft.meta.parent && store.has(draft.meta.parent) ? store.get(draft.meta.parent) : null;
     if (!parent) {
@@ -255,6 +295,9 @@ export class HeirFlow {
         record,
         ...(pending.order !== undefined ? { order: pending.order } : {}),
         at: s.at,
+        hash: draft.hash,
+        parentHash: parent.hash,
+        changed: pending.changed ?? changedParts(parent.config, draft.config),
       });
     } catch (err) {
       agent.note(`heir: the draft ${pending.hash.slice(0, 12)} is kept but its message did not reach the log; tried again at the next pass: ${err instanceof Error ? err.message : String(err)}`);
@@ -300,27 +343,61 @@ export class HeirFlow {
 }
 
 /**
- * What happened after a case, for the comparison: one outcome for every venue the agent held at the case,
- * each venue once. The figures are an estimate from prices: each position left alone against the same money
- * taken out, over the time since the case. Null while nothing can be said yet.
+ * A valuer over a price series: the position as held at the case, left alone, against the same position taken
+ * out at the case. The first point must sit within 15 minutes of the case, and at least one later point no
+ * later than the time asked for; otherwise, or when a price is missing, it says nothing (null).
  */
-export function outcomesSince(input: DecisionInput, latest: Pick<Situation, 'at' | 'positions'>): CaseOutcome[] | null {
+export function valueAlongSeries(opts: {
+  series: readonly SeriesPoint[];
+  tokens: TokenTable;
+  pairs: Record<string, { token0: string; token1: string }>;
+  wrappedHbar: string;
+  dollarToken: string;
+}): PositionValuer {
+  const series = [...opts.series].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return (then, from, to) => {
+    const start = series.findIndex((p) => Date.parse(p.at) >= Date.parse(from));
+    if (start < 0 || Date.parse(series[start]!.at) - Date.parse(from) > 15 * 60_000) return null;
+    let end = start;
+    while (end + 1 < series.length && Date.parse(series[end + 1]!.at) <= Date.parse(to)) end += 1;
+    if (end === start) return null;
+    const span = series.slice(start, end + 1);
+    try {
+      const book = bookFromPositions([then], opts.pairs, [], opts.wrappedHbar);
+      if (book.placements.length !== 1) return null;
+      const left = ghostLine(book, span, opts.tokens).points;
+      const out = takenOut(book, then.venueId, span[0]!, opts.tokens, opts.dollarToken);
+      const inPnlUsd = left.at(-1)!.valueUsd - left[0]!.valueUsd;
+      const outPnlUsd = bookValueUsd(out, span.at(-1)!, opts.tokens) - bookValueUsd(out, span[0]!, opts.tokens);
+      if (!Number.isFinite(inPnlUsd) || !Number.isFinite(outPnlUsd)) return null;
+      return { inPnlUsd, outPnlUsd, basis: `The position as held at the case, valued along the price record from ${span[0]!.at} to ${span.at(-1)!.at}, left alone and taken out.` };
+    } catch {
+      return null;
+    }
+  };
+}
+
+/** Values one held position from a case to a later time: left alone (in) and taken out at the case (out). Null: not known. */
+export type PositionValuer = (then: PositionState, from: string, to: string) => { inPnlUsd: number; outPnlUsd: number; basis: string } | null;
+
+/**
+ * What happened after a case, for the comparison: one outcome for every venue the agent held at the case,
+ * each venue once. Each position is valued as it was held at the case, so a later exit or sale by the live
+ * version is not read as a loss. Null while nothing can be said yet, or while any held venue cannot be valued.
+ */
+export function outcomesSince(input: DecisionInput, latest: Pick<Situation, 'at'>, value: PositionValuer): CaseOutcome[] | null {
   const hours = (Date.parse(latest.at) - Date.parse(input.now)) / 3_600_000;
   if (!(hours > 0)) return null;
-  const held = input.positions.filter((p, i, all) => p.open && all.findIndex((q) => q.venueId === p.venueId) === i);
+  const open = input.positions.filter((p) => p.open);
+  const held = open.filter((p, i) => open.findIndex((q) => q.venueId === p.venueId) === i);
   if (held.length === 0) return null;
-  return held.map((then) => {
-    const now = latest.positions.find((p) => p.venueId === then.venueId);
-    return {
-      venueId: then.venueId,
-      inPnlUsd: now?.open ? now.valueUsd - then.valueUsd : 0,
-      outPnlUsd: 0,
-      moveCostUsd: 0.25,
-      horizonHours: hours,
-      basis: `The position's dollar value then and now, read from the venue; ${hours.toFixed(2)} hours apart.`,
-      estimate: true,
-    };
-  });
+  const outcomes: CaseOutcome[] = [];
+  for (const then of held) {
+    const v = value(then, input.now, latest.at);
+    if (v === null) return null;
+    outcomes.push({ venueId: then.venueId, inPnlUsd: v.inPnlUsd, outPnlUsd: v.outPnlUsd, moveCostUsd: 0.25, horizonHours: hours, basis: v.basis, estimate: true });
+  }
+  return outcomes;
 }
 
 /** The writer's way to the model: the `claude` tool, with the same login choice as the brain. */

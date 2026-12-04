@@ -52,8 +52,7 @@ export interface DollarsSavedOptions {
  */
 function exposureAfter(entry: ScoreEntry): { before: number; after: number } {
   const d = entry.decision;
-  const position = entry.input.positions.find((p) => p.venueId === entry.outcome.venueId);
-  const before = position?.open === true ? 1 : 0;
+  const before = entry.input.positions.some((p) => p.venueId === entry.outcome.venueId && p.open) ? 1 : 0;
   if (!d || d.venueId !== entry.outcome.venueId) return { before, after: before };
   switch (d.word) {
     case 'STAY':
@@ -169,6 +168,15 @@ export async function compareVersions(opts: CompareOptions): Promise<Comparison>
       venues.add(outcome.venueId);
       for (const n of [outcome.inPnlUsd, outcome.outPnlUsd, outcome.moveCostUsd]) {
         if (!Number.isFinite(n)) throw new Error(`case ${c.id} has an outcome that is not a number`);
+      }
+    }
+    if (given !== null && !('venueId' in given)) {
+      // A list speaks for every venue held at the case: one missing, or one not held, and the case waits.
+      const held = new Set(c.input.positions.filter((p) => p.open).map((p) => p.venueId));
+      if (held.size !== venues.size || [...held].some((id) => !venues.has(id))) {
+        leftOut.push({ id: c.id, why: 'the outcome does not cover exactly the venues held at the case' });
+        pending.push(c.id);
+        continue;
       }
     }
     counted.push(c);

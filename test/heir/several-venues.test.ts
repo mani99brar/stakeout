@@ -1,6 +1,7 @@
 // A trial where the agent holds several venues: every held venue of a case is scored, each once.
 import { describe, expect, it } from 'vitest';
-import { outcomesSince } from '../../src/app/heir-flow.js';
+import { outcomesSince, valueAlongSeries } from '../../src/app/heir-flow.js';
+import { HOLD, USDC, WHBAR, point, tokens } from '../score/fixtures.js';
 import { type CaseOutcome, compareVersions } from '../../src/heir/compare.js';
 import { GhostRun } from '../../src/heir/ghost.js';
 import type { DecisionInput } from '../../src/types.js';
@@ -62,16 +63,48 @@ describe('a trial with several venues', () => {
     expect(c.pending).toEqual(['live:1']);
   });
 
-  it('gives the agent one outcome for each venue it held at the case, each once', () => {
+  it('waits on a list that leaves out a held venue or names one not held', async () => {
+    const { run, clock } = await oneCase(() => ({ word: 'LEAVE', venueId: OTHER }));
+    // Only the drained token: the pool's figure is missing, so the case cannot be scored yet.
+    const partial = await compareVersions({ run, outcomes: async () => [out(OTHER, -200)], now: clock.now });
+    expect(partial.scored).toEqual([]);
+    expect(partial.pending).toEqual(['live:1']);
+    const stranger = await compareVersions({ run, outcomes: async () => [out(VENUE, 2), out('hedera:token:0.0.1', -200)], now: clock.now });
+    expect(stranger.scored).toEqual([]);
+    expect(stranger.pending).toEqual(['live:1']);
+  });
+
+  it('gives the agent one outcome for each venue it held at the case, each once, valued as held then', () => {
     const input = twoHeld(START);
-    input.positions.push({ ...input.positions[0]! }); // the same venue read twice
-    input.positions.push({ ...input.positions[1]!, venueId: 'hedera:token:0.0.1', open: false, valueUsd: 0 }); // not held
-    const later = { at: '2026-12-04T02:00:00Z', positions: [{ ...input.positions[0]!, valueUsd: 510 }, { ...input.positions[1]!, valueUsd: 100 }] };
-    const outcomes = outcomesSince(input, later)!;
+    input.positions.unshift({ ...input.positions[0]!, open: false, valueUsd: 0 }); // a closed read of the pool comes first
+    input.positions.push({ ...input.positions[1]! }); // the same venue read twice
+    input.positions.push({ ...input.positions[2]!, venueId: 'hedera:token:0.0.1', open: false, valueUsd: 0 }); // not held
+    const asked: string[] = [];
+    const value = (then: { venueId: string; valueUsd: number }) => {
+      asked.push(then.venueId);
+      return { inPnlUsd: then.venueId === VENUE ? 10 : -200, outPnlUsd: 0, basis: 'test' };
+    };
+    const outcomes = outcomesSince(input, { at: '2026-12-04T02:00:00Z' }, value)!;
     expect(outcomes.map((o) => [o.venueId, o.inPnlUsd, o.horizonHours])).toEqual([
       [VENUE, 10, 2],
       [OTHER, -200, 2],
     ]);
-    expect(outcomesSince(input, { at: START, positions: later.positions })).toBeNull();
+    expect(asked).toEqual([VENUE, OTHER]);
+    expect(outcomesSince(input, { at: START }, value)).toBeNull();
+    // A venue the series cannot value keeps the whole case waiting.
+    expect(outcomesSince(input, { at: '2026-12-04T02:00:00Z' }, (then) => (then.venueId === OTHER ? null : value(then)))).toBeNull();
+  });
+
+  it('values a held position as it stood at the case, so a later exit by the live version is not read as a loss', () => {
+    const at = (m: number): string => new Date(Date.parse(START) + m * 60_000).toISOString();
+    const priced = (m: number, hbar: number) => ({ ...point(at(m), hbar), priceUsd: { ...point(at(m), hbar).priceUsd, [WHBAR]: hbar } });
+    const value = valueAlongSeries({ series: [priced(0, 0.047), priced(30, 0.044), priced(60, 0.04)], tokens, pairs: {}, wrappedHbar: WHBAR, dollarToken: USDC });
+    // 10,000 WHBAR held at the case. Whatever the live version did since, left alone it lost $70; taken out, nothing.
+    const then = { venueId: HOLD, at: START, open: true, holdings: [{ token: WHBAR, amount: 1_000_000_000_000n }], unclaimed: [], valueUsd: 470 };
+    const v = value(then, START, at(60))!;
+    expect(v.inPnlUsd).toBeCloseTo(-70, 6);
+    expect(v.outPnlUsd).toBeCloseTo(0, 6);
+    expect(value(then, START, at(10))).toBeNull(); // no later point yet
+    expect(value(then, at(-60), at(60))).toBeNull(); // no point near the case
   });
 });

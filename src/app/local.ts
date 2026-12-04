@@ -55,16 +55,18 @@ export interface LocalState {
   heirBooks?: { seq: number; at: string; venueId: string; kind: 'exit' | 'stay'; before: string; after?: string; costUsd: number }[];
   // The agent's own drafts of an heir. `since`: when it began keeping this; owner's orders older than that are
   // not applied. `lastAt` and `lastRecord`: the last attempt and the record it was made from, written before
-  // the writer is asked, so a failed or interrupted draft is never retried on the same record. `ordersThrough`:
+  // the writer is asked, so a failed or interrupted draft is never retried on the same record. `throughSeq`: the
+  // newest scored call that attempt saw; a draft of its own needs enough scored calls newer than it. `ordersThrough`:
   // the last owner's order on the log already applied. `unannounced`: a kept draft whose message is not on the
   // log yet; it is not tried until it is.
   ownDrafts?: {
     since: string;
     lastAt?: string;
     lastRecord?: string;
+    throughSeq?: number;
     ordersThrough?: number;
     last?: { at: string; ok: boolean; why: string; hash?: string };
-    unannounced?: { hash: string; why: string; record: CandidateRecord; order?: number };
+    unannounced?: { hash: string; why: string; record: CandidateRecord; order?: number; changed?: ('prompt' | 'thresholds' | 'model')[] };
   };
 }
 

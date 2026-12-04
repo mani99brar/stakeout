@@ -208,6 +208,10 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
     record: z.strictObject({ from: isoTime, to: isoTime, scored: wholeNumber, misses: wholeNumber, falseAlarms: wholeNumber, leftOut: wholeNumber }),
     order: wholeNumber.optional(),
     at: isoTime,
+    hash: z.string().regex(/^[0-9a-f]{64}$/),
+    parentHash: z.string().regex(/^[0-9a-f]{64}$/),
+    changed: z.array(z.enum(['prompt', 'thresholds', 'model'])).max(3),
+    drill,
   }),
 ]);
 

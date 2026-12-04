@@ -89,6 +89,7 @@ describe('the agent drafts its own heir', () => {
     let h!: Harness;
     const w = writer(() => h);
     h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
     const first = await h.round(); // the first hourly pass: the agent begins keeping drafts now
     await seedCalls(h, first.at, ['STAY', 'STAY', 'STAY', 'STAY', 'LEAVE']);
     h.advance(HOUR);
@@ -106,8 +107,14 @@ describe('the agent drafts its own heir', () => {
 
     const [draft] = await drafts(h);
     const store = new BrainStore(h.parts.brainsDir);
-    expect(draft).toMatchObject({ parent: store.active().config, record: { scored: 6, misses: 0, falseAlarms: 1, leftOut: 0 } });
     const kept = store.list().find((hash) => hash !== store.activeHash())!;
+    expect(draft).toMatchObject({
+      parent: store.active().config,
+      hash: kept,
+      parentHash: store.activeHash(),
+      changed: ['thresholds'],
+      record: { scored: 6, misses: 0, falseAlarms: 1, leftOut: 0 },
+    });
     expect(store.get(kept).meta).toMatchObject({ parent: store.activeHash(), writtenBy: 'the agent' });
     expect(draft!.version).toEqual(store.get(kept).config);
     // Its cost is in the books as an estimate on the owner's plan.
@@ -122,6 +129,7 @@ describe('the agent drafts its own heir', () => {
     let h!: Harness;
     const w = writer(() => h, { fail: true });
     h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
     const first = await h.round();
     await seedCalls(h, first.at, ['STAY', 'STAY', 'STAY', 'STAY', 'STAY', 'LEAVE']);
     h.advance(HOUR);
@@ -134,19 +142,47 @@ describe('the agent drafts its own heir', () => {
     for (let i = 0; i < 26; i++) await hourOn(h); // another day: the record has not changed
     expect(w.asked).toHaveLength(1);
 
-    // One more scored call makes it a new record, and a day has passed: it is asked again.
+    // One more scored call makes it a new record, and a day has passed, but six newer calls are needed.
     const r = await h.round();
     await seedCalls(h, r.at, ['STAY']);
+    h.advance(HOUR);
+    await hourOn(h);
+    await hourOn(h);
+    expect(w.asked).toHaveLength(1);
+    // Six scored calls newer than the last attempt's record: it is asked again.
+    const r2 = await h.round();
+    await seedCalls(h, r2.at, ['STAY', 'STAY', 'STAY', 'STAY', 'STAY']);
     h.advance(HOUR);
     await hourOn(h);
     await hourOn(h);
     expect(w.asked).toHaveLength(2);
   });
 
+  it('drafts nothing under an exit-only leash, and refuses an order there with the reason, once', async () => {
+    let h!: Harness;
+    const w = writer(() => h);
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash({ exitOnly: true });
+    const first = await h.round();
+    await seedCalls(h, first.at, ['STAY', 'STAY', 'STAY', 'STAY', 'STAY', 'LEAVE']);
+    h.advance(HOUR);
+    for (let i = 0; i < 25; i++) await hourOn(h); // a day on, six scored calls, one false alarm
+    expect(w.asked).toHaveLength(0);
+    await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: 'draft one now', at: h.now().toISOString() });
+    h.advance(1000);
+    const notes = await hourOn(h);
+    expect(notes.find((n) => n.includes('order to draft'))).toMatch(/refused: the leash is exit-only/);
+    const from = h.lines.length;
+    for (let i = 0; i < 2; i++) await hourOn(h);
+    expect(h.lines.slice(from).filter((l) => l.includes('order to draft'))).toEqual([]);
+    expect(w.asked).toHaveLength(0);
+  });
+
   it("drafts at once on the owner's order, applies each order once, and keeps that across a restart", async () => {
     let h!: Harness;
     const w = writer(() => h);
     h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
     const first = await h.round();
     await seedCalls(h, first.at, ['LEAVE']); // one scored call, far below the count
     h.advance(HOUR);
@@ -173,6 +209,7 @@ describe('the agent drafts its own heir', () => {
     let h!: Harness;
     const w = writer(() => h);
     h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
     await h.round(); // the first hourly pass
     h.advance(50 * 60_000);
     const later = await h.round(); // not an hourly pass
@@ -190,6 +227,7 @@ describe('the agent drafts its own heir', () => {
     let h!: Harness;
     const w = writer(() => h);
     h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
     const first = await h.round();
     await seedCalls(h, first.at, ['STAY', 'STAY', 'STAY', 'STAY', 'STAY', 'LEAVE']);
     h.advance(HOUR);

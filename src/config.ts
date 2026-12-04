@@ -109,7 +109,7 @@ export const LIMITS = {
   // when nothing changes); six asks for more than that, and a day with any movement (a check at most hourly)
   // passes it.
   heirMinScoredCalls: 6,
-  heirWriteEveryHours: 24, // the least time between two drafts the agent starts by itself, in hourly passes
+  heirWriteEveryHours: 24, // the least time between two drafts the agent starts by itself, in hours of real time
 } as const;
 
 /**

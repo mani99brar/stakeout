@@ -1990,6 +1990,7 @@ function withDrill(msg: LogMessage): LogMessage {
     case 'profile':
     case 'books':
     case 'incident':
+    case 'heir-candidate':
       return { ...msg, drill: true };
     default:
       return msg;

@@ -299,8 +299,22 @@ export type LogMessage =
   | { v: 1; type: 'approval'; what: 'step-up' | 're-arm' | 'drill' | 'exit-only' | 'resolved' | 'draft-heir'; note: string; at: string }
   // The agent drafted a new version of its judgement from its own record and kept it. The draft moves nothing;
   // it is tried as a ghost next and can take the seat only through a public handover. `order` is the sequence
-  // number of the owner's order that asked for it, when one did.
-  | { v: 1; type: 'heir-candidate'; version: BrainConfig; parent: BrainConfig; why: string; record: CandidateRecord; order?: number; at: string };
+  // number of the owner's order that asked for it, when one did. `hash` is the candidate's hash in the version
+  // store, `parentHash` the live version's, and `changed` the parts the draft changed.
+  | {
+      v: 1;
+      type: 'heir-candidate';
+      version: BrainConfig;
+      parent: BrainConfig;
+      why: string;
+      record: CandidateRecord;
+      order?: number;
+      at: string;
+      hash: string;
+      parentHash: string;
+      changed: ('prompt' | 'thresholds' | 'model')[];
+      drill?: boolean;
+    };
 
 /** What the record a draft was written from held, in counts. */
 export interface CandidateRecord {
