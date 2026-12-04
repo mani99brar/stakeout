@@ -197,7 +197,8 @@ publishes grades; it moves nothing.
 included) is worth 6% less than when the leash was last armed, the agent leaves every placement, sells
 every moving token for USDC in slices, keeps the fee reserve, and goes exit-only until you re-arm.
 
-**Holding a token.** A token is a placement like a pool. Add its id to `allowedVenues` as
+**Holding a token.** A token is a placement like a pool, except that it earns no fees: the model may buy
+it on its own judgement of its grade, price, record and what it has read. Add its id to `allowedVenues` as
 `hedera:token:<token id>`, for example `"hedera:token:0.0.731861"` for SAUCE. It is graded and capped
 like a pool, counts as moving money under `maxMovingUsd`, and is bought on the model's RE-ENTER with the
 one money its trading pool pairs it with: the HBAR the book already holds (from an earlier exit) or idle

@@ -67,6 +67,9 @@ it says RE-ENTER, and when it gives no word nothing goes in. **(draft)**
 qualifies, the money waits as USDC in its own account. **(ruling)** As built, the model names the venue and
 code sizes the entry by the room the leash leaves; what comes out of a pool waits as it came out, USDC and
 HBAR, and only the loss stop sells HBAR for USDC. **(draft)**
+A held token earns no fees. The model may choose one on its own judgement of its grade, price, record and
+what it has read; the test that fees pay for the move is for pools only. Code sets the amount and the leash
+caps it. **(ruling)**
 
 ## 3. When it cannot tell
 

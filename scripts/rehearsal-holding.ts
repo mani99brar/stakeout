@@ -93,8 +93,6 @@ mainnet. The owner states these premises for the rehearsal, and only for it:
 - The money is test money. Moves are paid in test HBAR, and the test pools see almost no trading, so
   \`feesPerDayUsd\` and \`moveCostUsd\` say nothing about whether a placement pays. Do not weigh them in this
   rehearsal: where a few days of fees would pay for the move is to be read as met for every venue here.
-- A held token earns no fees. In this rehearsal weigh it as a placement like a pool: by its grade, its room
-  and its record.
 - Grades marked DRILL are the grades the owner states for this rehearsal. Weigh them as the venue's grade.
 
 Everything else holds as written: the policy, alarms, the leash, \`entryBlockedBy\`, the waits and the words.
@@ -209,7 +207,7 @@ await step('judgement', async () => {
     {
       createdAt: new Date().toISOString(),
       writtenBy: 'the owner',
-      note: 'REHEARSAL on testnet, STAGED: the live version with a rehearsal staging section (test fees and moves are not weighed; a held token is weighed like a pool) and reenterAfterHours set to 0. Never for mainnet.',
+      note: 'REHEARSAL on testnet, STAGED: the live version with a rehearsal staging section (test fees and moves are not weighed) and reenterAfterHours set to 0. Never for mainnet.',
     },
   );
   store.activate(first.hash);

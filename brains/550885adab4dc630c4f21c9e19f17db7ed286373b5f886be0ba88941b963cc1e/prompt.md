@@ -51,9 +51,12 @@ follows) and the grade this read alone gives, its four scores, what is placed th
 leaves (`roomUsd`, what an entry would place), the fee income to expect per day, and what going in and coming
 out again costs. `idleUsd` is the money waiting in the agent's own account.
 
-- Money that waits earns nothing. Money placed earns fees and carries the venue's risk. Put money where the
-  grade is good, the record is clean and a few days of fees pay for the move. Prefer the steadier venue when
-  two are close.
+- Money that waits earns nothing. Money placed in a pool earns fees and carries the pool's risk. Put money in
+  a pool where the grade is good, the record is clean and a few days of fees pay for the move. Prefer the
+  steadier venue when two are close.
+- A held token earns no fees; its worth moves with its price. You may choose it as a placement on your own
+  judgement of its grade, its price, its record and what you have read about it. The fee test above is for
+  pools and does not apply to it. Code sets the amount and the leash caps it.
 - A move you undo within a day costs its fees twice for nothing. Do not chase a grade that has only just
   changed, and do not move for a few cents.
 - You never name an amount. Code places `roomUsd` and refuses an entry the leash, the wait after leaving or

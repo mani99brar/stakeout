@@ -190,3 +190,14 @@ describe('the leash in force', () => {
     expect(render('screen', input).text).toContain(LINK_NOTICE);
   });
 });
+
+describe('a held token', () => {
+  it('is said plainly to earn no fees, with the fee test kept for pools, in the first version and in the answer rules', () => {
+    expect(GENESIS.promptTemplate).toContain('A held token earns no fees');
+    expect(GENESIS.promptTemplate).toContain('The fee test above is for\n  pools and does not apply to it');
+    expect(GENESIS.promptTemplate).toContain('Code sets the amount and the leash caps it.');
+    const text = renderPrompt({ ...version, promptTemplate: GENESIS.promptTemplate }, 'screen', decisionInput()).text;
+    expect(text).toContain('In a pool, put money in only where the fees it should earn');
+    expect(text).toContain('A held token earns no fees: weigh it on its grade, its\nprice, its record and what you have read.');
+  });
+});
