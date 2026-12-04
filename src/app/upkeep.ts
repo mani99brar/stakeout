@@ -59,6 +59,8 @@ export class Upkeep {
     const have = this.agent.state.armed;
     if (have && have.since === since) return { since, startUsd: have.startUsd, book: fromBigJson<Book>(have.book) };
     const book = this.book(s);
+    // A round that could not read every venue does not set the measure: the next whole read does.
+    if (s.incomplete.length > 0) return { since, startUsd: s.capitalUsd, book };
     this.agent.state.armed = { since, startUsd: s.capitalUsd, book: bigJson(book) };
     this.agent.note(`the loss stop is measured from $${s.capitalUsd.toFixed(2)}, the book's value now`);
     return { since, startUsd: s.capitalUsd, book };

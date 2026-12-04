@@ -58,7 +58,7 @@ import { MarketFlow } from './market-flow.js';
 import type { Parts } from './parts.js';
 import { LogRecord } from './record.js';
 import { Upkeep } from './upkeep.js';
-import { hbarUsd, priceOf, Venues } from './venues.js';
+import { hbarUsd, idleDollarsUsd, priceOf, Venues } from './venues.js';
 
 const NATIVE = 'HBAR';
 const FULL = 10_000;
@@ -99,6 +99,8 @@ export interface Situation {
   idleUsdc: bigint;
   bookHbar: bigint;
   thresholds: Thresholds;
+  /** Venues that may hold the agent's money and could not be read this round. While any is listed, the book is not whole. */
+  incomplete: string[];
 }
 
 /** A call that missed its publish deadline and may still land. */
@@ -259,9 +261,18 @@ export class Agent {
     // Venues: the ones the leash allows, and the ones a position was last opened in.
     const ids = new Set<string>(leash?.allowedVenues ?? []);
     for (const c of this.record.calls) if (c.call.word === 'RE-ENTER') ids.add(c.call.venueId);
+    // And the ones a position was last seen open in, whoever opened it and whatever the leash lists now.
+    for (const id of this.state.heldVenues) ids.add(id);
     if (ids.size === 0) ids.add(`hedera:saucerswap-v2:${NETWORKS[parts.network].saucer.pool}`);
     const read = await this.venues.read([...ids], parts.agentAccount, at);
     for (const u of read.unreadable) this.note(`venue ${u.venueId} could not be read: ${u.why}`);
+    const incomplete = parts.agentAccount ? read.unreadable.filter((u) => !u.unsupported).map((u) => u.venueId) : [];
+    if (incomplete.length > 0) this.note(`the book is not whole this round (${incomplete.join(', ')} unread): the loss stop is not measured and nothing is entered`);
+    for (const p of read.positions) {
+      const known = this.state.heldVenues.includes(p.venueId);
+      if (p.open && !known) this.state.heldVenues.push(p.venueId);
+      if (!p.open && known) this.state.heldVenues = this.state.heldVenues.filter((id) => id !== p.venueId);
+    }
 
     const price = await hbarUsd(parts, read.states);
     let wallet: TokenAmount[];
@@ -282,7 +293,12 @@ export class Agent {
     }
     const idleUsdc = wallet.find((w) => w.token === usdc)?.amount ?? 0n;
     const usdcPrice = priceOf(usdc, read.states, true) ?? 1;
-    const capitalUsd = read.positions.reduce((sum, p) => sum + (p.open ? p.valueUsd : 0), 0) + (Number(idleUsdc) / 1e6) * usdcPrice + (Number(bookHbar) / TINYBAR) * price;
+    const decimalsOf = (token: string): number | undefined => read.adapters.flatMap((a) => a.pool.tokens).find((t) => t.id === token)?.decimals;
+    const capitalUsd =
+      read.positions.reduce((sum, p) => sum + (p.open ? p.valueUsd : 0), 0) +
+      (Number(idleUsdc) / 1e6) * usdcPrice +
+      idleDollarsUsd(parts.network, wallet, decimalsOf, read.states) +
+      (Number(bookHbar) / TINYBAR) * price;
 
     // Grades, from the thresholds of the version that is live.
     const judgement = loadActiveJudgement(parts.brainsDir);
@@ -340,6 +356,7 @@ export class Agent {
       idleUsdc,
       bookHbar,
       thresholds: judgement.thresholds,
+      incomplete,
     };
   }
 
@@ -401,7 +418,8 @@ export class Agent {
       const quotes = s.adapters.map((a, i) => ({ venueId: a.ref.id, token0: a.ref.tokens[0]!, token1: a.ref.tokens[1]!, sqrtPriceX96: s.states[i]!.pool!.sqrtPriceX96, feePips: s.states[i]!.pool!.feePips }));
       const dollarTokens = [...new Set(s.refs.flatMap((r) => r.tokens))].filter((t) => t !== usdc && isDollarToken(parts.network, t));
       const fired = plainRules({
-        leash,
+        // A book with a venue missing from it looks like a loss. The stop is measured on a whole book only.
+        leash: s.incomplete.length > 0 ? { ...leash, lossStopPct: null } : leash,
         startUsd: armed.startUsd,
         bookUsd: s.capitalUsd,
         positions: s.positions,
@@ -420,7 +438,21 @@ export class Agent {
     if (decisions.length === 0) {
       for (const p of open) {
         const profile = s.profiles.find((x) => x.venue.id === p.venueId);
-        if (!profile) continue;
+        const listed = leash.allowedVenues.includes(p.venueId);
+        if (!profile) {
+          // A venue the leash no longer lists holds nothing, graded or not.
+          if (!listed) {
+            decisions.push({
+              venueId: p.venueId,
+              word: 'LEAVE',
+              reason: 'Plain rule (leash): the leash in force does not list this venue, so nothing stays in it.',
+              kind: 'allocation',
+              evidence: [this.venueLink(s, p.venueId)],
+              decidedBy: { by: 'rule', rule: 'leash' },
+            });
+          }
+          continue;
+        }
         // Under the security floor: out, whatever the other scores say.
         const floor = floorRule({ position: p, profile, securityFloor: leash.securityFloor });
         if (floor) {
@@ -428,7 +460,6 @@ export class Agent {
           continue;
         }
         // A grade that holds no money, or a venue the leash no longer lists: out.
-        const listed = leash.allowedVenues.includes(p.venueId);
         const cap = leash.maxUsdByGrade[profile.grade];
         if (!listed || profile.grade === 'D' || !(cap > 0)) {
           decisions.push({
@@ -651,6 +682,10 @@ export class Agent {
     }
     if (this.late) {
       this.note('an earlier call is still on its way to the log; nothing new is said until its fate is known');
+      return [];
+    }
+    if (decision.word === 'RE-ENTER' && s.incomplete.length > 0) {
+      this.note(`${s.incomplete.join(', ')} could not be read, so what the agent already holds is not known: the RE-ENTER for ${decision.venueId} is not said`);
       return [];
     }
     const live = !this.parts.dryRun && this.parts.log !== null && this.parts.sender !== null;

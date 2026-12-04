@@ -1,6 +1,6 @@
 // The venues the agent reads and acts in. A venue named by the leash is opened once and kept. Only
 // SaucerSwap V2 pools are opened here; any other kind of id is reported and left alone.
-import { NETWORKS } from '../config.js';
+import { NETWORKS, type Network } from '../config.js';
 import type { PositionState, TokenAmount, VenueRef, VenueState } from '../types.js';
 import { SaucerV2Adapter } from '../venues/saucer-v2-adapter.js';
 import { readWallet } from '../venues/wallet.js';
@@ -13,7 +13,8 @@ export interface VenueRead {
   refs: VenueRef[];
   states: VenueState[];
   positions: PositionState[];
-  unreadable: { venueId: string; why: string }[];
+  // `unsupported`: a kind of venue this agent cannot open at all, so it holds none of its money.
+  unreadable: { venueId: string; why: string; unsupported: boolean }[];
 }
 
 const NATIVE = 'HBAR';
@@ -21,6 +22,7 @@ const NATIVE = 'HBAR';
 export class Venues {
   private readonly open = new Map<string, SaucerV2Adapter>();
   private readonly refused = new Map<string, string>();
+  private readonly unsupported = new Set<string>();
 
   constructor(private readonly parts: Pick<Parts, 'chain' | 'sender' | 'network' | 'now'>) {}
 
@@ -39,6 +41,7 @@ export class Venues {
     const parsed = parseVenueId(venueId);
     if (!parsed || parsed.kind !== 'pool') {
       this.refused.set(venueId, 'only SaucerSwap V2 pools are wired to the running agent');
+      this.unsupported.add(venueId);
       return undefined;
     }
     try {
@@ -63,7 +66,7 @@ export class Venues {
     for (const id of [...new Set(venueIds)]) {
       const adapter = await this.ensure(id);
       if (!adapter) {
-        out.unreadable.push({ venueId: id, why: this.refused.get(id) ?? 'not readable' });
+        out.unreadable.push({ venueId: id, why: this.refused.get(id) ?? 'not readable', unsupported: this.unsupported.has(id) });
         continue;
       }
       try {
@@ -76,7 +79,7 @@ export class Venues {
         out.states.push(state);
         out.positions.push(position);
       } catch (err) {
-        out.unreadable.push({ venueId: id, why: err instanceof Error ? err.message : String(err) });
+        out.unreadable.push({ venueId: id, why: err instanceof Error ? err.message : String(err), unsupported: false });
       }
     }
     return out;
@@ -111,4 +114,27 @@ export function priceOf(token: string, states: readonly VenueState[], dollar: bo
     if (typeof p === 'number' && Number.isFinite(p) && p > 0) return p;
   }
   return dollar ? 1 : undefined;
+}
+
+/**
+ * The dollar value of the dollar tokens, other than USDC, that sit idle in the account: what an exit from
+ * a dollar-to-dollar pool paid out on its second side. They are the book's money like idle USDC is; left
+ * out, the book would seem to shrink by that much after such an exit. A token whose decimals are not known
+ * is not counted.
+ */
+export function idleDollarsUsd(
+  network: Network,
+  wallet: readonly TokenAmount[],
+  decimalsOf: (token: string) => number | undefined,
+  states: readonly VenueState[],
+): number {
+  const { usdc } = NETWORKS[network].tokens;
+  let usd = 0;
+  for (const held of wallet) {
+    if (held.token === usdc || held.token === NATIVE || held.amount <= 0n || !isDollarToken(network, held.token)) continue;
+    const decimals = decimalsOf(held.token);
+    if (decimals === undefined) continue;
+    usd += (Number(held.amount) / 10 ** decimals) * (priceOf(held.token, states, true) ?? 1);
+  }
+  return usd;
 }

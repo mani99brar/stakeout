@@ -16,6 +16,7 @@ export interface LocalState {
   seenSignals: string[];
   pendingFees: { txId: string; what: string }[]; // transactions whose fee is not in the books yet
   bookHbarTinybar: string; // HBAR that came out of positions and belongs to the book, not to the fee money
+  heldVenues: string[]; // venues a position was last seen open in; read every round until seen closed
   fundingSeenThrough?: string; // consensus time through which transfers from the owner were booked
   heirTried: string[]; // candidate versions whose ghost run was already started
   leashRequestAt?: string;
@@ -26,7 +27,7 @@ export interface LocalState {
   exits: { seq: number; at: string; before: string; after: string; costUsd: number }[];
 }
 
-export const emptyState = (): LocalState => ({ seenSignals: [], pendingFees: [], bookHbarTinybar: '0', heirTried: [], snapBacks: [], markets: {}, exits: [] });
+export const emptyState = (): LocalState => ({ seenSignals: [], pendingFees: [], bookHbarTinybar: '0', heldVenues: [], heirTried: [], snapBacks: [], markets: {}, exits: [] });
 
 export function readState(file: string): LocalState {
   if (!existsSync(file)) return emptyState();
