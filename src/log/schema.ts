@@ -6,6 +6,7 @@
 // shapes and the shared types are the same.
 import { z } from 'zod';
 import type { BookEntry, Leash, LogMessage, Proposal } from '../types.js';
+import type { LedgerEntry } from './book-lines.js';
 import { isoToNanos } from './time.js';
 
 export const TEXT_MAX = 4000;
@@ -46,10 +47,10 @@ export const LeashSchema = z
   .refine((l) => l.maxUsdByGrade.D === 0, 'grade D may never hold money');
 
 const DecidedBySchema = z.discriminatedUnion('by', [
-  z.strictObject({ by: z.literal('model'), model: text, promptHash: text }),
+  z.strictObject({ by: z.literal('model'), model: text, promptHash: text, thresholdsHash: text.optional() }),
   z.strictObject({
     by: z.literal('rule'),
-    rule: z.enum(['range', 'loss-stop', 'log-slow', 'model-unavailable', 'leash', 'owner-order']),
+    rule: z.enum(['range', 'loss-stop', 'log-slow', 'model-unavailable', 'leash', 'owner-order', 'market', 'allocation']),
   }),
 ]);
 
@@ -140,6 +141,8 @@ const CapitalSchema = z.strictObject({
 });
 
 const v = z.literal(1);
+// The label of a rehearsal round, on the messages the agent writes (a call carries its own).
+const drill = z.boolean().optional();
 
 export const LogMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ v, type: z.literal('policy'), hash: text, at: isoTime }),
@@ -153,8 +156,9 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
     venueId: id,
     txId: text,
     consensusAt: isoTime,
+    drill,
   }),
-  z.strictObject({ v, type: z.literal('question'), question: QuestionSchema }),
+  z.strictObject({ v, type: z.literal('question'), question: QuestionSchema, drill }),
   z.strictObject({
     v,
     type: z.literal('answer'),
@@ -162,10 +166,11 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
     answer: YesNoVoid,
     evidence: z.array(EvidenceSchema).max(50),
     at: isoTime,
+    drill,
   }),
   z.strictObject({ v, type: z.literal('handover'), handover: HandoverSchema }),
   z.strictObject({ v, type: z.literal('ghost-call'), runId: id, version: BrainConfigSchema, call: CallSchema }),
-  z.strictObject({ v, type: z.literal('proposal'), proposal: ProposalSchema }),
+  z.strictObject({ v, type: z.literal('proposal'), proposal: ProposalSchema, drill }),
   z.strictObject({
     v,
     type: z.literal('challenge'),
@@ -183,9 +188,9 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
     note: text,
     at: isoTime,
   }),
-  z.strictObject({ v, type: z.literal('profile'), venueId: id, grade: GradeSchema, hash: text, at: isoTime }),
-  z.strictObject({ v, type: z.literal('books'), hash: text, totals: TotalsSchema, capital: CapitalSchema, at: isoTime }),
-  z.strictObject({ v, type: z.literal('incident'), what: text, at: isoTime, evidence: z.array(EvidenceSchema).max(50) }),
+  z.strictObject({ v, type: z.literal('profile'), venueId: id, grade: GradeSchema, hash: text, at: isoTime, drill }),
+  z.strictObject({ v, type: z.literal('books'), hash: text, totals: TotalsSchema, capital: CapitalSchema, at: isoTime, drill }),
+  z.strictObject({ v, type: z.literal('incident'), what: text, at: isoTime, evidence: z.array(EvidenceSchema).max(50), drill }),
   z.strictObject({ v, type: z.literal('config'), what: z.enum(['prompt', 'model', 'thresholds']), hash: text, at: isoTime }),
   z.strictObject({
     v,
@@ -209,16 +214,18 @@ const bookCommon = {
   note: text.optional(),
 };
 
+// The labels are listed in book-lines.ts, with what each one means. The books carry a few that the
+// shared BookEntry type does not have yet; the proof at the end of this file covers both.
 export const BookEntrySchema = z.discriminatedUnion('side', [
   z.strictObject({ side: z.literal('revenue'), source: z.enum(['pool-fees', 'check-sale', 'watch-sale']), ...bookCommon }),
   z.strictObject({
     side: z.literal('cost'),
-    source: z.enum(['network-fee', 'data-purchase', 'facilitator-fee']),
+    source: z.enum(['network-fee', 'venue-fee', 'failed-action', 'market-reward', 'data-purchase', 'facilitator-fee']),
     ...bookCommon,
   }),
   z.strictObject({
     side: z.literal('not-revenue'),
-    source: z.enum(['team-test', 'bond-return', 'owner-funding']),
+    source: z.enum(['team-test', 'unidentified-payer', 'unconfirmed-sale', 'owner-funding', 'bond-return']),
     ...bookCommon,
   }),
   z.strictObject({ side: z.literal('disclosed'), source: z.literal('inference-on-owner-plan'), ...bookCommon }),
@@ -261,5 +268,7 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const logMessageMatches: Same<z.infer<typeof LogMessageSchema>, LogMessage> = true;
 const leashMatches: Same<z.infer<typeof LeashSchema>, Leash> = true;
 const proposalMatches: Same<z.infer<typeof ProposalSchema>, Proposal> = true;
-const bookEntryMatches: Same<z.infer<typeof BookEntrySchema>, BookEntry> = true;
-void [logMessageMatches, leashMatches, proposalMatches, bookEntryMatches];
+// A book line is checked against the books' own wider type, and every shared BookEntry must fit in it.
+const bookEntryMatches: Same<z.infer<typeof BookEntrySchema>, LedgerEntry> = true;
+const sharedBookEntryFits: BookEntry extends LedgerEntry ? true : false = true;
+void [logMessageMatches, leashMatches, proposalMatches, bookEntryMatches, sharedBookEntryFits];

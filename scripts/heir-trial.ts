@@ -4,29 +4,29 @@
 //   3. score both versions and draft the handover proposal;
 //   4. with --assume-in-force, pretend the challenge period passed and switch the scratch store's pointer.
 //
-// The log here is a list in memory that prints each message; nothing reaches Hedera. The Brain below is a
-// minimal stand-in that asks the `claude` tool with a version's own template, so that the two versions being
-// compared are really the two sets of words and numbers on disk.
+// The log here is a list in memory that prints each message; nothing reaches Hedera. Both versions answer
+// through `brainFromVersion`, the same function the live agent builds its Brain with, so the two versions
+// being compared are really the two sets of words and numbers on disk, run by the code that would run them.
 //
-// Usage: tsx scripts/heir-trial.ts [--store data/heir-write/brains] [--effort low|medium|high] [--assume-in-force]
+// Usage: tsx scripts/heir-trial.ts [--store data/heir-write/brains] [--assume-in-force]
 // --assume-in-force is refused for any store outside data/heir-write/.
+// The child's login comes from the environment, as for the live brain (see src/brain/settings.ts).
 import { readFileSync, realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { askClaude } from '../src/heir/claude.js';
+import { brainFromVersion } from '../src/brain/claude-brain.js';
+import { settingsFromEnv } from '../src/brain/settings.js';
 import { compareVersions, publishProposal } from '../src/heir/compare.js';
 import { GhostRun } from '../src/heir/ghost.js';
-import { ANSWER_SCHEMA, promptFor } from '../src/heir/render.js';
 import { REPLAYS, replayInputs, withReplayOutcomes } from '../src/heir/replays.js';
 import { BrainStore } from '../src/heir/store.js';
 import { takeOver } from '../src/heir/takeover.js';
-import type { BrainVersion } from '../src/heir/version.js';
-import type { Brain, Decision, DecisionInput, LogMessage, LogRef, PublicLog } from '../src/types.js';
+import { type BrainVersion, sameConfig } from '../src/heir/version.js';
+import type { Brain, LogMessage, LogRef, PublicLog } from '../src/types.js';
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
-const effort = (arg('effort') ?? 'medium') as 'low' | 'medium' | 'high';
 const storeRoot = resolve(arg('store') ?? 'data/heir-write/brains');
 const assumeInForce = process.argv.includes('--assume-in-force');
 // Skipping the challenge period is for the scratch store that scripts/heir-write.ts makes, and for nothing
@@ -47,14 +47,9 @@ const candidates = store
 const candidate = candidates[0];
 if (!candidate) throw new Error('no candidate written from the active version; run scripts/heir-write.ts first');
 
-/** A Brain that reads one stored version's template and asks its model. */
-function brainFrom(version: BrainVersion): Brain {
-  const decide = async (input: DecisionInput, how: 'low' | 'medium' | 'high'): Promise<Decision> => {
-    const reply = await askClaude({ prompt: promptFor(version, input), schema: ANSWER_SCHEMA, model: version.model, effort: how, timeoutMs: 5 * 60_000 });
-    return { ...(reply.output as unknown as Decision), decidedBy: { by: 'model', model: version.model, promptHash: version.config.promptHash } };
-  };
-  return { screen: (input) => decide(input, 'low'), review: (input) => decide(input, effort) };
-}
+/** The Brain of one stored version, built the way the live agent builds its own. */
+const settings = settingsFromEnv();
+const brainFrom = (version: BrainVersion): Brain => brainFromVersion(version, { settings });
 
 /** A log that lives in memory and prints what it is given. */
 class PrintingLog implements PublicLog {
@@ -64,7 +59,7 @@ class PrintingLog implements PublicLog {
     const ref: LogRef = { topicId: 'memory', sequenceNumber: n, consensusAt: new Date().toISOString(), url: `memory://log/${n}` };
     this.messages.push({ msg, ref, payer: 'memory' });
     if (msg.type === 'ghost-call') {
-      const who = msg.version.promptHash === live.config.promptHash ? 'live     ' : 'candidate';
+      const who = sameConfig(msg.version, live.config) ? 'live     ' : 'candidate';
       const frac = msg.call.fractionBps === undefined ? '' : ` ${msg.call.fractionBps / 100}%`;
       console.log(`  #${n} ghost-call ${who} ${msg.call.word}${frac} (${msg.call.kind}, drill=${String(msg.call.drill)}) ${msg.call.reason}`);
     } else console.log(`  #${n} ${msg.type}`);
@@ -86,7 +81,7 @@ const run = new GhostRun({ runId, live: live.config, candidate, candidateBrain: 
 
 console.log(`live      ${live.hash} (${live.model})`);
 console.log(`candidate ${candidate.hash} (${candidate.model}), written by ${candidate.meta.writtenBy}`);
-console.log(`ghost run ${runId}: ${REPLAYS.length} replays, both versions asked, effort ${effort}\n`);
+console.log(`ghost run ${runId}: ${REPLAYS.length} replays, both versions asked, login ${settings.login}\n`);
 
 const started = Date.now();
 const cases = await run.replay(replayInputs(policy), brainFrom(live));

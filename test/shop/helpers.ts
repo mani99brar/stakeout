@@ -10,7 +10,8 @@ import type { Network as X402Network, PaymentPayload, PaymentRequirements } from
 import { PrivateKey, Transaction, TransferTransaction, toFacilitatorHederaSigner, type PublicKey } from './sdk.js';
 import { ExactHederaScheme as FacilitatorScheme } from '@x402/hedera/exact/facilitator';
 import type { Express } from 'express';
-import type { RiskProfile, BookEntry } from '../../src/types.js';
+import type { RiskProfile } from '../../src/types.js';
+import type { LedgerEntry } from '../../src/log/book-lines.js';
 import type { ProfileSource } from '../../src/shop/reads.js';
 
 export const FEE_PAYER = '0.0.7001';
@@ -157,8 +158,8 @@ export function stubProfiles(list: RiskProfile[]): ProfileSource {
   };
 }
 
-export function bookRecorder(): { entries: BookEntry[]; sink: (entry: BookEntry) => void } {
-  const entries: BookEntry[] = [];
+export function bookRecorder(): { entries: LedgerEntry[]; sink: (entry: LedgerEntry) => void } {
+  const entries: LedgerEntry[] = [];
   return { entries, sink: (entry) => void entries.push(entry) };
 }
 

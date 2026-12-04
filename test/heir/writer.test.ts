@@ -44,10 +44,10 @@ describe('the writer', () => {
     const prompt = writerPrompt(base);
     expect(prompt).toContain(policy);
     expect(prompt).toContain(live.promptTemplate);
-    expect(prompt).toContain('"reenterAfterHours": 24');
+    expect(prompt).toContain(`"reenterAfterHours": ${live.thresholds.reenterAfterHours}`);
     expect(prompt).toContain('4 calls,\n1 misses, 1 false alarms.');
     expect(prompt).toContain('what happened after call 2');
-    expect(prompt).toContain('{{policy}}, {{thresholds}}, {{situation}}, {{answer}}');
+    expect(prompt).toContain('{{mode}}, {{policy}}, {{thresholds}}, {{situation}}, {{answer}}');
     expect(prompt.startsWith('/')).toBe(false);
   });
 

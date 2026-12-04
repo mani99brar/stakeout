@@ -3,6 +3,7 @@ import { hashOf } from '../../src/heir/canon.js';
 import { CHALLENGE_MS, type CaseOutcome, type OutcomeSource, type ScoreEntry, compareVersions, dollarsSaved, publishProposal } from '../../src/heir/compare.js';
 import { GhostRun } from '../../src/heir/ghost.js';
 import { REPLAYS, replayInputs, withReplayOutcomes } from '../../src/heir/replays.js';
+import type { VersionedDecision } from '../../src/heir/version.js';
 import type { Decision, Word } from '../../src/types.js';
 import { FakeBrain, FakeLog, VENUE, candidate, clockAt, inputAt, live, liveDecision } from './fakes.js';
 
@@ -10,7 +11,7 @@ const START = '2026-12-04T00:00:00Z';
 const drain: CaseOutcome = { venueId: VENUE, inPnlUsd: -200, outPnlUsd: 0, moveCostUsd: 1, horizonHours: 24, basis: 'test', estimate: false };
 const quiet: CaseOutcome = { venueId: VENUE, inPnlUsd: 2, outPnlUsd: 0, moveCostUsd: 1, horizonHours: 24, basis: 'test', estimate: false };
 
-function entry(word: Word | null, outcome: CaseOutcome, open = true, extra: Partial<Decision> = {}): ScoreEntry {
+function entry(word: Word | null, outcome: CaseOutcome, open = true, extra: Partial<VersionedDecision> = {}): ScoreEntry {
   return { caseId: 'c', input: inputAt(START, open), decision: word === null ? null : liveDecision(word, extra), outcome };
 }
 const score = dollarsSaved();
@@ -216,7 +217,7 @@ describe('replays in the comparison', () => {
 });
 
 describe('whose judgement is compared', () => {
-  async function oneCase(live: Decision, candidateAnswer: Partial<Decision> & { word: Word }) {
+  async function oneCase(live: Decision, candidateAnswer: Partial<VersionedDecision> & { word: Word }) {
     const log = new FakeLog();
     const clock = clockAt(START);
     const run = new GhostRun({ runId: 'rules', live: (await import('./fakes.js')).live.config, candidate, candidateBrain: new FakeBrain(candidate, () => candidateAnswer), log, now: clock.now, durationMs: 1000 });

@@ -86,7 +86,33 @@ export const LIMITS = {
   slippageBps: 50, // default minimum-amount margin on every liquidity call and swap
   screenEveryMs: 5 * 60_000,
   stopSaleSlices: 4,
+  steadyRangePct: 1, // a dollar-to-dollar position spans this % either side of the entry price
+  publishDeadlineMs: 20_000, // how long a call may take to reach the public log before it counts as late
+  hourlyMs: 60 * 60_000, // the books, the promise check and the least-often model check
+  feeReserveTinybar: 500_000_000n, // HBAR kept out of every placement so the agent can always pay to leave
+  costlyFalseAlarmUsd: 5, // an exit with no public record behind it that cost more than this halves the caps
+  marketWindowMs: 60 * 60_000, // how long a market stays open for bets
+  twinSaleCostBps: 30, // what the rule-only twin is charged for each sale, as a share of the sale
 } as const;
+
+/**
+ * Parts of the agent the owner can switch on one by one. On a test network all are on unless
+ * STAKEOUT_FEATURES names a list; on mainnet a part is on only when the list names it.
+ */
+export const FEATURES = ['market', 'heir', 'shop', 'leash-requests'] as const;
+export type Feature = (typeof FEATURES)[number];
+
+export function featuresFromEnv(network: Network, env: NodeJS.ProcessEnv = process.env): Set<Feature> {
+  const raw = env.STAKEOUT_FEATURES;
+  if (raw === undefined || raw.trim() === '') return new Set(network === 'mainnet' ? [] : FEATURES);
+  const on = new Set<Feature>();
+  for (const name of raw.split(',').map((n) => n.trim()).filter(Boolean)) {
+    if (name === 'none') continue;
+    if (!(FEATURES as readonly string[]).includes(name)) throw new Error(`STAKEOUT_FEATURES names an unknown part: ${name} (known: ${FEATURES.join(', ')})`);
+    on.add(name as Feature);
+  }
+  return on;
+}
 
 export function netFromEnv(): Network {
   const n = process.env.STAKEOUT_NETWORK ?? 'testnet';

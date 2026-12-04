@@ -25,4 +25,8 @@ export const KEY_NAMES = {
   agent: process.env.STAKEOUT_AGENT_KEY ?? 'agent-private-key',
   // Test-only roles (testnet): a second wallet that buys a check and makes swaps so fees accrue.
   tester: process.env.STAKEOUT_TESTER_KEY ?? 'tester-private-key',
+  // The owner signs the leash and the orders; the arbitrator settles disputes. Neither key is ever
+  // loaded by the running agent: only the owner's own scripts read them.
+  owner: process.env.STAKEOUT_OWNER_KEY ?? 'owner-private-key',
+  arbitrator: process.env.STAKEOUT_ARBITRATOR_KEY ?? 'arbitrator-private-key',
 } as const;

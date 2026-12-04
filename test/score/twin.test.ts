@@ -4,7 +4,7 @@ import { ghostLine } from '../../src/score/ghost.js';
 import { twinLine, type TwinOptions } from '../../src/score/twin.js';
 import { book, HOLD, P0, P1, P2, point, poolPoint, series, tokens, USDC, USDT, WHBAR } from './fixtures.js';
 
-const opts = (change: Partial<TwinOptions> = {}): TwinOptions => ({ lossStopPct: 6, usdc: USDC, dollarTokens: [USDT], saleCostBps: 20, ...change });
+const opts = (change: Partial<TwinOptions> = {}): TwinOptions => ({ lossStopPct: 6, network: 'mainnet', dollarTokens: [USDT], saleCostBps: 20, ...change });
 
 // 10,000 WHBAR held in a venue, 100 USDC idle.
 const holdings: Book = {
@@ -158,7 +158,7 @@ describe('twin inputs', () => {
     expect(() => twinLine(book, series, tokens, opts({ saleCostBps: 10_000 }))).toThrow();
     expect(() => twinLine(book, series, tokens, opts({ saleCostBps: Number.NaN }))).toThrow();
     expect(() => twinLine(book, series, tokens, opts({ moveCostUsd: -1 }))).toThrow();
-    expect(() => twinLine(book, series, tokens, opts({ usdc: '0.0.999' }))).toThrow(/decimals/);
+    expect(() => twinLine(book, series, { [WHBAR]: { decimals: 8 } }, opts())).toThrow(/decimals/);
     expect(() => twinLine(book, [], tokens, opts())).toThrow();
   });
 });

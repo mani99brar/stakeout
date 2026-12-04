@@ -119,7 +119,7 @@ describe('capital lines for the books', () => {
       series,
       tokens,
       nowUsd: 640,
-      twin: { lossStopPct: 6, usdc: USDC, dollarTokens: [USDT], saleCostBps: 20 },
+      twin: { lossStopPct: 6, network: 'mainnet', dollarTokens: [USDT], saleCostBps: 20 },
     });
     expect(Object.keys(capital).sort()).toEqual(['ghostUsd', 'holdUsd', 'nowUsd', 'startUsd', 'twinUsd']);
     expect(capital.startUsd).toBeCloseTo(664.454979, 4);
@@ -130,7 +130,7 @@ describe('capital lines for the books', () => {
   });
 
   it('refuses an empty series or a figure that is not a number', () => {
-    const twin = { lossStopPct: null, usdc: USDC, dollarTokens: [], saleCostBps: 0 };
+    const twin = { lossStopPct: null, network: 'mainnet' as const, dollarTokens: [], saleCostBps: 0 };
     expect(() => capitalLines({ start: book, series: [], tokens, nowUsd: 1, twin })).toThrow();
     expect(() => capitalLines({ start: book, series, tokens, nowUsd: Number.NaN, twin })).toThrow();
   });

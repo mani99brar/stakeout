@@ -10,6 +10,6 @@
     "B": 65,
     "C": 50
   },
-  "unsureBand": 5,
-  "reenterAfterHours": 24
+  "unsureBand": 3,
+  "reenterAfterHours": 6
 }

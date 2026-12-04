@@ -4,6 +4,10 @@
 // only, allowances go to those two only and never cover the wrapped-HBAR token, and nothing is signed unless
 // the client that would sign is on the network the signer says it is on.
 //
+// One at a time: every transaction goes through the account's queue (./key-queue.ts) and holds its turn until
+// its receipt and record are in and the mirror node shows it. The queue is exposed as `queue`, so that another
+// part that signs with the same key can put its own transactions through it.
+//
 // Why the native API and not the JSON-RPC relay: the transaction record comes straight from consensus with
 // the fee, every HBAR and token movement and the contract's return data, and there is no nonce to keep in
 // step with a mirror node that runs a few seconds behind.
@@ -21,6 +25,7 @@ import {
 import { getBytes, hexlify } from 'ethers';
 import { NETWORKS } from '../config.js';
 import type { Signer } from '../hedera.js';
+import { QueueMisuse, keyQueue, type KeyQueue } from './key-queue.js';
 import { decodeRevert } from './mirror.js';
 import { NotFound, TxFailed, VenueRefused, type ChainReader, type TxOutcome, type TxSender } from './ports.js';
 
@@ -30,6 +35,8 @@ export interface SenderOptions {
   /** Longest wait for the mirror node to show a finished transaction, so the next read sees its effects. */
   mirrorWaitMs?: number;
   pause?: (ms: number) => Promise<void>;
+  /** The queue this key's transactions go through. By default the one shared by every sender of this account. */
+  queue?: KeyQueue;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -42,6 +49,8 @@ export class HederaSender implements TxSender {
   readonly network: Signer['network'];
   readonly accountId: string;
   readonly evmAddress: string;
+  /** The one queue of this key. Anything else that signs with the key should send through it too. */
+  readonly queue: KeyQueue;
   private gasPriceRead: { tinybar: bigint; at: number } | null = null;
 
   constructor(
@@ -53,6 +62,7 @@ export class HederaSender implements TxSender {
     this.network = signer.network;
     this.accountId = signer.accountId;
     this.evmAddress = signer.evmAddress;
+    this.queue = opts.queue ?? keyQueue(signer.network, signer.accountId);
   }
 
   async contractCall(req: { contractId: string; data: string; gas: number; payableTinybar?: bigint }): Promise<TxOutcome> {
@@ -129,7 +139,19 @@ export class HederaSender implements TxSender {
     return this.gasPriceRead.tinybar;
   }
 
+  /** Takes the key's turn, sends, and keeps the turn until the transaction has settled and can be read back. */
   private async settle(send: () => Promise<TransactionResponse>): Promise<TxOutcome> {
+    try {
+      return await this.queue.run(() => this.sendAndSettle(send));
+    } catch (err) {
+      // Called from inside another task of this key's queue: turned away before anything was signed, and
+      // said so as a refusal, so the action module knows nothing moved.
+      if (err instanceof QueueMisuse) throw new VenueRefused('queue-misuse', err.message);
+      throw err;
+    }
+  }
+
+  private async sendAndSettle(send: () => Promise<TransactionResponse>): Promise<TxOutcome> {
     let response: TransactionResponse;
     try {
       response = await send();

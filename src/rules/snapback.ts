@@ -57,6 +57,10 @@ const MICRO_USD = 1_000_000;
  * The two figures are compared in whole millionths of a dollar, so float noise in the score cannot tip
  * an exit that cost exactly the amount over the line. A labelled drill is a rehearsal the owner
  * approved, not an alarm.
+ *
+ * Only the decision behind the exit is judged: its word, its evidence and what it cost. When its call
+ * reached the public log plays no part, so an exit whose call was published late is judged exactly as
+ * the same exit published on time, and a late call alone never halves a cap.
  */
 export function isCostlyFalseAlarm({ call, savedUsd, maxCostUsd }: AlarmCheck): boolean {
   if (!Number.isFinite(savedUsd)) throw new Error(`savedUsd is not a number: ${savedUsd}`);

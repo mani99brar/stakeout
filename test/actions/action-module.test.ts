@@ -17,6 +17,9 @@ import type {
 
 const POOL = 'hedera:saucerswap-v2:USDC-HBAR-3000';
 const OTHER = 'hedera:token:SAUCE';
+const USDC = '0.0.5449'; // testnet ids, as in src/config.ts
+const WHBAR = '0.0.15058';
+const SAUCE = '0.0.1183558';
 
 /** An adapter that only records what it was asked to do. */
 class FakeAdapter implements VenueAdapter {
@@ -30,8 +33,8 @@ class FakeAdapter implements VenueAdapter {
   hold: Promise<void> | undefined;
   /** Called as execute starts, before anything is recorded. */
   onExecute: (() => void) | undefined;
-  constructor(id: string) {
-    this.ref = { id, network: 'testnet' } as VenueRef;
+  constructor(id: string, kind: VenueRef['kind'] = id === OTHER ? 'token-holding' : 'saucerswap-v2-pool', tokens: string[] = id === OTHER ? [SAUCE] : [USDC, WHBAR]) {
+    this.ref = { id, chain: 'hedera', network: 'testnet', kind, name: id, tokens, exposure: 'moving' };
   }
   async readVenue(): Promise<VenueState> {
     throw new Error('not used');
@@ -153,7 +156,6 @@ describe('refusals, each before the adapter is touched', () => {
     ['LEAVE with a swap under another rule', 'LEAVE', { decidedBy: { by: 'rule', rule: 'range' } }, swap],
     ['RE-ENTER with an exit', 'RE-ENTER', {}, exit(10_000)],
     ['RE-ENTER with a collect', 'RE-ENTER', {}, collect],
-    ['RE-ENTER with a swap', 'RE-ENTER', lossStop, swap],
   ];
   it.each(wrongKind)('%s', async (_what, word, extra, action) => {
     const { pool, module, guard, guardCalls } = setup();
@@ -426,7 +428,7 @@ describe('one call, one move', () => {
       const pool = new FakeAdapter(POOL);
       let writtenBeforeSend = false;
       pool.onExecute = () => {
-        writtenBeforeSend = done.has(`12:${action.kind}`);
+        writtenBeforeSend = done.has(`testnet:0.0.7001:12:${action.kind}`);
       };
       await new ActionModule([pool], { done }).execute(published(word, extra), action, yes, ctx);
       expect(writtenBeforeSend).toBe(true);
@@ -456,5 +458,152 @@ describe('one call, one move', () => {
 
   it('will not be built with two adapters for one venue', () => {
     expect(() => new ActionModule([new FakeAdapter(POOL), new FakeAdapter(POOL)])).toThrow(/two adapters/);
+  });
+});
+
+describe('RE-ENTER and the swap that prepares the entry', () => {
+  const buyHbar: Action = { kind: 'swap', venueId: POOL, give: { token: USDC, amount: 500_000n }, min: { token: 'HBAR', amount: 20_000_000n } };
+  const sellHbar: Action = { kind: 'swap', venueId: POOL, give: { token: 'HBAR', amount: 20_000_000n }, min: { token: USDC, amount: 400_000n } };
+
+  it.each([
+    ['USDC for the pool\'s HBAR side', buyHbar],
+    ['HBAR for the pool\'s USDC side', sellHbar],
+    ['the wrapped-HBAR token named by its id', { kind: 'swap', venueId: POOL, give: { token: USDC, amount: 500_000n }, min: { token: WHBAR, amount: 20_000_000n } }],
+  ] as [string, Action][])('runs a swap of %s through the call\'s own pool, once the guard accepts it', async (_what, action) => {
+    const { pool, other, module, guard, guardCalls } = setup();
+    const receipt = await module.execute(published('RE-ENTER'), action, guard, ctx);
+    expect(pool.executed).toEqual([{ action, callSeq: 12 }]);
+    expect(other.executed).toEqual([]);
+    expect(guardCalls).toEqual([action]);
+    expect(receipt).toMatchObject({ action: 'swap', venueId: POOL });
+  });
+
+  it('runs the swap and then the enter under one call', async () => {
+    const { pool, module, guard } = setup();
+    const call = published('RE-ENTER');
+    await module.execute(call, buyHbar, guard, ctx);
+    await module.execute(call, enter, guard, ctx);
+    expect(pool.executed.map((e) => e.action.kind)).toEqual(['swap', 'enter']);
+  });
+
+  const holdingCall = { venueId: OTHER };
+  const refused: [string, Partial<Call>, Action][] = [
+    ['a swap in a token holding, whose enter does the buying', holdingCall, { kind: 'swap', venueId: OTHER, give: { token: 'HBAR', amount: 30_000_000n }, min: { token: SAUCE, amount: 1n } }],
+    ['a swap that buys a token outside the pool', {}, { kind: 'swap', venueId: POOL, give: { token: USDC, amount: 500_000n }, min: { token: SAUCE, amount: 1n } }],
+    ['a swap that sells a token outside the pool', {}, { kind: 'swap', venueId: POOL, give: { token: SAUCE, amount: 500_000n }, min: { token: USDC, amount: 1n } }],
+    ['a swap of HBAR for its own wrapped token', {}, { kind: 'swap', venueId: POOL, give: { token: 'HBAR', amount: 1_000_000n }, min: { token: WHBAR, amount: 1n } }],
+    ['a swap of a token for itself', {}, { kind: 'swap', venueId: POOL, give: { token: USDC, amount: 1_000_000n }, min: { token: USDC, amount: 1n } }],
+  ];
+  it.each(refused)('refuses %s, before the leash is asked', async (_what, extra, action) => {
+    const { pool, other, module, guard, guardCalls } = setup();
+    const err = await refusal(module.execute(published('RE-ENTER', extra), action, guard, ctx));
+    expect(err.code).toBe('word-does-not-allow');
+    expect(pool.executed).toEqual([]);
+    expect(other.executed).toEqual([]);
+    expect(guardCalls).toEqual([]);
+  });
+
+  it.each(['lending', 'other'] as VenueRef['kind'][])('refuses a swap in a %s venue', async (kind) => {
+    const venue = new FakeAdapter(POOL, kind);
+    const err = await refusal(new ActionModule([venue]).execute(published('RE-ENTER'), buyHbar, yes, ctx));
+    expect(err.code).toBe('word-does-not-allow');
+    expect(venue.executed).toEqual([]);
+  });
+
+  it('refuses a swap for another venue than the call names, and one for a venue with no adapter', async () => {
+    const { pool, other, module, guard } = setup();
+    expect((await refusal(module.execute(published('RE-ENTER', holdingCall), buyHbar, guard, ctx))).code).toBe('wrong-venue');
+    const unknown = 'hedera:saucerswap-v2:USDC-USDT0-500';
+    const err = await refusal(module.execute(published('RE-ENTER', { venueId: unknown }), { ...buyHbar, venueId: unknown }, guard, ctx));
+    expect(err.code).toBe('unknown-venue');
+    expect(pool.executed).toEqual([]);
+    expect(other.executed).toEqual([]);
+  });
+
+  it('refuses the swap when the guard does', async () => {
+    const { pool, module } = setup();
+    const err = await refusal(module.execute(published('RE-ENTER'), buyHbar, () => ({ ok: false, why: 'the leash is exit-only' }), ctx));
+    expect(err.code).toBe('guard');
+    expect(err.message).toContain('exit-only');
+    expect(pool.executed).toEqual([]);
+  });
+
+  it('does not ask a RE-ENTER swap to pay out USDC, and still asks it of the loss stop', async () => {
+    const { pool, module, guard } = setup();
+    await module.execute(published('RE-ENTER'), buyHbar, guard, ctx); // pays out HBAR
+    expect(pool.executed).toHaveLength(1);
+    const err = await refusal(module.execute(published('LEAVE', { ...lossStop, seq: 13 }), buyHbar, guard, ctx));
+    expect(err.code).toBe('word-does-not-allow');
+    expect(pool.executed).toHaveLength(1);
+  });
+
+  it('allows one swap per call, and none once the call has had its enter', async () => {
+    const { pool, module, guard } = setup();
+    const call = published('RE-ENTER');
+    await module.execute(call, buyHbar, guard, ctx);
+    expect((await refusal(module.execute(call, buyHbar, guard, ctx))).code).toBe('already-done');
+    expect((await refusal(module.execute(call, sellHbar, guard, ctx))).code).toBe('already-done');
+    expect(pool.executed).toHaveLength(1);
+
+    const next = published('RE-ENTER', { seq: 13 });
+    await module.execute(next, enter, guard, ctx);
+    const err = await refusal(module.execute(next, buyHbar, guard, ctx));
+    expect(err.code).toBe('already-done');
+    expect(err.message).toContain('already had its enter');
+    expect(pool.executed.map((e) => e.action.kind)).toEqual(['swap', 'enter']);
+  });
+
+  it('writes the swap down before it is sent, keeps it spent after an unknown outcome and frees it after a refusal', async () => {
+    const done = new Set<string>();
+    const pool = new FakeAdapter(POOL);
+    const module = new ActionModule([pool], { done });
+    const call = published('RE-ENTER');
+    let writtenBeforeSend = false;
+    pool.onExecute = () => {
+      writtenBeforeSend = done.has('testnet:0.0.7001:12:swap');
+    };
+    // The venue turned it away before sending: the call keeps its swap.
+    pool.failNext = new VenueRefused('simulation-failed', 'would fail: Too little received');
+    await expect(module.execute(call, buyHbar, yes, ctx)).rejects.toBeInstanceOf(VenueRefused);
+    expect(writtenBeforeSend).toBe(true);
+    expect(done.size).toBe(0);
+    // It went out and the reply was lost: the call's swap is spent, its enter is not.
+    pool.failAfterNext = new Error('fetch failed');
+    await expect(module.execute(call, buyHbar, yes, ctx)).rejects.toThrow('fetch failed');
+    expect((await refusal(module.execute(call, buyHbar, yes, ctx))).code).toBe('already-done');
+    await module.execute(call, enter, yes, ctx);
+    expect(pool.executed.map((e) => e.action.kind)).toEqual(['swap', 'enter']);
+  });
+});
+
+describe('what a call has done is kept by network, topic and call number', () => {
+  it('does not mix up the same call number on two topics', async () => {
+    const done = new Set<string>();
+    const pool = new FakeAdapter(POOL);
+    const module = new ActionModule([pool], { done });
+    await module.execute(published('RE-ENTER'), enter, yes, ctx);
+    await module.execute(published('RE-ENTER', {}, { topicId: '0.0.7002' }), enter, yes, ctx);
+    expect([...done].sort()).toEqual(['testnet:0.0.7001:12:enter', 'testnet:0.0.7002:12:enter']);
+    expect((await refusal(module.execute(published('RE-ENTER'), enter, yes, ctx))).code).toBe('already-done');
+  });
+
+  it('hands back the receipt of a full exit even when writing it down fails afterwards', async () => {
+    const keys = new Set<string>();
+    let broken = false;
+    const done = {
+      has: (key: string) => keys.has(key),
+      add: (key: string) => {
+        if (broken) throw new Error('disk full');
+        keys.add(key);
+      },
+    };
+    const pool = new FakeAdapter(POOL);
+    const module = new ActionModule([pool], { done });
+    broken = true;
+    const receipt = await module.execute(published('LEAVE'), exit(10_000), yes, ctx);
+    expect(receipt).toMatchObject({ action: 'exit' });
+    // An enter is different: it is written down first, so a ledger that cannot write stops it before the send.
+    await expect(module.execute(published('RE-ENTER', { seq: 13 }), enter, yes, ctx)).rejects.toThrow('disk full');
+    expect(pool.executed.map((e) => e.action.kind)).toEqual(['exit']);
   });
 });

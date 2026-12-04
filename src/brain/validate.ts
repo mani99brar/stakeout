@@ -3,7 +3,7 @@
 import { WORDS } from '../config.js';
 import type { Call, DecisionInput, Evidence, RiskProfile, Word } from '../types.js';
 import { isLater } from '../leash/value.js';
-import { linksInInput, venuesInPlay } from './prompt.js';
+import { type JudgementInput, linksInInput, venuesInPlay, venuesWithOpenQuestion } from './prompt.js';
 import { KINDS, MAX_EVIDENCE, MAX_QUESTION, MAX_REASON } from './schema.js';
 
 export interface CheckedAnswer {
@@ -50,7 +50,7 @@ function linksAbout(input: DecisionInput, venueId: string): Set<string> {
   return links;
 }
 
-export function checkAnswer(raw: unknown, input: DecisionInput): Checked {
+export function checkAnswer(raw: unknown, input: JudgementInput): Checked {
   if (!isObject(raw)) return no('the answer is not an object');
 
   // 1. The word is one of the four.
@@ -112,6 +112,8 @@ export function checkAnswer(raw: unknown, input: DecisionInput): Checked {
   // Going back in is the one word that puts money at risk, so what code can check, code checks.
   if (word === 'RE-ENTER') {
     if (input.leash.exitOnly) return no('RE-ENTER while the leash is exit-only');
+    // While a question about the venue is open, half stays out: the doubt is not settled yet.
+    if (venuesWithOpenQuestion(input).has(venueId)) return no('RE-ENTER while a question about that venue is still open');
     if (!input.leash.allowedVenues.includes(venueId)) return no('RE-ENTER into a venue the leash does not allow');
     const profile = latestProfile(input.profiles, venueId);
     if (!profile) return no('RE-ENTER into a venue with no risk profile');

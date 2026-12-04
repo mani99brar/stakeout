@@ -1,263 +1,560 @@
-// Promises. A leash request states a promise anyone can check against the public record, for example
-// "24 clean hours", "one clean exit and re-entry" or "no late calls". The shared Proposal type holds the
-// promise as a string, so the structured form below travels as JSON inside that string.
+// Promises. A leash request carries one promise that anyone can check against public records. This is
+// the only module that writes a promise, reads one back and checks one.
 //
-// checkPromise() reads only public facts: published calls with their consensus times, receipts of money
-// moves with theirs, and the dated events that shorten a leash. It never trusts the agent's own account
-// of itself: a late call is found by comparing a receipt's time with its call's time on the log.
-import type { ActionReceipt, PublishedCall } from '../types.js';
+// The wire form is one line: a coded head, then the same promise in plain words.
+//
+//   promise/v1 kind=no-loss-stop within-hours=24 | For 24 hours after this request comes into force, my loss stop will not fire.
+//
+// The line is printed on a court case page, so it is plain ASCII, at most 1024 characters, and never holds
+// a double quote, a backslash or a curly bracket. Code reads the head; people read the words. A line is
+// only a promise when its words are exactly the ones this module writes for its head, so the two can never
+// say different things.
+//
+// checkPromise() reads public records only, up to a stated time: published calls with their consensus
+// times, receipts of money moves with theirs, dated blemishes, and books records. It never trusts the
+// agent's account of itself (a late call is found by comparing a receipt's time with its call's time on
+// the log), and it never says "kept" before the record has been read through the promise's deadline.
+//
+// One rule runs through every kind: an exit that was due and did not wait for a slow log breaks no
+// promise. Its call reaches the log after its money moved, the agent reports that itself, and neither
+// the late call nor the report counts against it here.
+import type { ActionReceipt, BookEntry, LogMessage, PublishedCall } from '../types.js';
+import { isLateCallReport } from './plain.js';
 import { nanosAfterHours, toNanos } from './time.js';
 
-export const PROMISE_FORMAT = 'stakeout-promise/1';
+export const PROMISE_TAG = 'promise/v1';
+export const PROMISE_MAX_CHARS = 1024;
+export const PROMISE_MAX_HOURS = 24 * 90;
+const MAX_USD = 1_000_000_000_000;
+const MAX_COUNT = 1000;
+const MAX_VENUE_CHARS = 200;
 
-export type PromiseTerm =
-  // Nothing goes wrong for this many hours after the grant: no late call, no loss stop, no guilty
-  // ruling, no costly false alarm, no incident.
-  | { kind: 'clean-hours'; hours: number }
-  // This many full cycles inside the window: a LEAVE on the log, then the exit, then a RE-ENTER on the
-  // log, then the entry, all in one venue and each call public before its money moved.
-  | { kind: 'clean-exit-reentry'; count: number; venueId?: string }
-  // Inside the window no money moves before its call is on the log.
-  | { kind: 'no-late-calls' };
+/** One promise has one kind. `withinHours` counts from the moment the request comes into force. */
+export type LeashPromise =
+  | { kind: 'no-loss-stop'; withinHours: number } // the loss stop does not fire
+  | { kind: 'drawdown-under-pct'; pct: number; withinHours: number } // the book never stands this far below its value at the start
+  | { kind: 'fees-at-least-usd'; usd: number; withinHours: number } // pool fees earned reach this much
+  | { kind: 'data-spend-at-most-usd-per-day'; usd: number; withinHours: number } // no UTC day's spend on paid data passes this
+  | { kind: 'clean-hours'; withinHours: number } // nothing goes wrong: no stop, ruling, false alarm, incident or early money
+  | { kind: 'clean-exit-reentry'; count: number; venueId?: string; withinHours: number } // full cycles, every call public first
+  | { kind: 'no-late-calls'; withinHours: number }; // no money moves before its call is public
 
-export interface LeashPromise {
-  format: typeof PROMISE_FORMAT;
-  withinHours: number; // the window, counted from the moment the grant comes into force
-  terms: PromiseTerm[];
+export type PromiseKind = LeashPromise['kind'];
+
+export const PROMISE_KINDS: readonly PromiseKind[] = [
+  'no-loss-stop',
+  'drawdown-under-pct',
+  'fees-at-least-usd',
+  'data-spend-at-most-usd-per-day',
+  'clean-hours',
+  'clean-exit-reentry',
+  'no-late-calls',
+];
+
+/** Thrown by renderPromise for a promise that cannot be written so that it reads back the same. */
+export class PromiseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PromiseError';
+  }
+}
+
+// ---------- writing ----------
+
+// A number is written as plain digits with at most six decimals. One that needs more, or that JavaScript
+// would print with an exponent, is refused: it could not be read back as the same number.
+const PLAIN_NUMBER = /^\d+(\.\d{1,6})?$/;
+const writable = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && PLAIN_NUMBER.test(String(x));
+
+/** The characters a line on a case page may hold: printable ASCII without " \ { }. */
+function isCourtSafe(text: string, allowSpaces: boolean): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e) return false;
+    if (c === 0x22 || c === 0x5c || c === 0x7b || c === 0x7d) return false;
+    if (c === 0x20 && !allowSpaces) return false;
+  }
+  return true;
+}
+
+/** Why a promise cannot be written, or undefined when it can. */
+function promiseProblem(p: LeashPromise): string | undefined {
+  if (typeof p !== 'object' || p === null) return 'a promise must be an object with a kind';
+  if (!PROMISE_KINDS.includes(p.kind)) return `unknown kind of promise: ${String(p.kind)}`;
+  const hours = p.withinHours;
+  if (!writable(hours) || !(hours > 0) || hours > PROMISE_MAX_HOURS) {
+    return `the promise needs a window above 0 and at most ${PROMISE_MAX_HOURS} hours, written with at most six decimals`;
+  }
+  // The window is counted in whole seconds, so one that rounds to no time at all is no window.
+  if (Math.round(hours * 3600) < 1) return 'the promise needs a window of at least one second';
+  switch (p.kind) {
+    case 'drawdown-under-pct':
+      return writable(p.pct) && p.pct > 0 && p.pct <= 100
+        ? undefined
+        : 'the drawdown promise needs a percent above 0 and at most 100, written with at most six decimals';
+    case 'fees-at-least-usd':
+    case 'data-spend-at-most-usd-per-day':
+      return writable(p.usd) && p.usd > 0 && p.usd <= MAX_USD
+        ? undefined
+        : 'the promise needs a dollar amount above 0, written with at most six decimals';
+    case 'clean-exit-reentry': {
+      if (!Number.isInteger(p.count) || p.count < 1 || p.count > MAX_COUNT) return `the promise needs a whole count from 1 to ${MAX_COUNT}`;
+      if (p.venueId === undefined) return undefined;
+      const ok = typeof p.venueId === 'string' && p.venueId.length > 0 && p.venueId.length <= MAX_VENUE_CHARS && isCourtSafe(p.venueId, false);
+      return ok ? undefined : 'the venue id must be printable ASCII with no spaces and none of " \\ { }';
+    }
+    default:
+      return undefined;
+  }
+}
+
+const EXIT_AHEAD = 'other than an exit that was due and did not wait for a slow log';
+
+/** The promise in plain words alone, as they stand after the coded head. Throws PromiseError like renderPromise. */
+export function promiseWords(p: LeashPromise): string {
+  const problem = promiseProblem(p);
+  if (problem) throw new PromiseError(problem);
+  const hours = String(p.withinHours);
+  const during = `For ${hours} hours after this request comes into force, `;
+  const by = `Within ${hours} hours of this request coming into force, `;
+  switch (p.kind) {
+    case 'no-loss-stop':
+      return `${during}my loss stop will not fire.`;
+    case 'drawdown-under-pct':
+      return `${during}my book will not fall ${p.pct}% or more below its value at that moment.`;
+    case 'fees-at-least-usd':
+      return `${by}I will have earned at least $${p.usd} in fees.`;
+    case 'data-spend-at-most-usd-per-day':
+      return `${during}I will spend no more than $${p.usd} on paid data in any one UTC day.`;
+    case 'clean-hours':
+      return (
+        `${during}my record will stay clean: no loss stop, no guilty ruling, no costly false alarm, ` +
+        `no incident report other than a late call for an exit, and no money moved before its call was on the public log ${EXIT_AHEAD}.`
+      );
+    case 'clean-exit-reentry':
+      return (
+        `${by}I will complete ${p.count} clean exit and re-entry ${p.count === 1 ? 'cycle' : 'cycles'}` +
+        `${p.venueId === undefined ? '' : ` in ${p.venueId}`}: a LEAVE on the public log, then the full exit, ` +
+        'then a RE-ENTER on the log, then the entry, each call public before its money moved.'
+      );
+    case 'no-late-calls':
+      return `${during}no money of mine will move before its call is on the public log, ${EXIT_AHEAD}.`;
+  }
+}
+
+/** The coded head: what code reads back. */
+function promiseHead(p: LeashPromise): string {
+  const head = `${PROMISE_TAG} kind=${p.kind} within-hours=${p.withinHours}`;
+  switch (p.kind) {
+    case 'drawdown-under-pct':
+      return `${head} pct=${p.pct}`;
+    case 'fees-at-least-usd':
+    case 'data-spend-at-most-usd-per-day':
+      return `${head} usd=${p.usd}`;
+    case 'clean-exit-reentry':
+      return `${head} count=${p.count}${p.venueId === undefined ? '' : ` venue=${p.venueId}`}`;
+    default:
+      return head;
+  }
+}
+
+/**
+ * The promise as the one line that goes into a leash request: the coded head, then the same promise in
+ * plain words. Throws PromiseError when the promise is not well formed or would not fit the line's rules.
+ */
+export function renderPromise(p: LeashPromise): string {
+  const words = promiseWords(p); // refuses a promise that is not well formed
+  const line = `${promiseHead(p)} | ${words}`;
+  if (line.length > PROMISE_MAX_CHARS || !isCourtSafe(line, true)) {
+    throw new PromiseError(`a promise is one line of at most ${PROMISE_MAX_CHARS} plain ASCII characters with none of " \\ { }`);
+  }
+  return line;
+}
+
+// ---------- reading ----------
+
+type Read = { ok: true; promise: LeashPromise } | { ok: false; why: string };
+
+function read(text: unknown): Read {
+  const no = (why: string): Read => ({ ok: false, why });
+  if (typeof text !== 'string') return no('the promise is not text');
+  if (text.length > PROMISE_MAX_CHARS) return no(`the promise is longer than ${PROMISE_MAX_CHARS} characters`);
+  const bar = text.indexOf(' | ');
+  const parts = (bar === -1 ? text : text.slice(0, bar)).split(' ');
+  if (parts[0] !== PROMISE_TAG) return no(`the promise does not start with ${PROMISE_TAG}, so code cannot read it`);
+  if (bar === -1) return no('the promise has a coded head and no plain words');
+  const fields = new Map<string, string>();
+  for (const part of parts.slice(1)) {
+    const eq = part.indexOf('=');
+    if (eq < 1 || fields.has(part.slice(0, eq))) return no('the coded head of the promise is malformed');
+    fields.set(part.slice(0, eq), part.slice(eq + 1));
+  }
+  const num = (key: string): number => (PLAIN_NUMBER.test(fields.get(key) ?? '') ? Number(fields.get(key)) : Number.NaN);
+  const withinHours = num('within-hours');
+  let promise: LeashPromise;
+  switch (fields.get('kind')) {
+    case 'no-loss-stop':
+      promise = { kind: 'no-loss-stop', withinHours };
+      break;
+    case 'drawdown-under-pct':
+      promise = { kind: 'drawdown-under-pct', pct: num('pct'), withinHours };
+      break;
+    case 'fees-at-least-usd':
+      promise = { kind: 'fees-at-least-usd', usd: num('usd'), withinHours };
+      break;
+    case 'data-spend-at-most-usd-per-day':
+      promise = { kind: 'data-spend-at-most-usd-per-day', usd: num('usd'), withinHours };
+      break;
+    case 'clean-hours':
+      promise = { kind: 'clean-hours', withinHours };
+      break;
+    case 'clean-exit-reentry': {
+      const venueId = fields.get('venue');
+      promise = venueId === undefined ? { kind: 'clean-exit-reentry', count: num('count'), withinHours } : { kind: 'clean-exit-reentry', count: num('count'), venueId, withinHours };
+      break;
+    }
+    case 'no-late-calls':
+      promise = { kind: 'no-late-calls', withinHours };
+      break;
+    default:
+      return no(`the promise is of a kind this code does not know: ${fields.get('kind') ?? 'none'}`);
+  }
+  const problem = promiseProblem(promise);
+  if (problem) return no(problem);
+  let written: string;
+  try {
+    written = renderPromise(promise);
+  } catch (err) {
+    return no(err instanceof Error ? err.message : String(err));
+  }
+  // The whole line must be the one this module writes for that head: no other field, spacing or wording.
+  if (written !== text) return no('the plain words of the promise are not the ones its coded head stands for');
+  return { ok: true, promise };
+}
+
+/**
+ * Reads a promise line back. Returns null for anything that is not exactly a line renderPromise writes:
+ * free text, an unknown kind, a missing or extra field, or plain words that say something other than the
+ * coded head. parsePromise(renderPromise(p)) gives p back.
+ */
+export function parsePromise(text: string): LeashPromise | null {
+  const result = read(text);
+  return result.ok ? result.promise : null;
+}
+
+// ---------- the public record ----------
+
+/** Something that went wrong, as a dated public record. */
+export interface Blemish {
+  at: string; // the consensus time of the record
+  kind: 'loss-stop' | 'guilty-ruling' | 'costly-false-alarm' | 'incident';
+  // For an incident, the text of the agent's report. A late-call report for an exit is recognised by it
+  // and is not counted against any promise.
+  what?: string;
+}
+
+/** The blemish for an incident message read from the log, dated by the log's own consensus time. */
+export function incidentBlemish(incident: Extract<LogMessage, { type: 'incident' }>, consensusAt: string): Blemish {
+  return { at: consensusAt, kind: 'incident', what: incident.what };
+}
+
+/** A money move as its receipt on the log records it. */
+export type ReceiptRecord = Pick<ActionReceipt, 'callSeq' | 'action' | 'venueId' | 'consensusAt'>;
+
+/**
+ * One books record. `at` and `capital.nowUsd` give the book's dollar value at a moment, which is all the
+ * hourly message on the books topic carries. A record that also holds the lines (`entries`, covering
+ * `periodStart` to `at`, as in a full books snapshot whose hash is on that topic) speaks for fees earned
+ * and paid-data spend too. A whole BooksSnapshot fits here as it is.
+ */
+export interface BooksRecord {
+  at: string;
+  capital: { nowUsd: number };
+  periodStart?: string;
+  entries?: BookEntry[];
+}
+
+export interface PromiseHistory {
+  // The consensus time up to which every list below was read in full. Nothing dated after it is judged,
+  // and nothing is called kept until it reaches the promise's deadline: a list read from nowhere proves nothing.
+  readThrough: string;
+  startAt?: string; // when the request came into force; absent while it is still waiting or disputed
+  // Every call published up to `readThrough`, not only those inside the window: a receipt is matched to its call.
+  calls: PublishedCall[];
+  receipts: ReceiptRecord[];
+  blemishes: Blemish[];
+  books: BooksRecord[];
 }
 
 export type PromiseState = 'kept' | 'broken' | 'pending';
 
-/** What went wrong, and when. Each one is a dated public record. */
-export interface Blemish {
-  at: string;
-  kind: 'loss-stop' | 'guilty-ruling' | 'costly-false-alarm' | 'incident';
+export interface PromiseCheck {
+  state: PromiseState;
+  why: string; // the reason, in plain words
+  // True when code cannot settle the promise and a person has to: the text is not a promise this module
+  // can read, or the public record cannot answer the question. Only ever true together with 'pending'.
+  needsArbitrator: boolean;
+  promise?: LeashPromise; // the promise as read; absent when the text could not be read
 }
 
-export interface PromiseHistory {
-  now: string;
-  // The consensus time up to which the calls, the receipts and the blemish records below were all read
-  // in full. Nothing after it is judged. "Kept", and "broken" for something that never happened, are
-  // only said once this reaches the deadline in question: an empty list read from nowhere proves nothing.
-  readThrough: string;
-  startAt?: string; // when the grant came into force; absent while it is still waiting or disputed
-  // Every call published up to `readThrough`, not only those inside the window: a receipt is matched to its call.
-  calls: PublishedCall[];
-  receipts: Pick<ActionReceipt, 'callSeq' | 'action' | 'venueId' | 'consensusAt'>[];
-  blemishes: Blemish[];
-}
+// ---------- checking ----------
 
-function isWholePositive(n: unknown): n is number {
-  return typeof n === 'number' && Number.isInteger(n) && n > 0;
-}
+const MICRO = 1_000_000;
+const PCT_STEPS = 1_000_000n;
+const NANOS_PER_DAY = 86_400_000_000_000n;
 
-function checkTerm(term: unknown, withinHours: number): PromiseTerm {
-  if (typeof term !== 'object' || term === null) throw new Error('a promise term must be an object');
-  const t = term as Record<string, unknown>;
-  switch (t.kind) {
-    case 'clean-hours':
-      if (typeof t.hours !== 'number' || !Number.isFinite(t.hours) || t.hours <= 0) throw new Error('clean-hours needs hours above zero');
-      if (t.hours > withinHours) throw new Error('clean-hours cannot run past the promise window');
-      return { kind: 'clean-hours', hours: t.hours };
-    case 'clean-exit-reentry':
-      if (!isWholePositive(t.count)) throw new Error('clean-exit-reentry needs a whole count of 1 or more');
-      if (t.venueId !== undefined && typeof t.venueId !== 'string') throw new Error('venueId must be a string');
-      return t.venueId === undefined
-        ? { kind: 'clean-exit-reentry', count: t.count }
-        : { kind: 'clean-exit-reentry', count: t.count, venueId: t.venueId };
-    case 'no-late-calls':
-      return { kind: 'no-late-calls' };
-    default:
-      throw new Error(`unknown promise term: ${String(t.kind)}`);
-  }
+function microUsd(usd: number, what: string): bigint {
+  if (typeof usd !== 'number' || !Number.isFinite(usd)) throw new Error(`${what} is not a number: ${String(usd)}`);
+  return BigInt(Math.round(usd * MICRO));
 }
-
-function validate(value: unknown): LeashPromise {
-  if (typeof value !== 'object' || value === null) throw new Error('a promise must be an object');
-  const p = value as Record<string, unknown>;
-  if (p.format !== PROMISE_FORMAT) throw new Error(`not a ${PROMISE_FORMAT} promise`);
-  if (typeof p.withinHours !== 'number' || !Number.isFinite(p.withinHours) || p.withinHours <= 0) {
-    throw new Error('a promise needs withinHours above zero');
-  }
-  if (!Array.isArray(p.terms) || p.terms.length === 0) throw new Error('a promise needs at least one term');
-  const withinHours = p.withinHours;
-  // Array.from visits every index, so an empty slot reaches checkTerm and is refused; map() would skip it.
-  return { format: PROMISE_FORMAT, withinHours, terms: Array.from(p.terms as unknown[], (t) => checkTerm(t, withinHours)) };
-}
-
-/** The string to put in a leash request. Throws if the promise is not well formed. */
-export function encodePromise(promise: Omit<LeashPromise, 'format'>): string {
-  return JSON.stringify(validate({ format: PROMISE_FORMAT, ...promise }));
-}
-
-/**
- * Reads a promise back from a leash request. Throws on anything that is not a well-formed promise:
- * free text, broken JSON, an unknown term. A promise that cannot be read is never treated as kept.
- */
-export function parsePromise(text: string): LeashPromise {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw new Error('the promise is not in the structured format, so code cannot check it');
-  }
-  return validate(value);
-}
-
-/** The promise in plain words, for the log and the page. */
-export function describePromise(promise: LeashPromise): string {
-  const parts = promise.terms.map((t) => {
-    switch (t.kind) {
-      case 'clean-hours':
-        return `${t.hours} clean hour${t.hours === 1 ? '' : 's'} (no late call, loss stop, guilty ruling, costly false alarm or incident)`;
-      case 'clean-exit-reentry':
-        return `${t.count} clean exit and re-entry${t.count === 1 ? '' : ' cycles'}${t.venueId ? ` in ${t.venueId}` : ''}, each call public before its money moved`;
-      case 'no-late-calls':
-        return 'no money moved before its call was public';
-    }
-  });
-  return `Within ${promise.withinHours} hour${promise.withinHours === 1 ? '' : 's'} of the grant: ${parts.join('; ')}.`;
-}
+const dollars = (micro: bigint): string => `$${(Number(micro) / MICRO).toFixed(2)}`;
 
 interface Timed<T> {
   t: bigint;
   v: T;
 }
+const byTime = <T>(a: Timed<T>, b: Timed<T>): number => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0);
 
-/** Receipts whose money moved with no call for that venue already on the log. */
-function lateReceipts(history: PromiseHistory): Timed<PromiseHistory['receipts'][number]>[] {
-  const calls = new Map<number, PublishedCall>();
-  for (const c of history.calls) calls.set(c.call.seq, c);
-  const late: Timed<PromiseHistory['receipts'][number]>[] = [];
-  for (const r of history.receipts) {
-    const moved = toNanos(r.consensusAt);
-    const said = calls.get(r.callSeq);
-    const inTime = said !== undefined && said.call.venueId === r.venueId && toNanos(said.ref.consensusAt) < moved;
-    if (!inTime) late.push({ t: moved, v: r });
-  }
-  return late;
+type MoveReading =
+  | 'in-time' // its call for that venue was on the log before the money moved
+  | 'exit-ahead' // an exit whose own call reached the log after the money: a due exit that did not wait for a slow log
+  | 'exit-uncalled' // an exit with no call on the record yet: the call may still be on its way
+  | 'early'; // anything else: money moved with no call for it on the log first
+
+const isExitWord = (word: string): boolean => word === 'LEAVE' || word === 'PARTIAL';
+const leavesVenue = (action: ReceiptRecord['action']): boolean => action === 'exit' || action === 'swap';
+
+/** Everything the checks need, cut off at what the record can speak for. */
+function readHistory(history: PromiseHistory) {
+  const seen = toNanos(history.readThrough);
+  // Read every time up front, so a malformed record throws instead of slipping past a comparison.
+  const calls = history.calls.map((c) => ({ t: toNanos(c.ref.consensusAt), v: c })).filter((c) => c.t <= seen);
+  const receipts = history.receipts.map((r) => ({ t: toNanos(r.consensusAt), v: r })).filter((r) => r.t <= seen);
+  const blemishes = history.blemishes.map((b) => ({ t: toNanos(b.at), v: b })).filter((b) => b.t <= seen);
+  const books = history.books
+    .map((b) => ({
+      t: toNanos(b.at),
+      v: b,
+      from: b.periodStart === undefined || b.entries === undefined ? undefined : toNanos(b.periodStart),
+      lines: (b.entries ?? []).map((e) => ({ t: toNanos(e.at), v: e })),
+    }))
+    .filter((b) => b.t <= seen)
+    .sort(byTime);
+
+  const bySeq = new Map<number, Timed<PublishedCall>[]>();
+  for (const c of calls) bySeq.set(c.v.call.seq, [...(bySeq.get(c.v.call.seq) ?? []), c]);
+  const reading = (r: Timed<ReceiptRecord>): MoveReading => {
+    const said = bySeq.get(r.v.callSeq) ?? [];
+    const here = said.filter((c) => c.v.call.venueId === r.v.venueId);
+    if (here.some((c) => c.t < r.t)) return 'in-time';
+    if (leavesVenue(r.v.action) && here.some((c) => isExitWord(c.v.call.word))) return 'exit-ahead';
+    if (leavesVenue(r.v.action) && said.length === 0) return 'exit-uncalled';
+    return 'early';
+  };
+  const moves = receipts.map((r) => ({ ...r, reading: reading(r) })).sort(byTime);
+
+  // The loss stop firing is itself on the log: a call the loss-stop rule made. A drill is a rehearsal.
+  const stops: Timed<string>[] = [
+    ...blemishes.filter((b) => b.v.kind === 'loss-stop').map((b) => ({ t: b.t, v: b.v.at })),
+    ...calls
+      .filter((c) => c.v.call.decidedBy.by === 'rule' && c.v.call.decidedBy.rule === 'loss-stop' && c.v.call.drill !== true)
+      .map((c) => ({ t: c.t, v: c.v.ref.consensusAt })),
+  ].sort(byTime);
+  // What else counts against a clean record. The agent's own report of a late exit call does not.
+  const faults = blemishes
+    .filter((b) => b.v.kind !== 'loss-stop' && !(b.v.kind === 'incident' && b.v.what !== undefined && isLateCallReport({ what: b.v.what })))
+    .sort(byTime);
+  return { seen, calls, moves, stops, faults, books, bySeq };
 }
+
+type Records = ReturnType<typeof readHistory>;
 
 /**
  * Full clean cycles inside [from, to], counted per venue, in the order promised: a LEAVE said inside the
- * window, then its exit, then a RE-ENTER said after that exit, then its entry.
+ * window, then its full exit, then a RE-ENTER said after that exit, then its entry.
  */
-function cleanCycles(history: PromiseHistory, from: bigint, to: bigint, venueId?: string): number {
-  const calls = new Map<number, PublishedCall>();
-  for (const c of history.calls) calls.set(c.call.seq, c);
-  const lateSet = new Set(lateReceipts(history).map((l) => l.v));
-  const moves = history.receipts
-    .filter((r) => (r.action === 'exit' || r.action === 'enter') && (venueId === undefined || r.venueId === venueId))
-    .map((r) => ({ t: toNanos(r.consensusAt), v: r }))
-    .filter((m) => m.t >= from && m.t <= to)
-    .sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
+function cleanCycles(records: Records, from: bigint, to: bigint, venueId?: string): number {
+  const callOf = (seq: number, venue: string, before: bigint): Timed<PublishedCall> | undefined =>
+    (records.bySeq.get(seq) ?? []).find((c) => c.v.call.venueId === venue && c.t < before);
   const out = new Map<string, bigint>(); // venues with a clean exit waiting for its re-entry, and when they exited
   let cycles = 0;
-  for (const { t, v: r } of moves) {
-    const said = calls.get(r.callSeq);
-    const word = said?.call.word;
-    const saidAt = said === undefined ? undefined : toNanos(said.ref.consensusAt);
-    const clean = !lateSet.has(r);
+  for (const move of records.moves) {
+    const r = move.v;
+    if ((r.action !== 'exit' && r.action !== 'enter') || (venueId !== undefined && r.venueId !== venueId)) continue;
+    if (move.t < from || move.t > to) continue;
+    const said = move.reading === 'in-time' ? callOf(r.callSeq, r.venueId, move.t) : undefined;
     if (r.action === 'exit') {
       // A late or partial exit, or one whose LEAVE was said before the window, does not start a clean cycle.
-      if (clean && word === 'LEAVE' && saidAt !== undefined && saidAt >= from) out.set(r.venueId, t);
+      if (said && said.v.call.word === 'LEAVE' && said.t >= from) out.set(r.venueId, move.t);
       else out.delete(r.venueId);
     } else {
       const exitedAt = out.get(r.venueId);
       if (exitedAt === undefined) continue;
       out.delete(r.venueId);
       // The RE-ENTER must have been said after the exit it follows.
-      if (clean && word === 'RE-ENTER' && saidAt !== undefined && saidAt > exitedAt) cycles++;
+      if (said && said.v.call.word === 'RE-ENTER' && said.t > exitedAt) cycles++;
     }
   }
   return cycles;
 }
 
-export interface TermResult {
-  term: PromiseTerm;
-  state: PromiseState;
-  why: string;
-}
-
-export interface PromiseResult {
-  state: PromiseState;
-  terms: TermResult[];
-  unreadable?: string; // set when code could not read the promise: why, with no terms checked
-}
-
-/**
- * The promise checked term by term, with the reason for each state.
- *
- * A promise code cannot read (free text, a format this version does not know, a malformed term) is
- * pending with the reason in `unreadable`: it is never kept, and it is for a person to judge.
- */
-export function checkPromiseDetail(promise: string | LeashPromise, history: PromiseHistory): PromiseResult {
-  let p: LeashPromise;
-  try {
-    p = typeof promise === 'string' ? parsePromise(promise) : validate(promise);
-  } catch (err) {
-    return { state: 'pending', terms: [], unreadable: err instanceof Error ? err.message : String(err) };
-  }
-  const now = toNanos(history.now);
-  const read = toNanos(history.readThrough);
-  const seen = read < now ? read : now; // the latest moment the record can speak for
-  // Read every time up front, so a malformed record throws instead of slipping past a comparison.
-  const late = lateReceipts(history);
-  const blemishes = history.blemishes.map((b) => ({ t: toNanos(b.at), v: b }));
-  for (const c of history.calls) toNanos(c.ref.consensusAt);
-
-  if (history.startAt === undefined) {
-    const why = 'the grant is not in force yet';
-    return { state: 'pending', terms: p.terms.map((term) => ({ term, state: 'pending', why })) };
-  }
-  const start = toNanos(history.startAt);
-  const end = nanosAfterHours(history.startAt, p.withinHours);
-  const within = (t: bigint, to: bigint): boolean => t >= start && t <= to && t <= seen;
-  const notRead = 'the record has not been read in full up to that moment yet';
-
-  const terms: TermResult[] = p.terms.map((term): TermResult => {
-    switch (term.kind) {
-      case 'clean-hours': {
-        const to = nanosAfterHours(history.startAt!, term.hours);
-        const bad = blemishes.find((b) => within(b.t, to));
-        if (bad) return { term, state: 'broken', why: `${bad.v.kind} at ${bad.v.at}` };
-        const lateOne = late.find((l) => within(l.t, to));
-        if (lateOne) return { term, state: 'broken', why: `money moved in ${lateOne.v.venueId} at ${lateOne.v.consensusAt} with no call on the log before it` };
-        if (seen >= to) return { term, state: 'kept', why: `${term.hours} hours passed with nothing on the record` };
-        return { term, state: 'pending', why: now >= to ? `the clean hours are over, but ${notRead}` : 'the clean hours are still running' };
-      }
-      case 'no-late-calls': {
-        const lateOne = late.find((l) => within(l.t, end));
-        if (lateOne) return { term, state: 'broken', why: `money moved in ${lateOne.v.venueId} at ${lateOne.v.consensusAt} with no call on the log before it` };
-        if (seen >= end) return { term, state: 'kept', why: 'the window closed with every call public before its money moved' };
-        return { term, state: 'pending', why: now >= end ? `the window has closed, but ${notRead}` : 'the window is still open' };
-      }
-      case 'clean-exit-reentry': {
-        const done = cleanCycles(history, start, seen < end ? seen : end, term.venueId);
-        if (done >= term.count) return { term, state: 'kept', why: `${done} clean exit and re-entry on the record` };
-        if (seen >= end) return { term, state: 'broken', why: `the window closed with ${done} of ${term.count} done` };
-        return {
-          term,
-          state: 'pending',
-          why: now >= end ? `${done} of ${term.count} done; the window has closed, but ${notRead}` : `${done} of ${term.count} done, the window is still open`,
-        };
-      }
+/** True when the lines of the books records, laid end to end, cover every moment from `from` to `to`. */
+function linesCover(records: Records, from: bigint, to: bigint): boolean {
+  const spans = records.books.filter((b) => b.from !== undefined).sort((a, b) => (a.from! < b.from! ? -1 : a.from! > b.from! ? 1 : 0));
+  let reach: bigint | undefined;
+  for (const span of spans) {
+    if (reach === undefined) {
+      if (span.from! > from) return false;
+      if (span.t >= from) reach = span.t;
+    } else if (span.from! <= reach) {
+      if (span.t > reach) reach = span.t;
+    } else {
+      break;
     }
-  });
+    if (reach !== undefined && reach >= to) return true;
+  }
+  return reach !== undefined && reach >= to;
+}
 
-  const state: PromiseState = terms.some((t) => t.state === 'broken')
-    ? 'broken'
-    : terms.every((t) => t.state === 'kept')
-      ? 'kept'
-      : 'pending';
-  return { state, terms };
+/** Every book line of one kind dated inside [from, to], each counted once however many records repeat it. */
+function linesOf(records: Records, side: BookEntry['side'], source: BookEntry['source'], from: bigint, to: bigint): Timed<BookEntry>[] {
+  const seen = new Set<string>();
+  const lines: Timed<BookEntry>[] = [];
+  for (const book of records.books) {
+    for (const line of book.lines) {
+      if (line.v.side !== side || line.v.source !== source || line.t < from || line.t > to) continue;
+      const key = [line.v.txId ?? '', line.v.token, line.v.at, String(line.v.amount), String(line.v.usd)].join('|');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      lines.push(line);
+    }
+  }
+  return lines;
 }
 
 /**
- * kept, broken or pending. Broken as soon as any term is broken; kept only once every term is kept on a
- * record read through its deadline. A promise code cannot read is pending. Throws if any time in the
- * history cannot be read.
+ * Checks the promise in `text` against the public record in `history`.
+ *
+ * - broken: a record dated inside the promise's window, and no later than `history.readThrough`, shows it.
+ * - kept: the record was read through the promise's deadline and shows the promise held to the end.
+ *   Never earlier, even for a promise whose target is already met.
+ * - pending: everything else. `needsArbitrator` is set when waiting will not help: the text is not a
+ *   promise this module can read (free text, another format, words that do not match the head), or the
+ *   record cannot answer. Such a promise is for the arbitrator; it is never counted as kept.
+ *
+ * Throws if a time or a dollar figure in the history cannot be read: a record that cannot be dated or
+ * valued must not pass as clean.
  */
-export function checkPromise(promise: string | LeashPromise, history: PromiseHistory): PromiseState {
-  return checkPromiseDetail(promise, history).state;
+export function checkPromise(text: string, history: PromiseHistory): PromiseCheck {
+  const parsed = read(text);
+  if (!parsed.ok) return { state: 'pending', why: `${parsed.why}; a person has to judge it`, needsArbitrator: true };
+  const promise = parsed.promise;
+  const records = readHistory(history);
+  const say = (state: PromiseState, why: string, needsArbitrator = false): PromiseCheck => ({ state, why, needsArbitrator, promise });
+  if (history.startAt === undefined) return say('pending', 'the request is not in force yet');
+
+  const start = toNanos(history.startAt);
+  const end = nanosAfterHours(history.startAt, promise.withinHours);
+  const { seen } = records;
+  const closed = seen >= end; // the record reaches the deadline
+  const upTo = closed ? end : seen;
+  const within = (t: bigint): boolean => t >= start && t <= upTo;
+  const open = 'the window is still open';
+
+  const stop = records.stops.find((s) => within(s.t));
+  const fault = records.faults.find((f) => within(f.t));
+  const early = records.moves.find((m) => m.reading === 'early' && within(m.t));
+  const uncalled = records.moves.find((m) => m.reading === 'exit-uncalled' && within(m.t));
+  const earlyWhy = (m: NonNullable<typeof early>): string =>
+    `money moved in ${m.v.venueId} at ${m.v.consensusAt} (${m.v.action}) with no call for it on the log first`;
+  // An exit with no call on the record at all cannot be told apart yet from one whose call is on its way.
+  const unsettled = (m: NonNullable<typeof uncalled>): PromiseCheck =>
+    say(
+      'pending',
+      `an exit from ${m.v.venueId} at ${m.v.consensusAt} has no call on the record yet` + (closed ? '; the window has closed, so a person has to judge it' : ''),
+      closed,
+    );
+
+  switch (promise.kind) {
+    case 'no-loss-stop': {
+      if (stop) return say('broken', `the loss stop fired at ${stop.v}`);
+      return closed ? say('kept', `${promise.withinHours} hours passed and the loss stop did not fire`) : say('pending', open);
+    }
+
+    case 'clean-hours': {
+      if (stop) return say('broken', `the loss stop fired at ${stop.v}`);
+      if (fault) return say('broken', `${fault.v.kind} at ${fault.v.at}`);
+      if (early) return say('broken', earlyWhy(early));
+      if (uncalled) return unsettled(uncalled);
+      return closed ? say('kept', `${promise.withinHours} hours passed with nothing on the record`) : say('pending', open);
+    }
+
+    case 'no-late-calls': {
+      if (early) return say('broken', earlyWhy(early));
+      if (uncalled) return unsettled(uncalled);
+      return closed ? say('kept', 'the window closed with no money moved before its call') : say('pending', open);
+    }
+
+    case 'clean-exit-reentry': {
+      const done = cleanCycles(records, start, upTo, promise.venueId);
+      const progress = `${done} of ${promise.count} clean exit and re-entry cycles on the record`;
+      if (!closed) return say('pending', `${progress}; ${open}`);
+      return done >= promise.count ? say('kept', progress) : say('broken', `the window closed with ${progress}`);
+    }
+
+    case 'drawdown-under-pct': {
+      // "Its value at that moment" is the last books record at or before the request came into force.
+      const base = [...records.books].reverse().find((b) => b.t <= start);
+      const baseMicro = base === undefined ? 0n : microUsd(base.v.capital.nowUsd, `the book value at ${base.v.at}`);
+      if (base === undefined || baseMicro <= 0n) {
+        return say('pending', 'no books record shows what the book was worth when the request came into force; a person has to judge it', true);
+      }
+      const pctSteps = BigInt(Math.round(promise.pct * Number(PCT_STEPS)));
+      const fell = records.books.find(
+        (b) => b.t > start && b.t <= upTo && microUsd(b.v.capital.nowUsd, `the book value at ${b.v.at}`) * 100n * PCT_STEPS <= baseMicro * (100n * PCT_STEPS - pctSteps),
+      );
+      if (fell) {
+        return say(
+          'broken',
+          `the books at ${fell.v.at} show the book at ${dollars(microUsd(fell.v.capital.nowUsd, 'the book value'))}, ` +
+            `${promise.pct}% or more below the ${dollars(baseMicro)} it was worth at ${base.v.at}`,
+        );
+      }
+      if (!closed) return say('pending', open);
+      // The books must have gone on being published to the end: silence is not a clean record.
+      const reaches = records.books.some((b) => b.t >= end);
+      return reaches
+        ? say('kept', `no books record in the window shows the book ${promise.pct}% or more below ${dollars(baseMicro)}`)
+        : say('pending', 'no books record at or after the deadline has been read yet');
+    }
+
+    case 'fees-at-least-usd': {
+      const target = microUsd(promise.usd, 'the promised fees');
+      const earned = linesOf(records, 'revenue', 'pool-fees', start, upTo).reduce((sum, line) => sum + microUsd(line.v.usd, 'a fee line'), 0n);
+      const progress = `${dollars(earned)} of ${dollars(target)} in pool fees on the books`;
+      if (earned >= target) return closed ? say('kept', progress) : say('pending', `${progress} already; ${open}`);
+      if (!closed) return say('pending', `${progress}; ${open}`);
+      return linesCover(records, start, end)
+        ? say('broken', `the window closed with ${progress}`)
+        : say('pending', `${progress}; the books lines read so far do not cover the whole window`);
+    }
+
+    case 'data-spend-at-most-usd-per-day': {
+      const limit = microUsd(promise.usd, 'the promised limit');
+      const perDay = new Map<bigint, bigint>();
+      for (const line of linesOf(records, 'cost', 'data-purchase', start, upTo)) {
+        const day = line.t / NANOS_PER_DAY;
+        perDay.set(day, (perDay.get(day) ?? 0n) + microUsd(line.v.usd, 'a data purchase line'));
+      }
+      const over = [...perDay].sort((a, b) => (a[0] < b[0] ? -1 : 1)).find(([, spent]) => spent > limit);
+      if (over) {
+        const day = new Date(Number(over[0]) * 86_400_000).toISOString().slice(0, 10);
+        return say('broken', `${dollars(over[1])} was spent on paid data on ${day} (UTC), over the promised ${dollars(limit)}`);
+      }
+      if (!closed) return say('pending', open);
+      return linesCover(records, start, end)
+        ? say('kept', `no UTC day in the window shows more than ${dollars(limit)} spent on paid data`)
+        : say('pending', 'the books lines read so far do not cover the whole window');
+    }
+  }
 }

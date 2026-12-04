@@ -14,6 +14,7 @@ import { NETWORKS, type Network } from '../config.js';
 import type { Signer } from '../hedera.js';
 import type { LogMessage, LogRef, PublicLog } from '../types.js';
 import { decodeJson, encodeJson } from './codec.js';
+import { LogMessageError, LogSlowError } from './errors.js';
 import { assemble, type AssembledMessage, type Mirror } from './mirror.js';
 import { LogMessageSchema, TOPIC_OF, type TopicName } from './schema.js';
 import { consensusToIso } from './time.js';
@@ -42,30 +43,9 @@ export interface Submitter {
   submit(topicId: string, payload: Uint8Array): Promise<SubmitResult>;
 }
 
-/** Thrown by publish() when `deadlineMs` passes before the message is confirmed and its reference is known. */
-export class LogSlowError extends Error {
-  constructor(
-    readonly messageType: LogMessage['type'],
-    readonly deadlineMs: number,
-    /**
-     * The message was not withdrawn: it may still land, or it has landed and only its reference
-     * was still being looked up. This settles when the reference is known (or the message failed)
-     * and never rejects, so the caller can report the late message on the log afterwards.
-     */
-    readonly late: Promise<{ ok: true; ref: LogRef } | { ok: false; error: Error }>,
-  ) {
-    super(`the log did not confirm a ${messageType} message within ${deadlineMs} ms`);
-    this.name = 'LogSlowError';
-  }
-}
-
-/** A message that does not fit the shared shapes is refused before it costs anything. */
-export class LogMessageError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'LogMessageError';
-  }
-}
+// The log's errors live in errors.ts, which loads nothing, so other parts can catch them cheaply.
+// They are re-exported here: there is one LogSlowError class, whichever file it is imported from.
+export { LogMessageError, LogSlowError, isLogSlow, type LateOutcome } from './errors.js';
 
 export interface ReadEntry {
   msg: LogMessage;
@@ -153,7 +133,8 @@ export class HcsLog implements PublicLog {
   /**
    * Publishes one message and resolves with its reference once the network has confirmed every
    * chunk of it. With `deadlineMs`, throws LogSlowError if that takes longer; the message is not
-   * withdrawn (it cannot be) and `error.late` tells when it lands.
+   * withdrawn (it cannot be) and `error.late` tells when it lands. A caller that catches
+   * LogSlowError must not publish the message again: see the note on the class in errors.ts.
    */
   async publish(msg: LogMessage, opts: { deadlineMs?: number } = {}): Promise<LogRef> {
     const submitter = this.submitter;

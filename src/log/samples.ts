@@ -1,7 +1,7 @@
 // One well-formed example of every message type the log carries. Used by the rehearsal script,
 // which publishes each of them on a test network, and by the tests. Every example is labelled as a
 // rehearsal in its own words, so nobody reading the topic mistakes it for a real call.
-import type { Network } from '../config.js';
+import { NETWORKS, type Network } from '../config.js';
 import type { BrainConfig, Call, Handover, Leash, LogMessage, Proposal, Question } from '../types.js';
 
 const EVIDENCE = [{ what: 'Rehearsal: the pool contract on HashScan.', url: 'https://hashscan.io/testnet/contract/0.0.9283328' }];
@@ -9,12 +9,17 @@ const VENUE = 'hedera:saucerswap-v2:USDC-HBAR-3000';
 const BRAIN_A: BrainConfig = { model: 'rehearsal-model-a', promptHash: 'sha256:prompt-a', thresholdsHash: 'sha256:thresholds-a' };
 const BRAIN_B: BrainConfig = { model: 'rehearsal-model-b', promptHash: 'sha256:prompt-b', thresholdsHash: 'sha256:thresholds-b' };
 
-/** The first leash in the design record: balanced, 500 dollars usable, loss stop on. */
+/**
+ * The first leash in the design record: balanced, 500 dollars usable, loss stop on. It lists the
+ * network's USDC/HBAR pool and, where there is one, its dollar-to-dollar pool, each under the id the
+ * rest of the agent knows it by. Money that is in no venue waits as USDC in the agent's own account.
+ */
 export function firstLeash(network: Network): Leash {
+  const { pool, stablePool } = NETWORKS[network].saucer;
   return {
     version: 1,
     network,
-    allowedVenues: [VENUE, 'hedera:hold:USDC'],
+    allowedVenues: [pool, ...(stablePool ? [stablePool] : [])].map((id) => `hedera:saucerswap-v2:${id}`),
     maxTotalUsd: 500,
     maxUsdByGrade: { A: 500, B: 300, C: 100, D: 0 },
     maxMovingUsd: 300,

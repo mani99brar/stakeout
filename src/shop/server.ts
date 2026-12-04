@@ -15,7 +15,8 @@ import { ExactHederaScheme } from '@x402/hedera/exact/server';
 import express, { type Express, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import type { Network } from '../config.js';
 import type { RiskProfile, VenueState } from '../types.js';
-import { bookEntryFor, bookEntryToJson, txUrl, type BookSink, type Sale } from './book.js';
+import type { PayerKind, TeamWallets } from '../log/team-wallets.js';
+import { bookEntryFor, bookEntryToJson, payersOf, txUrl, type BookSink, type Sale } from './book.js';
 import type { PaymentConfirmer } from './confirm.js';
 import { formatPrice, isEntityId, priceFor, x402Network, type ShopPrice } from './pricing.js';
 import { DEFAULT_CHECK_RULES, externalProfiles, externalRead, preDepositCheck, venueRead, type CheckRules, type ProfileSource } from './reads.js';
@@ -32,8 +33,8 @@ export interface ShopDeps {
   payTo: string; // the agent's own account, 0.0.N; payments land here and nowhere else
   profiles: ProfileSource;
   facilitator: FacilitatorClient;
-  books: BookSink; // receives one line per paid call
-  teamWallets: readonly string[]; // payers booked as tests, never as revenue
+  books: BookSink; // receives one line per paid call; wire it to the books' `add`
+  team: Pick<TeamWallets, 'classify'>; // the one team-wallet reader, the same one the books are given
   xray: (accountId: string) => Promise<XrayReport>;
   confirm: PaymentConfirmer; // looks a payment up on the public record
   hbarUsd?: () => Promise<number | undefined>; // dollars per HBAR, for the dollar column of an HBAR sale
@@ -117,7 +118,13 @@ export function createShop(deps: ShopDeps): Shop {
         hbarUsd = undefined;
       }
     }
-    const entry = bookEntryFor(sale, { network, teamWallets: deps.teamWallets, hbarUsd, confirmation });
+    // Every account that may have paid is put to the team list before the line is built. A reader
+    // that fails leaves the account unidentified, which keeps the sale out of revenue.
+    const kinds = new Map<string, PayerKind>();
+    for (const account of payersOf(sale, confirmation)) {
+      kinds.set(account, await deps.team.classify(account).catch((): PayerKind => 'unidentified'));
+    }
+    const entry = bookEntryFor(sale, { network, payerKind: (account) => kinds.get(account) ?? 'unidentified', hbarUsd, confirmation });
     try {
       await deps.books(entry);
     } catch (err) {

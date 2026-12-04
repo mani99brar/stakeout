@@ -31,7 +31,19 @@ if (model === 'fake-crash') {
   process.exit(2);
 }
 
-emit({ type: 'system', subtype: 'init', tools, mcp_servers: [], model });
+// Like the real CLI, it reports its own agents and built-in plugins even in a clean launch.
+emit({
+  type: 'system',
+  subtype: 'init',
+  tools,
+  mcp_servers: [],
+  model,
+  slash_commands: flag('--disable-slash-commands') ? [] : ['review'],
+  skills: flag('--safe-mode') ? [] : ['a-user-skill'],
+  agents: ['claude', 'Explore', 'general-purpose', 'Plan'],
+  plugins: [{ name: 'cc-plugin-sec-default', path: 'builtin', source: 'cc-plugin-sec-default@builtin' }, ...(valueOf('--setting-sources') === '' ? [] : [{ name: 'a-user-plugin', path: '/home/u/.claude/plugins/x', source: 'x@market' }])],
+  apiKeySource: 'none',
+});
 
 if (process.env.CLAUDE_CONFIG_DIR && !process.env.CLAUDE_CODE_OAUTH_TOKEN) {
   emit({ type: 'result', subtype: 'success', is_error: true, api_error: 'no_credential', result: 'Not logged in · Please run /login', modelUsage: {} });
@@ -52,7 +64,7 @@ if (model === 'fake-report') {
   // Says what the child can see of the world, so a test can check the launch.
   const names = Object.keys(process.env).sort().join(',');
   const config = process.env.CLAUDE_CONFIG_DIR ? readdirSync(process.env.CLAUDE_CONFIG_DIR).length : -1;
-  reason = `env=${names} cwd=${readdirSync(process.cwd()).length} config=${config} stdin=${stdin.length} prompt-in-args=${argv.some((a) => a.includes('owner'))}`;
+  reason = `env=${names} cwd=${readdirSync(process.cwd()).length} config=${config} stdin=${stdin.length} prompt-in-args=${argv.some((a) => a.includes('owner'))} effort=${valueOf('--effort')}`;
 }
 const structured = { venueId, word: 'STAY', fractionBps: null, kind: 'security', reason, evidence: [], needsDeepReview: false, unsure: null };
 emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'StructuredOutput', input: structured }] } });

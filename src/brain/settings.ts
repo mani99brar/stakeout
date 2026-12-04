@@ -1,10 +1,11 @@
-// The brain's settings. Model names come from here, never from the prompt or the code that calls it.
+// How the brain is run. Nothing here is judgement: the prompt, the thresholds and the model name belong to
+// the version (see src/heir/version.ts), so that the live brain and a version on trial cannot be made to
+// differ by a setting.
 import type { AskSettings } from './value.js';
+import type { Mode } from './prompt.js';
 
 export interface BrainSettings {
   bin: string; // the claude CLI
-  screenModel: string; // quick check, every few minutes
-  reviewModel: string; // deep review, on anything unusual
   screenTimeoutMs: number;
   reviewTimeoutMs: number;
   /**
@@ -16,19 +17,21 @@ export interface BrainSettings {
    */
   login: 'token' | 'own-login';
   ask: AskSettings;
-  hoursOutIfLeaving: number; // how long a cautious exit keeps money out; set it from the thresholds' re-entry wait
 }
 
 export const DEFAULT_SETTINGS: BrainSettings = {
   bin: 'claude',
-  screenModel: 'sonnet',
-  reviewModel: 'opus',
   screenTimeoutMs: 90_000,
   reviewTimeoutMs: 300_000,
   login: 'token',
   ask: { marketCostUsd: 0.5, rewardShare: 0.5, maxRewardUsd: 25 },
-  hoursOutIfLeaving: 4,
 };
+
+/**
+ * How hard the version's one model thinks in each check. Fixed in code, not a setting: the quick check and
+ * the deep review of a version are the same for the live brain and for a ghost run.
+ */
+export const EFFORT: Record<Mode, 'low' | 'high'> = { screen: 'low', review: 'high' };
 
 const num = (v: string | undefined, fallback: number): number => {
   const n = v === undefined || v === '' ? NaN : Number(v);
@@ -47,8 +50,6 @@ export function settingsFromEnv(env: Record<string, string | undefined> = proces
   if (login !== undefined && login !== 'token' && login !== 'own-login') throw new Error('STAKEOUT_CLAUDE_LOGIN must be token or own-login');
   return {
     bin: env.STAKEOUT_CLAUDE_BIN || d.bin,
-    screenModel: env.STAKEOUT_SCREEN_MODEL || d.screenModel,
-    reviewModel: env.STAKEOUT_REVIEW_MODEL || d.reviewModel,
     screenTimeoutMs: num(env.STAKEOUT_SCREEN_TIMEOUT_MS, d.screenTimeoutMs),
     reviewTimeoutMs: num(env.STAKEOUT_REVIEW_TIMEOUT_MS, d.reviewTimeoutMs),
     login: login ?? d.login,
@@ -57,6 +58,5 @@ export function settingsFromEnv(env: Record<string, string | undefined> = proces
       rewardShare: numOrZero(env.STAKEOUT_REWARD_SHARE, d.ask.rewardShare),
       maxRewardUsd: numOrZero(env.STAKEOUT_MAX_REWARD_USD, d.ask.maxRewardUsd),
     },
-    hoursOutIfLeaving: numOrZero(env.STAKEOUT_HOURS_OUT_IF_LEAVING, d.hoursOutIfLeaving),
   };
 }

@@ -38,6 +38,7 @@ const question = (over: Partial<Question> = {}): Question => ({
 
 const terms = (over: Partial<MarketTerms> = {}): MarketTerms => ({
   rewardTinybar: 50n * HBAR,
+  minBetTinybar: HBAR / 10n,
   maxBetTinybar: 100n * HBAR,
   challengePeriodSec: 4 * 3600,
   hbarUsd: 0.1,
@@ -77,7 +78,7 @@ describe('market client', () => {
   });
 
   describe('open', () => {
-    it('sends the reward as weibars on the wire and the bet cap as tinybars', async () => {
+    it('sends the reward as weibars on the wire and the bet limits as tinybars', async () => {
       const { question: opened, tx } = await client.open(question(), terms());
 
       expect(tx.hash).toMatch(/^0x/);
@@ -85,10 +86,11 @@ describe('market client', () => {
       expect(call.fn).toBe('open');
       expect(call.from).toBe(AGENT);
       expect(call.valueWei).toBe(50n * HBAR * WEI_PER_TINYBAR);
-      expect(call.args).toEqual([questionKey(question()), T0 + 3600n, 14_400n, 100n * HBAR]);
+      expect(call.args).toEqual([questionKey(question()), T0 + 3600n, 14_400n, HBAR / 10n, 100n * HBAR]);
 
       const state = await client.state(opened);
       expect(state.reward).toBe(50n * HBAR); // the contract holds tinybars
+      expect(state.minBet).toBe(HBAR / 10n);
       expect(state.maxBet).toBe(100n * HBAR);
       expect(state.phase).toBe('open');
     });
@@ -131,6 +133,9 @@ describe('market client', () => {
 
     it('refuses bad terms before sending anything', async () => {
       await expect(client.open(question(), terms({ maxBetTinybar: 0n }))).rejects.toThrow(/largest bet/);
+      await expect(client.open(question(), terms({ minBetTinybar: 0n }))).rejects.toThrow(/smallest bet must be above zero/);
+      await expect(client.open(question(), terms({ minBetTinybar: -1n }))).rejects.toThrow(/smallest bet must be above zero/);
+      await expect(client.open(question(), terms({ minBetTinybar: 100n * HBAR + 1n }))).rejects.toThrow(/cannot be above the largest/);
       await expect(client.open(question(), terms({ challengePeriodSec: 0 }))).rejects.toThrow(/challenge period/);
       await expect(client.open(question(), terms({ challengePeriodSec: 1.5 }))).rejects.toThrow(/challenge period/);
       await expect(client.open(question(), terms({ rewardTinybar: -1n }))).rejects.toThrow(/negative/);
@@ -341,6 +346,51 @@ describe('market client', () => {
       expect(market.claim(BOB, client.key(q))).toBe(100n * HBAR);
     });
 
+    it('is owed nothing when only the winning side was bet on: the reward is the winners\'', async () => {
+      const lone = (await client.open(question({ id: 'q-lone' }), terms())).question;
+      market.bet(ALICE, client.key(lone), true, 30n * HBAR * WEI_PER_TINYBAR);
+      market.bet(BOB, client.key(lone), true, 10n * HBAR * WEI_PER_TINYBAR);
+      market.now = T0 + 3600n;
+      await client.propose(lone, 'yes', evidence);
+      market.now += 14_400n;
+      await client.finalize(lone);
+
+      const state = await client.state(lone);
+      expect(state).toMatchObject({ phase: 'final', answer: 'yes', refunded: false });
+      const before = market.sent.length;
+      expect(await client.claim(lone)).toEqual({ amount: 0n });
+      expect(market.sent).toHaveLength(before); // no claim was sent for nothing
+      // Bets back, and the 50 HBAR reward shared 3 to 1.
+      expect(market.claim(ALICE, client.key(lone))).toBe(30n * HBAR + (50n * HBAR * 3n) / 4n);
+      expect(market.claim(BOB, client.key(lone))).toBe(10n * HBAR + (50n * HBAR) / 4n);
+    });
+
+    it('collects the returned reward when nobody bet on the winning side', async () => {
+      const missed = (await client.open(question({ id: 'q-missed' }), terms())).question;
+      market.bet(ALICE, client.key(missed), true, 30n * HBAR * WEI_PER_TINYBAR);
+      market.now = T0 + 3600n;
+      await client.propose(missed, 'no', evidence);
+      market.now += 14_400n;
+      await client.finalize(missed);
+
+      expect(await client.state(missed)).toMatchObject({ phase: 'final', answer: 'no', refunded: true });
+      const claimed = await client.claim(missed);
+      expect(claimed.amount).toBe(50n * HBAR);
+      expect(claimed.tx?.hash).toMatch(/^0x/);
+      expect(market.claim(ALICE, client.key(missed))).toBe(30n * HBAR); // the wrong bet comes back whole
+    });
+
+    it('collects the returned reward when nobody bet at all', async () => {
+      const empty = (await client.open(question({ id: 'q-empty' }), terms())).question;
+      market.now = T0 + 3600n;
+      await client.propose(empty, 'yes', evidence);
+      market.now += 14_400n;
+      await client.finalize(empty);
+
+      expect((await client.state(empty)).refunded).toBe(true);
+      expect((await client.claim(empty)).amount).toBe(50n * HBAR);
+    });
+
     it('collects the returned reward when the question is void', async () => {
       market.now = T0 + 3600n;
       await client.propose(q, 'void', evidence);
@@ -385,10 +435,21 @@ describe('the fake refuses what the contract refuses', () => {
     market.now = T0;
   });
 
-  const open = (): void => market.open(AGENT, id, T0 + 100n, 50n, 10n * HBAR, 5n * HBAR * WEI_PER_TINYBAR);
+  const MIN = HBAR / 10n;
+  const open = (): void => market.open(AGENT, id, T0 + 100n, 50n, MIN, 10n * HBAR, 5n * HBAR * WEI_PER_TINYBAR);
 
   it('a value finer than one tinybar', () => {
-    expect(() => market.open(AGENT, id, T0 + 100n, 50n, 10n * HBAR, 1n)).toThrow(/1 tinybar/);
+    expect(() => market.open(AGENT, id, T0 + 100n, 50n, MIN, 10n * HBAR, 1n)).toThrow(/1 tinybar/);
+  });
+
+  it('a smallest bet of zero or above the largest, and a bet below the smallest', () => {
+    expect(() => market.open(AGENT, id, T0 + 100n, 50n, 0n, 10n * HBAR, 0n)).toThrow('BadMinBet');
+    expect(() => market.open(AGENT, id, T0 + 100n, 50n, 10n * HBAR + 1n, 10n * HBAR, 0n)).toThrow('BadMinBet');
+    expect(() => market.open(AGENT, id, T0 + 100n, 50n, MIN, 0n, 0n)).toThrow('BadMaxBet');
+    open();
+    expect(() => market.bet(ALICE, id, true, 1n * WEI_PER_TINYBAR)).toThrow('BadAmount');
+    expect(() => market.bet(ALICE, id, true, (MIN - 1n) * WEI_PER_TINYBAR)).toThrow('BadAmount');
+    market.bet(ALICE, id, true, MIN * WEI_PER_TINYBAR); // the smallest bet itself is allowed
   });
 
   it('a bet cap passed in weibars lets no realistic bet through the wrong way round', () => {
@@ -400,7 +461,7 @@ describe('the fake refuses what the contract refuses', () => {
   });
 
   it('anyone but the agent opening or proposing', () => {
-    expect(() => market.open(ALICE, id, T0 + 100n, 50n, HBAR, 0n)).toThrow('NotAgent');
+    expect(() => market.open(ALICE, id, T0 + 100n, 50n, MIN, HBAR, 0n)).toThrow('NotAgent');
     open();
     market.now = T0 + 100n;
     expect(() => market.proposeAnswer(OWNER, id, 1)).toThrow('NotAgent');
@@ -430,7 +491,7 @@ describe('the fake refuses what the contract refuses', () => {
     expect(() => market.claim(ALICE, id)).toThrow('NothingToClaim');
   });
 
-  it('paying the reward out in a one-sided market, whichever side it is', () => {
+  it('keeping the reward from a winning side that bet alone', () => {
     open();
     market.bet(ALICE, id, true, 3n * HBAR * WEI_PER_TINYBAR);
     market.bet(BOB, id, true, HBAR * WEI_PER_TINYBAR);
@@ -438,10 +499,37 @@ describe('the fake refuses what the contract refuses', () => {
     market.proposeAnswer(AGENT, id, 1);
     market.now = T0 + 150n;
     market.finalize(ALICE, id);
-    // Everyone bet YES and YES won: bets go back, and the reward returns to the agent.
+    // Everyone bet YES and YES won: bets go back and the 5 HBAR reward is shared 3 to 1.
+    expect(market.claimable(id, AGENT)).toBe(0n);
+    expect(market.claim(ALICE, id)).toBe(3n * HBAR + (5n * HBAR * 3n) / 4n);
+    expect(market.claim(BOB, id)).toBe(HBAR + (5n * HBAR) / 4n);
+    expect(() => market.claim(AGENT, id)).toThrow('NothingToClaim');
+  });
+
+  it('paying anyone but the agent the reward when nobody bet on the winning side', () => {
+    open();
+    market.bet(ALICE, id, true, 3n * HBAR * WEI_PER_TINYBAR);
+    market.bet(BOB, id, true, HBAR * WEI_PER_TINYBAR);
+    market.now = T0 + 100n;
+    market.proposeAnswer(AGENT, id, 2);
+    market.now = T0 + 150n;
+    market.finalize(ALICE, id);
+    // Everyone bet YES and NO won: every bet goes back whole, and the reward returns to the agent.
     expect(market.claim(ALICE, id)).toBe(3n * HBAR);
     expect(market.claim(BOB, id)).toBe(HBAR);
     expect(market.claim(AGENT, id)).toBe(5n * HBAR);
+  });
+
+  it('paying out more than was paid in when a share does not divide', () => {
+    market.open(AGENT, id, T0 + 100n, 50n, MIN, 10n * HBAR, 10n * WEI_PER_TINYBAR); // a reward of 10 tinybars
+    for (const who of [ALICE, BOB, OWNER]) market.bet(who, id, false, HBAR * WEI_PER_TINYBAR);
+    market.now = T0 + 100n;
+    market.proposeAnswer(AGENT, id, 2);
+    market.now = T0 + 150n;
+    market.finalize(ALICE, id);
+    // 10 tinybars among three: 3 each. The last tinybar stays in the contract and nobody is owed it.
+    for (const who of [ALICE, BOB, OWNER]) expect(market.claim(who, id)).toBe(HBAR + 3n);
+    expect(market.claimable(id, AGENT)).toBe(0n);
   });
 
   it('an answer for a question that expired, and a second expiry', () => {

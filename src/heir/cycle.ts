@@ -21,7 +21,12 @@ import type { BrainVersion } from './version.js';
 export interface CycleDeps {
   store: BrainStore;
   log: PublicLog;
-  brainFor: (version: BrainVersion) => Brain; // builds a Brain that answers as that version
+  /**
+   * Builds a Brain that answers as that version. Pass `(v) => brainFromVersion(v, options)` from
+   * src/brain/claude-brain.ts, with the same options the live Brain was built with, so that a candidate is
+   * tried on exactly the code and settings it would run with.
+   */
+  brainFor: (version: BrainVersion) => Brain;
   outcomes: OutcomeSource; // outcomes of live cases; replays bring their own
   stateOf: ProposalStateOf;
   stateFile: string; // where the cycle keeps its place, e.g. data/heir/cycle.json
@@ -158,7 +163,10 @@ export class HeirCycle {
     return run;
   }
 
-  /** Call after every live decision. Outside a ghost run it does nothing. */
+  /**
+   * Call after every live decision, with the decision exactly as the live Brain returned it (not the cut-down
+   * copy that goes on the log as a call). Outside a ghost run it does nothing.
+   */
   async saw(input: DecisionInput, liveDecision: Decision, start: Start): Promise<TrialCase | null> {
     if (this.phase !== 'ghost' || this.run === null || this.run.isOver()) return null;
     const trialCase = await this.run.observe(input, liveDecision, start);

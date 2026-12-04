@@ -1,0 +1,28 @@
+# Example systemd user unit for the Stakeout agent. It is not installed by anything in this repository.
+#
+#   cp ops/stakeout.service.example ~/.config/systemd/user/stakeout.service   (then edit the paths)
+#   systemctl --user daemon-reload && systemctl --user start stakeout
+#   systemctl --user stop stakeout     sends SIGTERM: the agent finishes the transaction in flight and sends nothing new
+#
+# Settings live in an environment file that holds names and account ids only, never a key:
+# keys stay in the OS keyring and the file names the keyring entry. See .env.example and docs/runbook.md.
+[Unit]
+Description=Stakeout agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/stakeout
+EnvironmentFile=%h/stakeout/.env
+ExecStart=/usr/bin/env npx tsx src/run.ts
+# Long enough for a pool exit that is already on its way to finish.
+TimeoutStopSec=180
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=30
+# A restart never repeats a move: the agent rebuilds its state from the public log and the chain,
+# and the ledger of finished actions is on disk under data/.
+
+[Install]
+WantedBy=default.target

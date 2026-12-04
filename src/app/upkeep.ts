@@ -1,0 +1,449 @@
+// What the agent does beside deciding: it keeps score against the ghost, the hold line and the
+// rule-only twin, keeps the books, checks its own promises, shortens its own leash the moment a
+// snap-back condition holds, and asks for more leash when it has earned the right to.
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { LIMITS, NETWORKS } from '../config.js';
+import type { Allocation } from '../allocator/allocate.js';
+import type { BrainTrace } from '../brain/claude-brain.js';
+import { buildLeashRequest } from '../leash/request.js';
+import { failedActionLine, inferenceEstimateLine, networkFeeLine, ownerFundingLine, readChargedFee, receiptLines, type LedgerEntry } from '../log/book-lines.js';
+import { booksMessage } from '../log/books.js';
+import { checkPromise, incidentBlemish, type Blemish, type BooksRecord } from '../rules/promise.js';
+import { afterBrokenPromise, afterCostlyFalseAlarm, afterGuiltyRuling, afterLossStop, isCostlyFalseAlarm } from '../rules/snapback.js';
+import { bookFromPositions, capitalLines, scoreMove, type Book, type SeriesPoint, type TokenTable } from '../score/index.js';
+import type { ActionReceipt, BooksSnapshot, Leash, PositionState } from '../types.js';
+import { isDollarToken } from '../watch/registry.js';
+import type { Agent, Situation } from './agent.js';
+import { bigJson, fromBigJson } from './local.js';
+
+const NATIVE = 'HBAR';
+const TINYBAR = 100_000_000;
+
+export class Upkeep {
+  private series: SeriesPoint[] | null = null;
+
+  constructor(private readonly agent: Agent) {}
+
+  private get seriesFile(): string {
+    return join(this.agent.parts.dataDir, `series.${this.agent.parts.network}.jsonl`);
+  }
+
+  private tokens(s: Situation): TokenTable {
+    const { usdc, whbar } = NETWORKS[this.agent.parts.network].tokens;
+    const table: TokenTable = { [NATIVE]: { decimals: 8 }, [whbar]: { decimals: 8 }, [usdc]: { decimals: 6 } };
+    for (const a of s.adapters) for (const t of a.pool.tokens) table[t.id] = { decimals: t.decimals };
+    return table;
+  }
+
+  /** The book as it stands: the open positions, the idle USDC and the HBAR that belongs to the book. */
+  book(s: Situation, positions: PositionState[] = s.positions): Book {
+    const { usdc, whbar } = NETWORKS[this.agent.parts.network].tokens;
+    const pairs = Object.fromEntries(s.refs.map((r) => [r.id, { token0: r.tokens[0]!, token1: r.tokens[1]! }]));
+    return bookFromPositions(
+      positions,
+      pairs,
+      [
+        { token: usdc, amount: s.idleUsdc },
+        { token: NATIVE, amount: s.bookHbar },
+      ],
+      whbar,
+    );
+  }
+
+  /** The loss stop's measure: the book's value when the leash in force was armed (signed first, or re-armed by the owner). */
+  armed(s: Situation): { since: string; startUsd: number; book: Book } {
+    const history = s.gov?.leashHistory ?? [];
+    const arming = [...history].reverse().find((l) => l.via === 'first-leash' || l.via === 're-arm');
+    const since = arming?.since ?? 'draft';
+    const have = this.agent.state.armed;
+    if (have && have.since === since) return { since, startUsd: have.startUsd, book: fromBigJson<Book>(have.book) };
+    const book = this.book(s);
+    // A round that could not read every venue does not set the measure: the next whole read does.
+    if (s.incomplete.length > 0) return { since, startUsd: s.capitalUsd, book };
+    this.agent.state.armed = { since, startUsd: s.capitalUsd, book: bigJson(book) };
+    this.agent.note(`the loss stop is measured from $${s.capitalUsd.toFixed(2)}, the book's value now`);
+    return { since, startUsd: s.capitalUsd, book };
+  }
+
+  // ---------- (d) the score ----------
+
+  private point(s: Situation): SeriesPoint {
+    const priceUsd: Record<string, number> = { [NATIVE]: s.hbarUsd };
+    for (const state of s.states) for (const [token, usd] of Object.entries(state.priceUsd)) priceUsd[token] = usd;
+    const { usdc, whbar } = NETWORKS[this.agent.parts.network].tokens;
+    priceUsd[usdc] ??= 1;
+    priceUsd[whbar] ??= s.hbarUsd;
+    const pools: SeriesPoint['pools'] = {};
+    s.states.forEach((state, i) => {
+      const position = s.positions[i];
+      if (!state.pool) return;
+      const mine = position?.open && position.range?.inRange ? position.range.liquidity : 0n;
+      pools[state.venueId] = { sqrtPriceX96: state.pool.sqrtPriceX96, tick: state.pool.tick, liquidity: state.pool.liquidity > mine ? state.pool.liquidity : mine, agentLiquidity: mine };
+    });
+    return { at: s.at, priceUsd, pools };
+  }
+
+  private loadSeries(): SeriesPoint[] {
+    if (this.series) return this.series;
+    const file = this.seriesFile;
+    this.series = existsSync(file)
+      ? readFileSync(file, 'utf8')
+          .split('\n')
+          .filter((l) => l.trim() !== '')
+          .map((l) => fromBigJson<SeriesPoint>(l))
+      : [];
+    return this.series;
+  }
+
+  /** One more point of the price series, each round. */
+  async keepScore(s: Situation): Promise<void> {
+    if (this.agent.parts.dryRun || s.states.length === 0) return;
+    const series = this.loadSeries();
+    const point = this.point(s);
+    const last = series[series.length - 1];
+    if (last && Date.parse(last.at) >= Date.parse(point.at)) return;
+    series.push(point);
+    mkdirSync(this.agent.parts.dataDir, { recursive: true });
+    appendFileSync(this.seriesFile, bigJson(point) + '\n');
+  }
+
+  /** The capital lines for the books: now, held, left untouched (the ghost) and run by the plain rules alone. */
+  capital(s: Situation): BooksSnapshot['capital'] {
+    const flat = { startUsd: s.capitalUsd, nowUsd: s.capitalUsd, holdUsd: s.capitalUsd, ghostUsd: s.capitalUsd, twinUsd: s.capitalUsd };
+    if (!s.leash) return flat;
+    const armed = this.armed(s);
+    const from = armed.since === 'draft' ? 0 : Date.parse(armed.since);
+    const series = this.loadSeries().filter((p) => Date.parse(p.at) >= from);
+    try {
+      const { usdc } = NETWORKS[this.agent.parts.network].tokens;
+      const dollarTokens = Object.keys(this.tokens(s)).filter((t) => t !== usdc && isDollarToken(this.agent.parts.network, t));
+      const lines = capitalLines({
+        start: armed.book,
+        series,
+        tokens: this.tokens(s),
+        nowUsd: s.capitalUsd,
+        twin: { lossStopPct: s.leash.lossStopPct, network: this.agent.parts.network, dollarTokens, saleCostBps: LIMITS.twinSaleCostBps },
+      });
+      return { ...lines, startUsd: armed.startUsd };
+    } catch (err) {
+      this.agent.note(`the score lines could not be worked out this hour (${err instanceof Error ? err.message : String(err)}); the books show the book's own value for each`);
+      return { ...flat, startUsd: armed.startUsd };
+    }
+  }
+
+  unclaimedUsd(s: Situation, position: PositionState): number {
+    const state = s.states.find((v) => v.venueId === position.venueId);
+    let usd = 0;
+    for (const u of position.unclaimed) {
+      const price = u.token === NATIVE ? s.hbarUsd : (state?.priceUsd[u.token] ?? 0);
+      const decimals = this.tokens(s)[u.token]?.decimals ?? 8;
+      usd += (Number(u.amount) / 10 ** decimals) * price;
+    }
+    return usd;
+  }
+
+  /** A rough figure for what a position earns in fees per hour, from the grading's own estimate. */
+  feesPerHourUsd(s: Situation, venueId: string): number {
+    const profile = s.profiles.find((p) => p.venue.id === venueId) as { estimates?: { feeAprPct?: number } } | undefined;
+    const value = s.positions.find((p) => p.venueId === venueId)?.valueUsd ?? 0;
+    const apr = profile?.estimates?.feeAprPct;
+    return typeof apr === 'number' && Number.isFinite(apr) && apr > 0 ? (value * apr) / 100 / 8760 : 0;
+  }
+
+  // ---------- (l) the books ----------
+
+  /** Adds a line to the books. True when the line is in the books now: just stored, or there already. */
+  private async add(line: LedgerEntry): Promise<boolean> {
+    const books = this.agent.parts.books;
+    if (!books || this.agent.parts.dryRun) return false;
+    try {
+      await books.add(line);
+      return true;
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      if (why.includes('already in the books')) return true;
+      this.agent.note(`a book line was refused: ${why}`);
+      return false;
+    }
+  }
+
+  async bookReceipt(usdPerHbar: number, receipt: ActionReceipt): Promise<void> {
+    if (!(usdPerHbar > 0)) return;
+    try {
+      for (const line of receiptLines(receipt, { network: this.agent.parts.network, usdPerHbar })) await this.add(line);
+    } catch (err) {
+      this.agent.note(`the receipt of ${receipt.txId} could not be turned into book lines: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async bookFailure(_s: Situation, txId: string, what: string): Promise<void> {
+    this.agent.state.pendingFees.push({ txId, what: `failed: ${what}` });
+    this.agent.save();
+  }
+
+  /** The model's calls ran on the owner's plan: shown in the books as an estimate, outside the totals. */
+  async bookModelCall(s: Situation, trace: BrainTrace): Promise<void> {
+    if (trace.attempts === 0) return;
+    await this.add(
+      inferenceEstimateLine({
+        at: s.at,
+        usd: trace.costUsd,
+        basis: `one ${trace.mode} by ${trace.model || 'the model'} (${trace.seconds.toFixed(0)} s${trace.cause ? `, not used: ${trace.cause}` : ''}); the figure is what the CLI itself reported for the call`,
+      }),
+    );
+  }
+
+  /** Looks up the fees of transactions sent since the last time, and books each. A fee not on the mirror node yet stays pending. */
+  private async bookPendingFees(s: Situation): Promise<void> {
+    const { parts, state } = this.agent;
+    for (const txId of parts.logTxIds.splice(0)) state.pendingFees.push({ txId, what: 'a message on the public log' });
+    if (!parts.feeMirror || !parts.books) return;
+    const still: typeof state.pendingFees = [];
+    for (const pending of state.pendingFees) {
+      try {
+        const fee = await this.feeOf(pending.txId);
+        if (!fee) {
+          still.push(pending);
+          continue;
+        }
+        const failed = pending.what.startsWith('failed: ');
+        const url = `${NETWORKS[parts.network].hashscan}/transaction/${fee.id}`;
+        const base = { at: fee.at, txId: pending.txId, url, tinybar: fee.tinybar, usdPerHbar: s.hbarUsd };
+        // A fee stays pending until its line is in the books: a cost is never dropped because a write failed.
+        const booked = await this.add(failed ? failedActionLine({ ...base, what: pending.what.slice(8) }) : networkFeeLine({ ...base, note: pending.what }));
+        if (!booked) still.push(pending);
+      } catch {
+        still.push(pending);
+      }
+    }
+    state.pendingFees = still;
+  }
+
+  /** The fee the network charged for a transaction, by its Hedera id or its EVM hash. */
+  private async feeOf(txId: string): Promise<{ tinybar: bigint; at: string; id: string } | undefined> {
+    const mirror = this.agent.parts.feeMirror!;
+    if (/^0x[0-9a-fA-F]{64}$/.test(txId)) {
+      const result = (await mirror.get(`/api/v1/contracts/results/${txId}`).catch(() => undefined)) as { timestamp?: string } | undefined;
+      if (!result?.timestamp) return undefined;
+      const body = (await mirror.get(`/api/v1/transactions?timestamp=${result.timestamp}`)) as { transactions?: { charged_tx_fee?: number; consensus_timestamp?: string }[] };
+      const tx = body.transactions?.[0];
+      if (!tx || tx.charged_tx_fee === undefined) return undefined;
+      return { tinybar: BigInt(tx.charged_tx_fee), at: new Date(Number(result.timestamp.split('.')[0]) * 1000).toISOString(), id: txId };
+    }
+    const fee = await readChargedFee(mirror, txId);
+    return fee ? { tinybar: fee.tinybar, at: fee.consensusAt, id: txId } : undefined;
+  }
+
+  /** Money the owner sent the agent is capital, never revenue. Each such transfer is booked once. */
+  private async bookOwnerFunding(s: Situation): Promise<void> {
+    const { parts, state } = this.agent;
+    if (!parts.feeMirror || !parts.roles || !parts.agentAccount) return;
+    const { usdc } = NETWORKS[parts.network].tokens;
+    const since = state.fundingSeenThrough ?? '0.000000000';
+    type Tx = { consensus_timestamp: string; transaction_id: string; result: string; transfers?: { account: string; amount: number }[]; token_transfers?: { account: string; amount: number; token_id: string }[] };
+    let body: { transactions?: Tx[] };
+    try {
+      body = (await parts.feeMirror.get(`/api/v1/transactions?account.id=${parts.agentAccount}&transactiontype=CRYPTOTRANSFER&order=asc&limit=100&timestamp=gt:${since}`)) as { transactions?: Tx[] };
+    } catch {
+      return;
+    }
+    for (const tx of body.transactions ?? []) {
+      state.fundingSeenThrough = tx.consensus_timestamp;
+      if (tx.result !== 'SUCCESS') continue;
+      const owner = parts.roles.owner;
+      const at = new Date(Number(tx.consensus_timestamp.split('.')[0]) * 1000).toISOString();
+      const m = /^(\d+\.\d+\.\d+)-(\d+)-(\d+)$/.exec(tx.transaction_id);
+      const txId = m ? `${m[1]}@${m[2]}.${m[3]}` : tx.transaction_id;
+      const url = `${NETWORKS[parts.network].hashscan}/transaction/${tx.consensus_timestamp}`;
+      const hbarIn = (tx.transfers ?? []).find((t) => t.account === parts.agentAccount && t.amount > 0)?.amount ?? 0;
+      const ownerPaidHbar = (tx.transfers ?? []).some((t) => t.account === owner && t.amount < 0);
+      if (hbarIn > 0 && ownerPaidHbar) {
+        await this.add(ownerFundingLine({ at, txId, url, token: 'HBAR', amount: BigInt(hbarIn), usd: (hbarIn / TINYBAR) * s.hbarUsd, from: owner, note: 'HBAR from the owner' }));
+      }
+      const usdcIn = (tx.token_transfers ?? []).find((t) => t.account === parts.agentAccount && t.token_id === usdc && t.amount > 0)?.amount ?? 0;
+      const ownerPaidUsdc = (tx.token_transfers ?? []).some((t) => t.account === owner && t.token_id === usdc && t.amount < 0);
+      if (usdcIn > 0 && ownerPaidUsdc) {
+        await this.add(ownerFundingLine({ at, txId, url, token: 'USDC', amount: BigInt(usdcIn), usd: usdcIn / 1e6, from: owner, note: 'USDC from the owner' }));
+      }
+    }
+  }
+
+  // ---------- (j) snap-backs: what shortens the leash at once ----------
+
+  private async shorten(s: Situation, cause: string, shorter: Leash, why: string): Promise<void> {
+    const { state } = this.agent;
+    if (state.snapBacks.includes(cause)) return;
+    this.agent.note(`shortening the leash at once: ${why}`);
+    try {
+      await this.agent.publish({ v: 1, type: 'leash', leash: shorter });
+      // The shorter leash is the one the rest of this round runs under: its guard, its entries, its requests.
+      s.leash = shorter;
+      state.snapBacks.push(cause);
+      this.agent.save();
+    } catch (err) {
+      this.agent.note(`the shorter leash could not be published: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** The loss stop fired this round: exit-only from now on. */
+  async afterStop(s: Situation): Promise<void> {
+    if (!s.leash || s.leash.exitOnly) return;
+    await this.shorten(s, `loss-stop:${this.armed(s).since}`, afterLossStop(s.leash), 'the loss stop fired, so the agent may leave and never enter until the owner re-arms');
+  }
+
+  /** Checked every round: a ruling against the agent. */
+  async snapBacks(s: Situation): Promise<void> {
+    if (!s.leash || !s.gov || this.agent.parts.dryRun || s.leash.exitOnly) return;
+    const armedSince = this.armed(s).since;
+    for (const p of s.gov.proposals) {
+      if (p.how !== 'ruled-against' || p.payer !== this.agent.parts.agentAccount) continue;
+      if (armedSince !== 'draft' && p.decidedAt && Date.parse(p.decidedAt) < Date.parse(armedSince)) continue; // before the owner last re-armed
+      await this.shorten(s, `ruling:${p.proposal.id}`, afterGuiltyRuling(s.leash), `the arbitrator ruled against ${p.proposal.id}`);
+      return;
+    }
+  }
+
+  /** Keeps the book before and after an exit, so the exit can be scored against the ghost an hour later. */
+  rememberExit(s: Situation, receipt: ActionReceipt, fractionBps: number): void {
+    try {
+      const before = this.book(s);
+      const share = BigInt(10_000 - fractionBps);
+      const after: Book = {
+        placements: before.placements.flatMap((p) => {
+          if (p.venueId !== receipt.venueId) return [p];
+          if (p.kind !== 'pool') return [];
+          const liquidity = (p.liquidity * share) / 10_000n;
+          return liquidity > 0n ? [{ ...p, liquidity, fees0: 0n, fees1: 0n }] : [];
+        }),
+        idle: [...before.idle, ...receipt.received],
+      };
+      const costUsd = receipt.networkFee.token === NATIVE ? (Number(receipt.networkFee.amount) / TINYBAR) * s.hbarUsd : 0;
+      this.agent.state.exits.push({ seq: receipt.callSeq, at: s.at, before: bigJson(before), after: bigJson(after), costUsd });
+      this.agent.state.exits = this.agent.state.exits.slice(-50);
+    } catch (err) {
+      this.agent.note(`exit under call #${receipt.callSeq} will not be scored: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Hourly: an exit with no public record behind it that cost more than the set amount halves the caps. */
+  private async falseAlarms(s: Situation): Promise<void> {
+    if (!s.leash) return;
+    const { state, record, parts } = this.agent;
+    const waiting: typeof state.exits = [];
+    for (const exit of state.exits) {
+      if (Date.parse(s.at) - Date.parse(exit.at) < parts.tune.hourlyMs) {
+        waiting.push(exit);
+        continue;
+      }
+      const published = record.calls.find((c) => c.call.seq === exit.seq);
+      if (!published) continue;
+      try {
+        const series = this.loadSeries().filter((p) => Date.parse(p.at) >= Date.parse(exit.at));
+        if (series.length < 2) {
+          waiting.push(exit);
+          continue;
+        }
+        const score = scoreMove({ before: fromBigJson<Book>(exit.before), after: fromBigJson<Book>(exit.after), series, tokens: this.tokens(s), costUsd: exit.costUsd });
+        if (isCostlyFalseAlarm({ call: published.call, savedUsd: score.savedUsd, maxCostUsd: parts.tune.costlyFalseAlarmUsd })) {
+          await this.shorten(s, `false-alarm:${exit.seq}`, afterCostlyFalseAlarm(s.leash), `exit #${exit.seq} cited no public record and cost $${(-score.savedUsd).toFixed(2)} against staying put`);
+        }
+      } catch (err) {
+        this.agent.note(`exit #${exit.seq} could not be scored: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    state.exits = waiting;
+  }
+
+  /** Hourly: every promise behind a grant that is in force is checked against the public record. */
+  private async promises(s: Situation): Promise<void> {
+    const { parts, record } = this.agent;
+    if (!s.leash || !s.gov || !parts.log) return;
+    const granted = s.gov.proposals.filter((p) => p.proposal.kind === 'leash' && p.state === 'in-force' && p.payer === parts.agentAccount && p.proposal.promise);
+    if (granted.length === 0) return;
+    const blemishes: Blemish[] = [
+      ...record.incidents.map((i) => incidentBlemish(i, i.ref.consensusAt)),
+      ...record.calls.filter((c) => c.call.decidedBy.by === 'rule' && c.call.decidedBy.rule === 'loss-stop').map((c): Blemish => ({ at: c.ref.consensusAt, kind: 'loss-stop' })),
+      ...s.gov.proposals.filter((p) => p.how === 'ruled-against' && p.decidedAt).map((p): Blemish => ({ at: p.decidedAt!, kind: 'guilty-ruling' })),
+    ];
+    const books: BooksRecord[] = (await parts.log.read('books')).flatMap((e) => (e.msg.type === 'books' ? [{ at: e.msg.at, capital: { nowUsd: e.msg.capital.nowUsd } }] : []));
+    const readThrough = await parts.log.horizon();
+    for (const grant of granted) {
+      const check = checkPromise(grant.proposal.promise!, {
+        readThrough,
+        ...(grant.decidedAt ? { startAt: grant.decidedAt } : {}),
+        calls: record.calls,
+        receipts: record.receipts.map((r) => ({ callSeq: r.callSeq, action: r.action, venueId: r.venueId, consensusAt: r.consensusAt })),
+        blemishes,
+        books,
+      });
+      if (check.state !== 'broken') continue;
+      // Back to the leash from before that grant, or tighter where something else cut it since.
+      const index = s.gov.leashHistory.findIndex((l) => l.via === 'proposal' && l.proposalId === grant.proposal.id);
+      const before = index > 0 ? s.gov.leashHistory[index - 1] : undefined;
+      if (!before || before.leash.version >= s.leash.version) continue;
+      await this.shorten(s, `promise:${grant.proposal.id}`, afterBrokenPromise(s.leash, before.leash), `the promise of ${grant.proposal.id} was broken (${check.why})`);
+      return;
+    }
+  }
+
+  /** At most one request waits at a time, and each carries a promise anyone can check. */
+  async leashRequests(s: Situation, allocation: Allocation): Promise<void> {
+    const { parts, state } = this.agent;
+    if (!s.leash || !s.gov || parts.dryRun || s.leash.exitOnly) return;
+    const mine = s.gov.proposals.filter((p) => p.proposal.kind === 'leash' && p.payer === parts.agentAccount);
+    if (mine.some((p) => p.state === 'waiting' || p.state === 'challenged')) return;
+    // Ask only when the agent holds more than the leash lets it place, and not more than once a day.
+    const over = s.capitalUsd - s.leash.maxTotalUsd;
+    if (!(over >= parts.tune.minMoveUsd) || allocation.cashUsd < parts.tune.minMoveUsd) return;
+    if (state.leashRequestAt && Date.parse(s.at) - Date.parse(state.leashRequestAt) < 24 * parts.tune.hourlyMs) return;
+    if (state.snapBacks.length > 0) return; // a leash that was shortened is not asked back; the owner re-arms
+    const up = (usd: number): number => Math.ceil(usd * parts.tune.leashRaise * 100) / 100;
+    try {
+      const proposal = buildLeashRequest(
+        s.leash,
+        {
+          maxTotalUsd: up(s.leash.maxTotalUsd),
+          maxUsdByGrade: { A: up(s.leash.maxUsdByGrade.A), B: up(s.leash.maxUsdByGrade.B), C: up(s.leash.maxUsdByGrade.C) },
+          maxMovingUsd: up(s.leash.maxMovingUsd),
+          why: `The agent holds $${s.capitalUsd.toFixed(2)} and the leash lets it place $${s.leash.maxTotalUsd.toFixed(2)}, so $${allocation.cashUsd.toFixed(2)} waits idle. It asks for caps ${parts.tune.leashRaise} times as high.`,
+          promise: { kind: 'no-loss-stop', withinHours: 24 },
+        },
+        { now: s.at },
+      );
+      await this.agent.publish({ v: 1, type: 'proposal', proposal });
+      state.leashRequestAt = s.at;
+      this.agent.save();
+    } catch (err) {
+      this.agent.note(`no leash request was made: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // ---------- the hourly step ----------
+
+  async hourly(s: Situation): Promise<void> {
+    const { parts, state } = this.agent;
+    if (parts.dryRun) return;
+    const last = state.lastHourlyAt ? Date.parse(state.lastHourlyAt) : 0;
+    if (Date.parse(s.at) - last < parts.tune.hourlyMs) return;
+    state.lastHourlyAt = s.at;
+    await this.bookPendingFees(s);
+    await this.bookOwnerFunding(s);
+    if (s.leash) {
+      await this.promises(s);
+      await this.falseAlarms(s);
+    }
+    if (this.agent.has('heir')) await this.agent.heir.startNext(s);
+    if (parts.books && parts.log) {
+      const periodStart = state.booksPeriodStart ?? '2020-01-01T00:00:00.000Z';
+      try {
+        const snapshot = await parts.books.snapshot({ at: s.at, periodStart, capital: this.capital(s) });
+        await this.agent.publish(booksMessage(snapshot));
+        state.booksPeriodStart ??= periodStart;
+      } catch (err) {
+        this.agent.note(`the books could not be published this hour: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    this.agent.save();
+  }
+}

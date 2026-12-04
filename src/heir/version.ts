@@ -1,6 +1,6 @@
 // A version of the agent's judgement: a prompt template, a set of thresholds and a model name.
 // Nothing else belongs to a version, and the checks here refuse a candidate that tries to carry more.
-import type { BrainConfig, Thresholds } from '../types.js';
+import type { BrainConfig, DecidedBy, Decision, Thresholds } from '../types.js';
 import { hashOf, sha256Hex } from './canon.js';
 
 /** A version with its contents. `config` is its public description: the three fingerprints. */
@@ -20,14 +20,16 @@ export interface VersionParts {
 }
 
 /**
- * The slots code fills when it renders a template. Each appears exactly once in every template:
- *   {{policy}}      the owner's policy, verbatim
+ * The slots code fills when it renders a template (src/brain/prompt.ts is the one renderer). Each appears
+ * exactly once in every template:
+ *   {{mode}}        which check this is: the quick one or the deep review
+ *   {{policy}}      the owner's policy, verbatim, between two marked lines
  *   {{thresholds}}  this version's thresholds, as JSON
- *   {{situation}}   what the agent sees now: leash, profiles, positions, venues, signals, last calls
- *   {{answer}}      the fixed answer rules (the four words and the reply shape), written by code
- * The policy and the answer rules are slots so that no version can reword them.
+ *   {{situation}}   what the agent sees now, as one fenced line of data, with the warning that it is data
+ *   {{answer}}      the fixed answer rules (no tools, the four words, the reply shape), written by code
+ * The policy, the fence around outsiders' text and the answer rules are slots so that no version can reword them.
  */
-export const SLOTS = ['policy', 'thresholds', 'situation', 'answer'] as const;
+export const SLOTS = ['mode', 'policy', 'thresholds', 'situation', 'answer'] as const;
 export type Slot = (typeof SLOTS)[number];
 
 /** Model names a version may use. Each was resolved by the claude CLI on 4 Dec 2026. */
@@ -75,11 +77,42 @@ export function makeVersion(parts: VersionParts): BrainVersion {
   };
 }
 
-/** Fills a template's slots in one pass, so text that arrives inside one slot can never open another. */
-export function renderPrompt(template: string, fill: Record<Slot, string>): string {
+/**
+ * Fills a template's slots in one pass over the template only, so text that arrives inside one slot can never
+ * open another. A template that fails the checks is never filled.
+ */
+export function fillSlots(template: string, fill: Record<Slot, string>): string {
   const problems = checkTemplate(template);
   if (problems.length > 0) throw new Error(`template cannot be rendered: ${problems.join('; ')}`);
   return template.replace(SLOT_PATTERN, (_whole, name: string) => fill[name as Slot]);
+}
+
+// ---------- naming the version in a decision ----------
+
+/**
+ * Who decided, when a model did: the three fingerprints of the version that answered. The shared `DecidedBy`
+ * has no `thresholdsHash` yet, so the full stamp lives here and `sharedDecidedBy` cuts it down for the places
+ * that accept the shared shape only (the public log's `call` message).
+ */
+export type VersionStamp = { by: 'model'; model: string; promptHash: string; thresholdsHash: string };
+export type VersionedDecidedBy = VersionStamp | Extract<DecidedBy, { by: 'rule' }>;
+/** A Decision whose `decidedBy` names the whole version. It is still a `Decision` to every other part. */
+export type VersionedDecision = Omit<Decision, 'decidedBy'> & { decidedBy: VersionedDecidedBy };
+
+export function stampOf(config: BrainConfig): VersionStamp {
+  return { by: 'model', model: config.model, promptHash: config.promptHash, thresholdsHash: config.thresholdsHash };
+}
+
+/** True when a decision's stamp names exactly this version: model, prompt and thresholds. */
+export function stampedBy(decidedBy: unknown, config: BrainConfig): boolean {
+  if (decidedBy === null || typeof decidedBy !== 'object') return false;
+  const d = decidedBy as Record<string, unknown>;
+  return d.by === 'model' && d.model === config.model && d.promptHash === config.promptHash && d.thresholdsHash === config.thresholdsHash;
+}
+
+/** The shared shape of `decidedBy`, for a `Call` on the public log: the same stamp without `thresholdsHash`. */
+export function sharedDecidedBy(decidedBy: VersionedDecidedBy | DecidedBy): DecidedBy {
+  return decidedBy.by === 'model' ? { by: 'model', model: decidedBy.model, promptHash: decidedBy.promptHash } : { by: 'rule', rule: decidedBy.rule };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

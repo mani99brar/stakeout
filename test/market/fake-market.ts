@@ -41,7 +41,7 @@ export class FakeMarket {
       question: async (id, atBlock) => ({ ...(atBlock === undefined ? this.read(id) : this.readAt(id, atBlock)) }),
       claimable: async (id, account) => this.claimable(id, account),
       open: async (a) => {
-        this.open(sender, a.questionId, a.closesAt, a.challengePeriod, a.maxBet, a.valueWei);
+        this.open(sender, a.questionId, a.closesAt, a.challengePeriod, a.minBet, a.maxBet, a.valueWei);
         return this.tx();
       },
       proposeAnswer: async (id, answer) => {
@@ -58,13 +58,14 @@ export class FakeMarket {
 
   // ---------- the contract's functions ----------
 
-  open(from: string, id: string, closesAt: bigint, challengePeriod: bigint, maxBet: bigint, valueWei: bigint): void {
-    const value = this.receive(from, 'open', valueWei, [id, closesAt, challengePeriod, maxBet]);
+  open(from: string, id: string, closesAt: bigint, challengePeriod: bigint, minBet: bigint, maxBet: bigint, valueWei: bigint): void {
+    const value = this.receive(from, 'open', valueWei, [id, closesAt, challengePeriod, minBet, maxBet]);
     if (!same(from, this.roleSet.agent)) throw new Error('NotAgent');
     if (this.questions.has(id)) throw new Error('QuestionExists');
     if (closesAt <= this.now || closesAt > this.now + MAX_WINDOW) throw new Error('BadCloseTime');
     if (challengePeriod === 0n || challengePeriod > MAX_WINDOW) throw new Error('BadChallengePeriod');
     if (maxBet === 0n) throw new Error('BadMaxBet');
+    if (minBet === 0n || minBet > maxBet) throw new Error('BadMinBet');
     this.questions.set(id, {
       closesAt,
       challengePeriod,
@@ -73,6 +74,7 @@ export class FakeMarket {
       phase: 'open',
       answer: null,
       refunded: false,
+      minBet,
       maxBet,
       reward: value,
       yesPot: 0n,
@@ -87,7 +89,7 @@ export class FakeMarket {
     if (q.phase !== 'open') throw new Error(`WrongPhase(${q.phase})`);
     if (this.now >= q.closesAt) throw new Error('BettingClosed');
     if (same(from, this.roleSet.agent)) throw new Error('AgentCannotBet');
-    if (value === 0n || value > q.maxBet) throw new Error('BadAmount');
+    if (value < q.minBet || value > q.maxBet) throw new Error('BadAmount');
     const stakes = yes ? this.yesStake : this.noStake;
     stakes.set(key(id, from), (stakes.get(key(id, from)) ?? 0n) + value);
     if (yes) q.yesPot += value;
@@ -211,6 +213,7 @@ export class FakeMarket {
         phase: 'none',
         answer: null,
         refunded: false,
+        minBet: 0n,
         maxBet: 0n,
         reward: 0n,
         yesPot: 0n,
@@ -229,7 +232,10 @@ export class FakeMarket {
   private settle(q: OnChainQuestion, answer: 'yes' | 'no' | 'void'): void {
     q.phase = 'final';
     q.answer = answer;
-    q.refunded = answer === 'void' || q.yesPot === 0n || q.noPot === 0n;
+    // Refund when the answer is void or nobody bet on the winning side. Bets on the winning side
+    // alone are paid: those bettors get their bets back and share the reward.
+    const winningPot = answer === 'yes' ? q.yesPot : answer === 'no' ? q.noPot : 0n;
+    q.refunded = winningPot === 0n;
   }
 
   private owed(id: string, q: OnChainQuestion, account: string): bigint {

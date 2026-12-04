@@ -93,7 +93,8 @@ export class VenueRefused extends Error {
       | 'wrong-ledger'
       | 'venue-fee-too-high'
       | 'simulation-failed'
-      | 'mainnet-not-armed',
+      | 'mainnet-not-armed'
+      | 'queue-misuse',
     message: string,
   ) {
     super(message);

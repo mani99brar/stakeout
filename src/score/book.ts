@@ -3,7 +3,7 @@
 // ghost, the hold line, the rule-only twin and scoreMove() do.
 //
 // Token amounts are exact bigints. Dollar figures are floats, for scoring and display only.
-import { sumByToken } from '../rules/sale.js';
+import { sameAsset, sumByToken } from '../rules/sale.js';
 import { toNanos } from '../rules/time.js';
 import type { PositionState, TokenAmount } from '../types.js';
 import { feesFromGrowth, positionAmounts, tickAtSqrtRatio, tickInRange, toUnits } from './clmath.js';
@@ -173,11 +173,17 @@ export function accrueFees(p: PoolPlacement, prev: SeriesPoint, cur: SeriesPoint
   };
 }
 
-/** Builds a book from positions as the venue adapters report them. Pool positions need their token order. */
+/**
+ * Builds a book from positions as the venue adapters report them. Pool positions need their token order.
+ *
+ * A pool adapter reports the HBAR side of a position as 'HBAR', while a pool's own token order names the
+ * wrapped token. Pass the network's wrapped-HBAR id as `wrappedHbar` and the two are matched as one asset.
+ */
 export function bookFromPositions(
   positions: PositionState[],
   poolTokens: Record<string, { token0: string; token1: string }>,
   idle: TokenAmount[] = [],
+  wrappedHbar?: string,
 ): Book {
   const placements: Placement[] = [];
   for (const pos of positions) {
@@ -188,9 +194,10 @@ export function bookFromPositions(
     }
     const pair = poolTokens[pos.venueId];
     if (!pair) throw new Error(`token order not known for pool ${pos.venueId}`);
-    const stray = pos.unclaimed.find((u) => u.token !== pair.token0 && u.token !== pair.token1);
+    const isSide = (token: string, side: string): boolean => sameAsset(token, side, wrappedHbar);
+    const stray = pos.unclaimed.find((u) => !isSide(u.token, pair.token0) && !isSide(u.token, pair.token1));
     if (stray) throw new Error(`unclaimed ${stray.token} is not one of the pool's tokens in ${pos.venueId}`);
-    const feeOf = (token: string): bigint => pos.unclaimed.filter((u) => u.token === token).reduce((s, u) => s + u.amount, 0n);
+    const feeOf = (side: string): bigint => pos.unclaimed.filter((u) => isSide(u.token, side)).reduce((s, u) => s + u.amount, 0n);
     placements.push({
       kind: 'pool',
       venueId: pos.venueId,

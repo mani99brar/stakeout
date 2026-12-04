@@ -7,7 +7,7 @@
 import { WORDS } from '../config.js';
 import type { Brain, BrainConfig, Call, Decision, DecisionInput, Evidence, LogRef, PublicLog } from '../types.js';
 import { canonical, fromCanonical, hashOf, sha256Hex } from './canon.js';
-import { type BrainVersion, sameConfig } from './version.js';
+import { type BrainVersion, sameConfig, sharedDecidedBy, stampedBy, stampOf, type VersionedDecidedBy, type VersionedDecision } from './version.js';
 
 export const GHOST_RUN_MS = 6 * 60 * 60_000; // six hours, the owner's ruling
 
@@ -21,8 +21,8 @@ export interface TrialCase {
   start: Start;
   input: DecisionInput;
   inputHash: string;
-  live: Decision | null; // the live version's answer (given by the caller, or asked here for a replay)
-  candidate: Decision | null; // null when the candidate gave no usable answer
+  live: VersionedDecision | null; // the live version's answer (given by the caller, or asked here for a replay)
+  candidate: VersionedDecision | null; // null when the candidate gave no usable answer
   candidateFault?: string; // why not; this counts against the candidate
   liveFault?: string; // replays only: the live version gave no usable answer
   unpublished?: string; // the log refused or timed out; the case is left out of the comparison
@@ -49,7 +49,7 @@ export interface GhostRunOptions {
 }
 
 const KINDS: readonly Call['kind'][] = ['security', 'price', 'allocation', 'owner'];
-const RULES = ['range', 'loss-stop', 'log-slow', 'model-unavailable', 'leash', 'owner-order'];
+const RULES = ['range', 'loss-stop', 'log-slow', 'model-unavailable', 'leash', 'owner-order', 'market', 'allocation'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -68,7 +68,7 @@ function venueIdsIn(input: DecisionInput): Set<string> {
  * Turns whatever a Brain returned into a clean Decision, or lists why it cannot be used. The result is
  * rebuilt field by field, so nothing a Brain adds beyond the Decision shape can reach the log.
  */
-export function cleanDecision(raw: unknown, input: DecisionInput, version: BrainConfig): { decision: Decision } | { problems: string[] } {
+export function cleanDecision(raw: unknown, input: DecisionInput, version: BrainConfig): { decision: VersionedDecision } | { problems: string[] } {
   const problems: string[] = [];
   if (!isRecord(raw)) return { problems: ['the answer is not an object'] };
   const { venueId, word, fractionBps, reason, kind, evidence, decidedBy } = raw;
@@ -96,19 +96,19 @@ export function cleanDecision(raw: unknown, input: DecisionInput, version: Brain
     }
   }
 
-  let cleanBy: Decision['decidedBy'] | undefined;
+  let cleanBy: VersionedDecidedBy | undefined;
   if (!isRecord(decidedBy)) problems.push('the answer does not say who decided');
   else if (decidedBy.by === 'model') {
-    // An answer from a different prompt or model is not this version's answer.
-    if (decidedBy.model !== version.model || decidedBy.promptHash !== version.promptHash) {
-      problems.push('the answer was not made by the version under trial');
-    } else cleanBy = { by: 'model', model: version.model, promptHash: version.promptHash };
+    // An answer from a different prompt, model or set of thresholds is not this version's answer. All three
+    // must be named: two versions that differ in thresholds alone share a model and a prompt.
+    if (!stampedBy(decidedBy, version)) problems.push('the answer was not made by the version under trial');
+    else cleanBy = stampOf(version);
   } else if (decidedBy.by === 'rule' && typeof decidedBy.rule === 'string' && RULES.includes(decidedBy.rule)) {
     cleanBy = { by: 'rule', rule: decidedBy.rule as Extract<Decision['decidedBy'], { by: 'rule' }>['rule'] };
   } else problems.push('the answer does not say who decided');
 
   if (problems.length > 0 || cleanBy === undefined) return { problems };
-  const decision: Decision = {
+  const decision: VersionedDecision = {
     venueId: venueId as string,
     word: word as Decision['word'],
     reason: (reason as string).trim(),
@@ -196,7 +196,9 @@ export class GhostRun {
   /**
    * Shows the candidate the very input the live version just decided on, and publishes its answer as a
    * ghost call. `liveDecision` is what the live version answered; it is recorded for the comparison and
-   * is not asked for again.
+   * is not asked for again. Hand in the Brain's own decision, whose `decidedBy` names the whole version
+   * (model, prompt hash, thresholds hash): a model answer without all three is not counted as the live
+   * version's, and the case is left out of the comparison.
    */
   observe(input: DecisionInput, liveDecision: Decision, start: Start): Promise<TrialCase> {
     // Both are copied now, not when this case's turn comes: the caller may go on to change its own objects
@@ -298,7 +300,7 @@ export class GhostRun {
       if (side === 'candidate') entry.candidateFault = why;
       else entry.liveFault = why;
     };
-    let decision: Decision;
+    let decision: VersionedDecision;
     try {
       // Each side gets its own copy, so neither can change what the other, or the caller, sees.
       let raw: unknown = entry.start === 'review' ? await brain.review(structuredClone(entry.input)) : await brain.screen(structuredClone(entry.input));
@@ -319,7 +321,8 @@ export class GhostRun {
       reason: entry.replay ? `[${entry.id}] ${decision.reason}` : decision.reason,
       kind: decision.kind,
       evidence: decision.evidence,
-      decidedBy: decision.decidedBy,
+      // The log's `call` shape has no thresholds fingerprint; the message's own `version` field carries all three.
+      decidedBy: sharedDecidedBy(decision.decidedBy),
       policyHash: sha256Hex(entry.input.policy),
       leashVersion: entry.input.leash.version,
     };

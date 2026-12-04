@@ -62,7 +62,7 @@ describe.skipIf(!target)('a deployed market, read-only', () => {
     const from = (await port.roles()).arbitrator;
     const call = marketReader(provider, market.evmAddress)
       .getFunction('open')
-      .staticCall(hexlify(randomBytes(32)), closesAt, 60n, 1n, { from });
+      .staticCall(hexlify(randomBytes(32)), closesAt, 60n, 1n, 1n, { from });
     const err = await call.then(
       () => null,
       (e: unknown) => e,

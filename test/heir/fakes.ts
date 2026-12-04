@@ -1,7 +1,7 @@
 // Stand-ins for the parts the heir is handed: a public log and a Brain. They refuse what the real ones refuse.
 import { canonical } from '../../src/heir/canon.js';
 import { GENESIS } from '../../src/heir/genesis.js';
-import { type BrainVersion, makeVersion } from '../../src/heir/version.js';
+import { type BrainVersion, makeVersion, stampOf, type VersionedDecision } from '../../src/heir/version.js';
 import type { Brain, Decision, DecisionInput, Leash, LogMessage, LogRef, PublicLog, Word } from '../../src/types.js';
 
 type Topic = 'calls' | 'books' | 'approvals';
@@ -63,7 +63,7 @@ export class FakeLog implements PublicLog {
   }
 }
 
-export type Script = (input: DecisionInput, how: 'screen' | 'review') => Partial<Decision> & { word: Word };
+export type Script = (input: DecisionInput, how: 'screen' | 'review') => Partial<VersionedDecision> & { word: Word };
 
 /** A Brain that answers from a script, stamped as the given version. */
 export class FakeBrain implements Brain {
@@ -73,7 +73,7 @@ export class FakeBrain implements Brain {
     private readonly script: Script,
   ) {}
 
-  private answer(input: DecisionInput, how: 'screen' | 'review'): Decision {
+  private answer(input: DecisionInput, how: 'screen' | 'review'): VersionedDecision {
     this.calls.push({ how, input });
     const venueId = input.positions[0]?.venueId ?? input.leash.allowedVenues[0] ?? 'none';
     return {
@@ -81,7 +81,7 @@ export class FakeBrain implements Brain {
       reason: 'scripted',
       kind: 'security',
       evidence: [],
-      decidedBy: { by: 'model', model: this.version.model, promptHash: this.version.config.promptHash },
+      decidedBy: stampOf(this.version.config),
       ...this.script(input, how),
     };
   }
@@ -139,14 +139,14 @@ export function inputAt(now: string, open = true): DecisionInput {
   };
 }
 
-export function liveDecision(word: Word, extra: Partial<Decision> = {}): Decision {
+export function liveDecision(word: Word, extra: Partial<VersionedDecision> = {}): VersionedDecision {
   return {
     venueId: VENUE,
     word,
     reason: 'live answer',
     kind: 'security',
     evidence: [],
-    decidedBy: { by: 'model', model: live.model, promptHash: live.config.promptHash },
+    decidedBy: stampOf(live.config),
     ...extra,
   };
 }
