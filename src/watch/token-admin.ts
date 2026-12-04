@@ -12,7 +12,7 @@ import type { Signal } from '../types.js';
 import { decodeMirrorKey, describeKey, sameKey, signersNeeded } from './hedera-key.js';
 import { toBig } from './http.js';
 import { isoToTs, tsToIso, type Mirror, type MirrorToken, type MirrorTokenRelationship, type MirrorTransaction } from './mirror.js';
-import type { Watcher, WatchTarget, WatchWindow } from './watcher.js';
+import { poolWords, type Watcher, type WatchTarget, type WatchWindow } from './watcher.js';
 
 export const TOKEN_ADMIN_TYPES = [
   'TOKENUPDATE',
@@ -89,12 +89,14 @@ export function tokenAdminWatcher(mirror: Mirror, targets: WatchTarget[], opts: 
   async function judgeAccount(tx: MirrorTransaction, target: WatchTarget, whose: 'pool' | 'own', rel: (account: string, token: string) => Promise<MirrorTokenRelationship | undefined>): Promise<Pick<Signal, 'severity' | 'summary'> & { locked: string[] }> {
     const account = tx.entity_id!;
     const where = target.venue.name;
-    const who = whose === 'own' ? `the agent's own account ${account}` : `the pool account ${account} of ${where}`;
+    const who = whose === 'own' ? `the agent's own account ${account}` : poolWords(target);
     if (tx.name === 'TOKENUNFREEZE') return { severity: 'routine', summary: `The freeze key of a token was used to unfreeze ${who}.`, locked: [] };
     if (tx.name === 'TOKENGRANTKYC') return { severity: 'routine', summary: `The KYC key of a token was used to grant KYC to ${who}.`, locked: [] };
     const freeze = tx.name === 'TOKENFREEZE';
     const what = freeze ? 'freeze' : 'KYC';
-    const tokens = target.tokens;
+    // A pool account is read for both tokens of its pool: for a held token, a freeze of the money side
+    // blocks the sale too.
+    const tokens = whose === 'pool' ? [...new Set([...target.tokens, ...(target.poolTokens ?? [])])] : target.tokens;
     const locked: string[] = [];
     const unknown: string[] = [];
     for (const token of tokens) {
@@ -131,7 +133,7 @@ export function tokenAdminWatcher(mirror: Mirror, targets: WatchTarget[], opts: 
         return { severity: 'unusual', summary: `The fee schedule of token ${token} was changed: its issuer can charge a fee on transfers.` };
       case 'TOKENWIPE': {
         const hit = tx.token_transfers.filter((t) => t.token_id === token && toBig(t.amount) < 0n).map((t) => t.account);
-        if (pool && hit.includes(pool)) return { severity: 'alarm', summary: `Token ${token} was wiped from the pool account ${pool} of ${where}.` };
+        if (pool && hit.includes(pool)) return { severity: 'alarm', summary: `Token ${token} was wiped from ${poolWords(target)}.` };
         const mine = hit.find((a) => own.has(a));
         if (mine) return { severity: 'alarm', summary: `Token ${token} was wiped from the agent's own account ${mine}.` };
         if (hit.length === 0) return { severity: 'unusual', summary: `Token ${token} was wiped, but the record shows no account it was taken from, so who it hit is unknown.` };

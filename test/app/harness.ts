@@ -133,6 +133,23 @@ export function makeHarness(opts: HarnessOptions = {}) {
       ],
       links: { next: null },
     }),
+    // Any other pool of the world (a held token's trading pool): its account's row for the token asked
+    // for, from the world's balances, as the mirror node answers with ?token.id=.
+    (url) => {
+      const m = /^\/api\/v1\/accounts\/(0\.0\.\d+)\/tokens$/.exec(url.pathname);
+      if (!m) return undefined;
+      let pool;
+      try {
+        pool = world.poolOf(m[1]!);
+      } catch {
+        return undefined;
+      }
+      const asked = url.searchParams.get('token.id');
+      const rows = [pool.token0, pool.token1]
+        .filter((t) => t === asked)
+        .map((t) => ({ token_id: t, balance: Number(world.tokenOf(t, pool.address)), freeze_status: 'NOT_APPLICABLE', kyc_status: 'NOT_APPLICABLE' }));
+      return { tokens: rows, links: { next: null } };
+    },
     when(['/api/v1/transactions'], { transactions: [], links: { next: null } }),
     when(['/api/v1/contracts/results'], { results: [], logs: [], links: { next: null } }),
     when(['api.llama.fi/protocols'], [{ id: '5966', name: 'SaucerSwap V2', slug: 'saucerswap-v2', address: 'hedera:0.0.731861', category: 'Dexs', chains: ['Hedera'], audits: '2', tvl: 11_158_542, change_1d: 0.1, change_7d: 0.2 }]),

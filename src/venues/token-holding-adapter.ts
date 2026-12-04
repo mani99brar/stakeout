@@ -57,6 +57,7 @@ export class TokenHoldingAdapter implements VenueAdapter {
       contract: this.token.id,
       tokens: [this.token.id],
       exposure: 'moving',
+      tradingPool: { contract: pool.poolId, tokens: pool.tokens.map((t) => t.id) },
     };
   }
 

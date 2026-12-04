@@ -21,8 +21,12 @@ const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCas
 
 describe('a token held in the wallet', () => {
   it('describes itself as a token holding and prices the token through HBAR', async () => {
-    const { holding, other } = await setup();
+    const { holding, other, otherPoolId } = await setup();
     expect(holding.ref).toMatchObject({ id: 'hedera:token:OTHER', kind: 'token-holding', network: 'testnet', contract: other, tokens: [other], exposure: 'moving' });
+    // The pool it is bought and sold through goes with it, so the watchers follow that pool too.
+    expect(holding.ref.tradingPool?.contract).toBe(otherPoolId);
+    expect(holding.ref.tradingPool?.tokens).toHaveLength(2);
+    expect(holding.ref.tradingPool?.tokens).toContain(other);
     const state = await holding.readVenue();
     // HBAR is about 2.346 USDC on the reference pool, and one HBAR buys about 48.4 OTHER.
     const hbarUsd = 100 / 1.0001 ** 37524;

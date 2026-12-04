@@ -34,6 +34,9 @@ export interface VenueRef {
   // pairs; holdings, actions and receipts say 'HBAR' for the native coin, and the two count as one asset.
   tokens: string[];
   exposure: PriceExposure;
+  // A held token only: the pool it is bought and sold through, and that pool's two tokens. What happens to
+  // that pool (a wipe, a freeze, reserves leaving) happens to the way out of the holding, so it is watched.
+  tradingPool?: { contract: string; tokens: string[] };
 }
 
 /** An amount of one token. `token` is 0.0.N on Hedera, a 0x address elsewhere, or 'HBAR' for the native coin. */

@@ -1,0 +1,328 @@
+{
+ "_about": "Real records read from the Hedera testnet mirror node (testnet.mirrornode.hedera.com) on 4 Dec 2026: SaucerSwap V2's testnet HBAR/SAUCE pool 0.0.2661057 (WHBAR 0.0.15058, SAUCE 0.0.1183558), one swap through it with the pool's own event logs, the pool account's rows for its two tokens, and a TOKENWIPE record that shows the account it took from. Also the two tokens' own records. And the two tokens' entries in SaucerSwap's testnet token list (test-api.saucerswap.finance/tokens/).",
+ "pool": "0.0.2661057",
+ "tokens": [
+  "0.0.15058",
+  "0.0.1183558"
+ ],
+ "swap": {
+  "transactions": {
+   "transactions": [
+    {
+     "batch_key": null,
+     "bytes": null,
+     "charged_tx_fee": 0,
+     "consensus_timestamp": "1796371015.539361104",
+     "entity_id": null,
+     "high_volume": false,
+     "high_volume_pricing_multiplier": 0,
+     "max_fee": "0",
+     "max_custom_fees": [],
+     "memo_base64": "",
+     "name": "CRYPTOTRANSFER",
+     "nft_transfers": [],
+     "node": null,
+     "nonce": 4,
+     "parent_consensus_timestamp": "1796371015.539361100",
+     "result": "SUCCESS",
+     "scheduled": false,
+     "staking_reward_transfers": [],
+     "token_transfers": [
+      {
+       "token_id": "0.0.1183558",
+       "account": "0.0.2661057",
+       "amount": -4821522,
+       "is_approval": false
+      },
+      {
+       "token_id": "0.0.1183558",
+       "account": "0.0.11725239",
+       "amount": 4821522,
+       "is_approval": false
+      }
+     ],
+     "transaction_hash": "JVfhEKYp8iL7gCGjs16cl7ItTz5Y0jbP7dKAl2sWgGUk7+WFq77hq2tFlUfVFkSt",
+     "transaction_id": "0.0.7314364-1796371009-565580255",
+     "transfers": [],
+     "valid_duration_seconds": null,
+     "valid_start_timestamp": "1796371009.565580255"
+    },
+    {
+     "batch_key": null,
+     "bytes": null,
+     "charged_tx_fee": 0,
+     "consensus_timestamp": "1796371015.539361106",
+     "entity_id": null,
+     "high_volume": false,
+     "high_volume_pricing_multiplier": 0,
+     "max_fee": "0",
+     "max_custom_fees": [],
+     "memo_base64": "",
+     "name": "CRYPTOTRANSFER",
+     "nft_transfers": [],
+     "node": null,
+     "nonce": 6,
+     "parent_consensus_timestamp": "1796371015.539361100",
+     "result": "SUCCESS",
+     "scheduled": false,
+     "staking_reward_transfers": [],
+     "token_transfers": [
+      {
+       "token_id": "0.0.15058",
+       "account": "0.0.2661057",
+       "amount": 10000000,
+       "is_approval": false
+      },
+      {
+       "token_id": "0.0.15058",
+       "account": "0.0.11725239",
+       "amount": -10000000,
+       "is_approval": true
+      }
+     ],
+     "transaction_hash": "/3/OccaB/KHgCwo0SkyR4tK0mJc4FLUnJP9vHC/eRu4F5e4FzL4ZKWuhyyH7Ewel",
+     "transaction_id": "0.0.7314364-1796371009-565580255",
+     "transfers": [],
+     "valid_duration_seconds": null,
+     "valid_start_timestamp": "1796371009.565580255"
+    }
+   ],
+   "links": {
+    "next": null
+   }
+  },
+  "logs": {
+   "logs": [
+    {
+     "address": "0x37814edc1ae88cf27c0c346648721fb04e7e0ae7",
+     "bloom": "0x00000000000000000000000000000002000000000000000000000000000020000002000000000000000000000000000000000000000040000000000000000080000040000000000000000000000000000800000000000000000000000000000000000000002000000200000000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080000000000000080000000000000000000000000000000000000000000000000000000001004000000000080000000000000000000000000000000000000",
+     "contract_id": "0.0.2661057",
+     "data": "0x0000000000000000000000000000000000000000000000000000000000499212",
+     "index": 2,
+     "topics": [
+      "0x5f2147fb558c977441fbdfebcf8cd5776606adc8da5ff95566fc2a4137e54d13",
+      "0x00000000000000000000000037814edc1ae88cf27c0c346648721fb04e7e0ae7",
+      "0x000000000000000000000000481430d245bdc0c5fc379f7d23b2a582622b538a",
+      "0x0000000000000000000000000000000000000000000000000000000000120f46"
+     ],
+     "block_hash": "0x8f9d56cde5625faee9122717b7fdbe701d6bb58f4a5b15a5ff56a99f678092e96fd25b2ec364ae47d1b58d076fd6aaac",
+     "block_number": 43912185,
+     "root_contract_id": "0.0.11725239",
+     "timestamp": "1796371015.539361100",
+     "transaction_hash": "0x2fe87ad3f783e2c5a3631dce240d3afdd5155a3962be7bb45608099101d8180d",
+     "transaction_index": 0
+    },
+    {
+     "address": "0x37814edc1ae88cf27c0c346648721fb04e7e0ae7",
+     "bloom": "0x00000000000000000000000000000000000000000000000020000000000020000002000000000000000000000000000000000000000020000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000002000000200000000000000000000000000000000000000000800000000000000000000000004000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000004000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000",
+     "contract_id": "0.0.2661057",
+     "data": "0x0000000000000000000000000000000000000000000000000000000000989680ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffb66dee0000000000000000000000000000000000000000b206ac1402f5690d975e4d970000000000000000000000000000000000000000000000000000018ef1a9dd88ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe39e",
+     "index": 5,
+     "topics": [
+      "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67",
+      "0x0000000000000000000000000000000000000000000000000000000000159398",
+      "0x000000000000000000000000481430d245bdc0c5fc379f7d23b2a582622b538a"
+     ],
+     "block_hash": "0x8f9d56cde5625faee9122717b7fdbe701d6bb58f4a5b15a5ff56a99f678092e96fd25b2ec364ae47d1b58d076fd6aaac",
+     "block_number": 43912185,
+     "root_contract_id": "0.0.11725239",
+     "timestamp": "1796371015.539361100",
+     "transaction_hash": "0x2fe87ad3f783e2c5a3631dce240d3afdd5155a3962be7bb45608099101d8180d",
+     "transaction_index": 0
+    }
+   ],
+   "links": {
+    "next": null
+   }
+  }
+ },
+ "poolRows": {
+  "0.0.15058": {
+   "tokens": [
+    {
+     "automatic_association": false,
+     "balance": 3354030193408,
+     "created_timestamp": "1707097426.978924004",
+     "decimals": 8,
+     "token_id": "0.0.15058",
+     "freeze_status": "NOT_APPLICABLE",
+     "kyc_status": "NOT_APPLICABLE"
+    }
+   ],
+   "links": {
+    "next": null
+   }
+  },
+  "0.0.1183558": {
+   "tokens": [
+    {
+     "automatic_association": false,
+     "balance": 1237978975985,
+     "created_timestamp": "1707097426.978924004",
+     "decimals": 6,
+     "token_id": "0.0.1183558",
+     "freeze_status": "NOT_APPLICABLE",
+     "kyc_status": "NOT_APPLICABLE"
+    }
+   ],
+   "links": {
+    "next": null
+   }
+  }
+ },
+ "wipe": {
+  "batch_key": null,
+  "bytes": null,
+  "charged_tx_fee": 1987636,
+  "consensus_timestamp": "1796327454.867691104",
+  "entity_id": "0.0.11718129",
+  "high_volume": false,
+  "high_volume_pricing_multiplier": 0,
+  "max_fee": "5000000000",
+  "max_custom_fees": [],
+  "memo_base64": "TWlycm9yIE5vZGUgYWNjZXB0YW5jZSB0ZXN0OiAyMDI2LTEyLTAzVDE5OjUwOjU0LjYzNjI2NlogV2lwZSB0b2tlbg==",
+  "name": "TOKENWIPE",
+  "nft_transfers": [],
+  "node": "0.0.5",
+  "nonce": 0,
+  "parent_consensus_timestamp": null,
+  "result": "SUCCESS",
+  "scheduled": false,
+  "staking_reward_transfers": [],
+  "token_transfers": [
+   {
+    "token_id": "0.0.11718129",
+    "account": "0.0.11718080",
+    "amount": -1,
+    "is_approval": false
+   }
+  ],
+  "transaction_hash": "xhLrNIFItlSEcvnZ6oxKO8SL6Ad1uTTtQHfXW05HNtqMKk+X8VhzsX1JRYxkGhFT",
+  "transaction_id": "0.0.11718049-1796327444-636000410",
+  "transfers": [
+   {
+    "account": "0.0.802",
+    "amount": 1987636,
+    "is_approval": false
+   },
+   {
+    "account": "0.0.11718049",
+    "amount": -1987636,
+    "is_approval": false
+   }
+  ],
+  "valid_duration_seconds": "120",
+  "valid_start_timestamp": "1796327444.636000410"
+ },
+ "tokenRecords": {
+  "0.0.1183558": {
+   "admin_key": {
+    "_type": "ED25519",
+    "key": "5214e9443d143d044517159582f69ad934e12e6224cdc9da7e306e3e0c158bd5"
+   },
+   "auto_renew_account": "0.0.3923",
+   "auto_renew_period": 7776000,
+   "created_timestamp": "1706837027.314967317",
+   "custom_fees": {
+    "created_timestamp": "1706837027.314967317",
+    "fixed_fees": [],
+    "fractional_fees": []
+   },
+   "decimals": "6",
+   "deleted": false,
+   "expiry_timestamp": 1714613027314967317,
+   "fee_schedule_key": null,
+   "freeze_default": false,
+   "freeze_key": null,
+   "initial_supply": "700000000000000",
+   "kyc_key": null,
+   "max_supply": "1000000000000000",
+   "memo": "",
+   "metadata": "",
+   "metadata_key": null,
+   "modified_timestamp": "1706837737.188277003",
+   "name": "Sauce",
+   "pause_key": null,
+   "pause_status": "NOT_APPLICABLE",
+   "supply_key": {
+    "_type": "ProtobufEncoded",
+    "key": "0a0418e7ba48"
+   },
+   "supply_type": "FINITE",
+   "symbol": "SAUCE",
+   "token_id": "0.0.1183558",
+   "total_supply": "981891377031000",
+   "treasury_account_id": "0.0.1187175",
+   "type": "FUNGIBLE_COMMON",
+   "wipe_key": null
+  },
+  "0.0.15058": {
+   "admin_key": null,
+   "auto_renew_account": "0.0.15057",
+   "auto_renew_period": 8000000,
+   "created_timestamp": "1706822947.455365718",
+   "custom_fees": {
+    "created_timestamp": "1706822947.455365718",
+    "fixed_fees": [],
+    "fractional_fees": []
+   },
+   "decimals": "8",
+   "deleted": false,
+   "expiry_timestamp": 1714822947455365718,
+   "fee_schedule_key": null,
+   "freeze_default": false,
+   "freeze_key": null,
+   "initial_supply": "0",
+   "kyc_key": null,
+   "max_supply": "0",
+   "memo": "SaucerSwap staked WHBAR",
+   "metadata": "",
+   "metadata_key": null,
+   "modified_timestamp": "1706822947.455365718",
+   "name": "Wrapped Hbar",
+   "pause_key": null,
+   "pause_status": "NOT_APPLICABLE",
+   "supply_key": {
+    "_type": "ProtobufEncoded",
+    "key": "0a0318d175"
+   },
+   "supply_type": "INFINITE",
+   "symbol": "WHBAR",
+   "token_id": "0.0.15058",
+   "total_supply": "222522824200269",
+   "treasury_account_id": "0.0.15057",
+   "type": "FUNGIBLE_COMMON",
+   "wipe_key": null
+  }
+ },
+ "saucerTokens": [
+  {
+   "id": "0.0.15058",
+   "icon": "https://d1grbdlekdv9wn.cloudfront.net/icons/tokens/0.0.15058.png",
+   "name": "WHBAR[new]",
+   "decimals": 8,
+   "price": "100000000",
+   "priceUsd": 0.04847552,
+   "symbol": "HBAR",
+   "dueDiligenceComplete": true,
+   "isFeeOnTransferToken": false,
+   "createdAt": null,
+   "inTopPools": true,
+   "inV2Pools": true
+  },
+  {
+   "id": "0.0.1183558",
+   "icon": "https://d1grbdlekdv9wn.cloudfront.net/icons/tokens/0.0.1183558.png",
+   "name": "Sauce",
+   "decimals": 6,
+   "price": "5889721754",
+   "priceUsd": 2.8550730539362608,
+   "symbol": "SAUCE",
+   "dueDiligenceComplete": true,
+   "isFeeOnTransferToken": false,
+   "createdAt": null,
+   "inTopPools": true,
+   "inV2Pools": true
+  }
+ ]
+}

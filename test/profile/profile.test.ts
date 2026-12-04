@@ -1,7 +1,7 @@
 // profile() end to end against a stand-in for the mirror node, SaucerSwap's API, DefiLlama,
 // the news feeds and the status page. The stand-in answers 404 for anything it does not know
 // and 400 for a contract call that reverts, as the real services do.
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { id as keccak } from 'ethers';
@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { longZero } from '../../src/config.js';
 import { collectFacts, hasSelector, talkTargetFor, watchTargetFor } from '../../src/profile/collect.js';
 import { makeReaders, profile } from '../../src/profile/profile.js';
+import type { VenueRef } from '../../src/types.js';
 import { discoverVenues, findVenue } from '../../src/watch/discover.js';
 import { contractKeyOf, fakeNet, KEYS, tokenRecord, when, type Route } from '../watch/fake.js';
 
@@ -444,6 +445,64 @@ describe('profile on testnet', () => {
     expect(p.forcedD).toBe(false);
     expect(p.factors.find((f) => f.key === 'depth')!.concern).toBe('high'); // $40k of test liquidity is thin, and said so
     expect(p.factors.find((f) => f.key === 'token-admin-keys' && f.finding.includes('USDC'))!.concern).toBe('high');
+  });
+});
+
+describe("a held token's trading pool", () => {
+  // Real testnet records: SAUCE, which trades on SaucerSwap's HBAR/SAUCE pool 0.0.2661057, the two
+  // tokens' records, their entries in SaucerSwap's token list, and the pool account's rows.
+  const tp = JSON.parse(readFileSync(new URL('../watch/fixtures/trading-pool.testnet.json', import.meta.url), 'utf8')) as {
+    pool: string;
+    tokens: [string, string];
+    poolRows: Record<string, { tokens: Record<string, unknown>[] }>;
+    tokenRecords: Record<string, Record<string, unknown>>;
+    saucerTokens: Record<string, unknown>[];
+  };
+  const SAUCE = tp.tokens[1];
+  const venue: VenueRef = { id: `hedera:token:${SAUCE}`, chain: 'hedera', network: 'testnet', kind: 'token-holding', name: 'SAUCE held, traded on SaucerSwap V2 against HBAR', contract: SAUCE, tokens: [SAUCE], exposure: 'moving', tradingPool: { contract: tp.pool, tokens: tp.tokens } };
+  const readersFor = (frozen: boolean) => {
+    const net = fakeNet([
+      when(['test-api.saucerswap.finance/tokens/prices/'], []),
+      when(['test-api.saucerswap.finance/tokens/'], tp.saucerTokens),
+      ...tp.tokens.map((id) => when([`testnet.mirrornode.hedera.com/api/v1/tokens/${id}`], tp.tokenRecords[id]!)),
+      // Like the mirror node: asked with ?token.id= it answers with that token's row only.
+      when([`/api/v1/accounts/${tp.pool}/tokens`], (url) => {
+        const id = url.searchParams.get('token.id')!;
+        // The SAUCE row as read, with its freeze status set to FROZEN to show a pool account that was frozen.
+        const rows = (tp.poolRows[id]?.tokens ?? []).map((r) => (frozen && id === SAUCE ? { ...r, freeze_status: 'FROZEN' } : r));
+        return { tokens: rows, links: { next: null } };
+      }),
+      when(['/state'], { state: [], links: { next: null } }),
+      when(['api.llama.fi/protocols'], []),
+      when(['api.llama.fi/hacks'], []),
+      when(['status.hedera.com/api/v2/incidents.json'], { incidents: [] }),
+      when(['status.hedera.com/api/v2/scheduled-maintenances/'], { scheduled_maintenances: [] }),
+      when(['/rss'], '<rss></rss>'),
+    ]);
+    return { net, readers: makeReaders('testnet', { http: net.http, now: () => net.clock.now }) };
+  };
+
+  it('reads the pool account for both of its tokens, and the watchers follow that pool', async () => {
+    const { net, readers } = readersFor(false);
+    const facts = await collectFacts(venue, readers);
+    expect(facts.pool).toBeUndefined(); // a held token is not scored as a pool venue
+    expect(facts.tradingPool?.rows).toEqual(tp.tokens.map((tokenId) => ({ tokenId, frozen: false, kycRevoked: false, associated: true })));
+    for (const id of tp.tokens) expect(net.calls.some((c) => c.url.includes(`/accounts/${tp.pool}/tokens?token.id=${id}`))).toBe(true);
+    expect(watchTargetFor(facts)).toMatchObject({ poolAccount: tp.pool, poolTokens: tp.tokens, tokens: [SAUCE] });
+    const p = await profile(venue, readers);
+    expect(p.factors.find((f) => f.key === 'pause-state')!.finding).toContain(`the pool ${tp.pool} it trades through is not frozen`);
+  });
+
+  it('grades D when the pool it trades through is frozen for the token', async () => {
+    const p = await profile(venue, readersFor(true).readers);
+    expect(p.grade).toBe('D');
+    const f = p.factors.find((x) => x.key === 'pause-state')!;
+    expect(f.concern).toBe('blocking');
+    expect(f.finding).toContain(`The pool ${tp.pool} this token trades through is frozen for SAUCE (${SAUCE})`);
+  });
+
+  it('refuses a trading pool that does not hold the token', async () => {
+    await expect(collectFacts({ ...venue, tradingPool: { contract: tp.pool, tokens: ['0.0.5449', '0.0.15058'] } }, readersFor(false).readers)).rejects.toThrow(/not a pool of its token/);
   });
 });
 
