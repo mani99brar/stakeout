@@ -66,14 +66,15 @@ setDefault('STAKEOUT_CHALLENGE_PERIOD_MS', String(60_000));
 setDefault('STAKEOUT_TOKEN_POOLS', `${SAUCE}=${SAUCE_POOL}`);
 
 const HBAR = 100_000_000n;
-const BUDGET_TINYBAR = 12n * HBAR;
+const BUDGET_TINYBAR = 14n * HBAR; // spent here counts HBAR placed in a venue as well as fees
 const MODEL_CALL_CAP = 12;
+// Measured on testnet on 4 Dec 2026: an allowance costs about 1.02 HBAR there, and a pool call 1.3 to 1.7.
 const EXPECTED: [string, 'agent' | 'owner', number][] = [
-  ['about 25 log messages', 'agent', 0.5],
-  ['the first entry, on the model\'s word (a swap and an enter)', 'agent', 3.3],
-  ['leaving the pool on the alarm', 'agent', 1.4],
-  ['buying SAUCE with the book\'s HBAR (an association and a swap)', 'agent', 1.2],
-  ['selling the SAUCE (an allowance and a swap)', 'agent', 1.0],
+  ['about 25 log messages and paid record queries', 'agent', 0.3],
+  ['the first entry, on the model\'s word (two allowances, a swap and an enter)', 'agent', 6.0],
+  ['leaving the pool on the alarm', 'agent', 1.7],
+  ['buying SAUCE with the book\'s HBAR (a swap)', 'agent', 0.4],
+  ['selling the SAUCE (an allowance and a swap)', 'agent', 2.7],
   ['the policy, the re-arm, the bypass and the exit-only order on the log', 'owner', 0.1],
 ];
 // What this story stages, said in the plan and in the rehearsal version's own note. The live judgement under
