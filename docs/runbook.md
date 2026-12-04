@@ -110,7 +110,10 @@ never sign its own leash.
 From your own wallet, send to the address of step 1:
 
 - HBAR for fees. The agent keeps 5 HBAR aside that it never places (`STAKEOUT_FEE_RESERVE_HBAR`). Send
-  at least 25 HBAR: one entry costs about 3.5 HBAR and one exit about 1.6.
+  at least 25 HBAR: one entry into a pool costs about 6 HBAR and one exit about 1.7. A move of several
+  transactions starts only when the HBAR held pays for every step at the most the network may ask (a swap
+  must find about 3 HBAR in the account before it is sent), and an entry only when leaving every placement
+  afterwards stays paid for.
 - The USDC it is to place, up to the total of your leash.
 
 Send the HBAR first, then the USDC. An account made by a first transfer should accept tokens without a
@@ -241,8 +244,10 @@ To keep it running, use the example unit in `ops/stakeout.service.example`.
 What it costs to run:
 
 - A message on the log: under $0.01. A quiet round writes none.
-- An entry into a pool: about 3.5 HBAR (about $0.18): a swap, an allowance, the position and the pool's
-  own fee for a new position. An exit: about 1.6 HBAR (about $0.08). Collecting fees: about 1.5 HBAR.
+- An entry into a pool: about 6 HBAR (about $0.30): a swap and its allowance, an allowance for the
+  position, the position, and the pool's own charge for a new position (about 1 HBAR). An exit: about 1.7
+  HBAR (about $0.08). Collecting fees: about 1.5 HBAR. Buying a held token with HBAR: about 0.4 HBAR;
+  selling it: about 2.7 HBAR with its allowance.
 - A market: about 0.3 HBAR to open and settle, plus the reward the agent puts in, which is never more
   than `STAKEOUT_MAX_REWARD_USD`.
 - The model: a quiet round asks nothing. Otherwise one quick check, and a deep review only when the

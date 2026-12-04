@@ -84,4 +84,16 @@ describe('the first entry', () => {
     expect(data.placements[0]).toMatchObject({ venueId: h.venueId, grade: 'B', placedUsd: 0, roomUsd: 40 });
     expect(data.placements[0]!.moveCostUsd).toBeGreaterThan(0);
   });
+
+  it('shows a pool move at what testnet measured: about 6.6 HBAR of network fees and the venue\'s charge, set in dollars', async () => {
+    const h = makeHarness({ usdc: 40_000_000n });
+    await h.signLeash();
+    h.drill('B');
+    h.model({});
+    await h.round();
+    const stdin = (JSON.parse(h.asked[0]!) as { stdin: string }).stdin;
+    const data = JSON.parse(/<<<DATA [0-9a-f]+>>>\n(.*)\n<<<END DATA/s.exec(stdin)![1]!) as { placements: { moveCostUsd: number }[] };
+    // 7.7 HBAR at $0.0492, measured, and the pool's 0.3% on the half of $40 that is swapped.
+    expect(data.placements[0]!.moveCostUsd).toBeCloseTo(7.7 * 0.0492 + 20 * 0.003, 2);
+  });
 });

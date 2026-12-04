@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { LIMITS, NETWORKS, type Feature } from '../config.js';
 import { ActionModule, ActionRefused } from '../actions/action-module.js';
 import { FileDoneLedger } from '../actions/done-ledger.js';
-import { callSteps, hbarNeeded, hbarSpent, hbarText, leaveSteps, type FeeStep } from '../actions/fees.js';
+import { callSteps, hbarNeeded, hbarSpent, hbarText, leaveSteps, roundTripUsd, type FeeStep } from '../actions/fees.js';
 import { PlanRefused, planEnter, planEntry, planExit, planFullExit, planStopSales, usdcAmount } from '../actions/plan.js';
 import { allocate, type Allocation } from '../allocator/allocate.js';
 import { brainFromVersion, type BrainDecision, type BrainTrace } from '../brain/claude-brain.js';
@@ -982,7 +982,7 @@ export class Agent {
         placedUsd: round2(placedUsd),
         roomUsd: round2(roomUsd),
         feesPerDayUsd: round4(feesPerDayUsd),
-        moveCostUsd: round4(moveCostUsd(s, profile.venue.kind, placedUsd > 0 ? placedUsd : roomUsd, s.states.find((v) => v.venueId === venueId)?.pool?.feePips)),
+        moveCostUsd: round4(moveCostUsd(s, venueId, profile.venue.kind, placedUsd > 0 ? placedUsd : roomUsd, s.states.find((v) => v.venueId === venueId)?.pool?.feePips)),
         ...(blocked ? { entryBlockedBy: blocked } : {}),
       });
     }
@@ -1765,21 +1765,20 @@ function poolQuotes(s: Situation): PoolQuote[] {
 /** When nothing at all changed, the model is still asked this often, in hours. */
 export const QUIET_RECHECK_HOURS = 6;
 
-// Fees of going into a venue and coming out again, as measured on Hedera testnet in December 2026, in HBAR.
-// A pool: a swap, an allowance, the position and SaucerSwap's fee for a new position, then the exit. A held
-// token: a swap in and a swap out, each with its allowance.
-const POOL_ROUND_TRIP_HBAR = 3.5 + 1.6;
-const TOKEN_ROUND_TRIP_HBAR = 1.3 + 1.3;
-
-/** What going into a venue with `usd` and out again costs: network and venue fees, and the pool's swap fee on what is swapped. */
-function moveCostUsd(s: Situation, kind: string, usd: number, feePips?: number): number {
-  const rate = s.networkHbarUsd ?? s.hbarUsd;
-  const feeHbar = kind === 'token-holding' ? TOKEN_ROUND_TRIP_HBAR : POOL_ROUND_TRIP_HBAR;
+/**
+ * What going into a venue with `usd` and out again costs: network and venue fees as measured on testnet
+ * (set in dollars, see src/actions/fees.ts), and the pool's swap fee on what is swapped. A pool: a swap and
+ * its allowance, an allowance for the position, the position, the venue's charge for it, and leaving. A held
+ * token: a buy and a sale with its allowance.
+ */
+function moveCostUsd(s: Situation, venueId: string, kind: string, usd: number, feePips?: number): number {
+  const adapter = s.adapters.find((a) => a.ref.id === venueId);
+  const feesUsd = roundTripUsd(kind === 'token-holding' ? 'token' : 'pool', adapter instanceof TokenHoldingAdapter ? adapter.money.isHbar : false);
   // A pool entry swaps about half, at the pool's own fee; a held token is swapped whole, in and out, through
   // a pool whose fee is not read here, so at the common 0.3%.
   const swapped = kind === 'token-holding' ? 2 * usd : usd / 2;
   const fee = typeof feePips === 'number' && feePips > 0 ? feePips / 1_000_000 : 0.003;
-  return feeHbar * rate + swapped * fee;
+  return feesUsd + swapped * fee;
 }
 
 /** The dollars that sit idle and free to place: the account's USDC and the book's own HBAR. */
