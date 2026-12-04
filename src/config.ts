@@ -96,6 +96,8 @@ export const LIMITS = {
   maxWaitingSignals: 50, // signals kept on disk until the model is shown them; beyond this the oldest go first
   liquidityFallUnusualPct: 20, // what a pool holds, at its price now, fell this much between two looks: worth a look
   liquidityFallAlarmPct: 50, // ... fell this much: an alarm
+  priceMoveUnusualPct: 5, // a venue's price moved this much, up or down, between two looks: worth a look
+  priceMoveAlarmPct: 15, // ... moved this much: an alarm
 } as const;
 
 /**

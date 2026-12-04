@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { Signal, VenueRef } from '../../src/types.js';
+import type { Signal, VenueRef, VenueState } from '../../src/types.js';
 import { contractWatcher, EIP1967_IMPLEMENTATION_SLOT } from '../../src/watch/contracts.js';
 import { CONTROL_EVENTS, POOL_EVENTS } from '../../src/watch/events.js';
 import { Mirror } from '../../src/watch/mirror.js';
 import { paidOut, reservesWatcher } from '../../src/watch/reserves.js';
 import { statusWatcher } from '../../src/watch/status.js';
 import { liquidityWatcher, valueAt, type PoolLook } from '../../src/watch/liquidity.js';
+import { priceWatcher, type PriceSeen } from '../../src/watch/price.js';
 import { supplyWatcher } from '../../src/watch/supply.js';
 import { justBefore, keyChanges, tokenAdminWatcher } from '../../src/watch/token-admin.js';
 import { nextWindow, runWatchers, SeenSignals, targetFor } from '../../src/watch/watcher.js';
@@ -450,6 +451,72 @@ describe('liquidity watcher', () => {
     const out = await liquidityWatcher(looks({ r0: pct(base0, 40n), r1: pct(base1, 40n) }), t, { memory: mem }).poll(at(5));
     expect(out.map((s) => [s.venueId, s.severity])).toEqual([[venue.id, 'alarm'], [held.id, 'alarm']]);
     expect(out[1]!.summary).toContain(`the pool account ${tp.pool} that ${held.name} trades through`);
+  });
+});
+
+describe('price watcher', () => {
+  // Real testnet figures: the HBAR/SAUCE pool's slot0() and SaucerSwap's dollar prices of its two tokens.
+  // Later looks move those real figures.
+  const tp = JSON.parse(readFileSync(new URL('./fixtures/trading-pool.testnet.json', import.meta.url), 'utf8')) as {
+    pool: string;
+    tokens: [string, string];
+    poolCalls: Record<'slot0()' | 'liquidity()', { result: string }>;
+    saucerTokens: { id: string; priceUsd: number }[];
+  };
+  const [WHBAR, SAUCE] = tp.tokens;
+  const sqrt0 = BigInt(`0x${tp.poolCalls['slot0()'].result.slice(2, 66)}`);
+  const usd = Object.fromEntries(tp.saucerTokens.map((t) => [t.id, t.priceUsd])) as Record<string, number>;
+  const pool: VenueRef = { id: `hedera:saucerswap-v2:${tp.pool}`, chain: 'hedera', network: 'testnet', kind: 'saucerswap-v2-pool', name: 'SaucerSwap V2 HBAR/SAUCE 0.30%', contract: tp.pool, tokens: [WHBAR, SAUCE], exposure: 'moving' };
+  const held: VenueRef = { id: `hedera:token:${SAUCE}`, chain: 'hedera', network: 'testnet', kind: 'token-holding', name: 'SAUCE held, traded on SaucerSwap V2 against HBAR', contract: SAUCE, tokens: [SAUCE], exposure: 'moving', tradingPool: { contract: tp.pool, tokens: tp.tokens } };
+  const poolState = (sqrt: bigint, sauceUsd = usd[SAUCE]!): VenueState => ({ venueId: pool.id, at: 'x', priceUsd: { [WHBAR]: usd[WHBAR]!, HBAR: usd[WHBAR]!, [SAUCE]: sauceUsd }, tvlUsd: 0, pool: { tick: 0, sqrtPriceX96: sqrt, liquidity: 1n, tickSpacing: 60, feePips: 3000 } });
+  const tokenState = (sauceUsd: number): VenueState => ({ venueId: held.id, at: 'x', priceUsd: { [WHBAR]: usd[WHBAR]!, HBAR: usd[WHBAR]!, [SAUCE]: sauceUsd }, tvlUsd: 0 });
+  const mirror = new Mirror(fakeNet([]).http, 'testnet'); // the price watcher reads nothing itself
+  const at = (min: number) => ({ since: `2026-12-03T12:${String(min).padStart(2, '0')}:00.000Z`, until: `2026-12-03T12:${String(min + 5).padStart(2, '0')}:00.000Z` });
+  const memory = () => {
+    const disk = new Map<string, PriceSeen>();
+    return { disk, get: (v: string) => disk.get(v), set: (v: string, p: PriceSeen) => void disk.set(v, p) };
+  };
+
+  it("sets a baseline at the first look, then flags a pool's own price moving 5% and alarms at 15%, up or down", async () => {
+    const mem = memory();
+    const poll = (sqrt: bigint, min: number) => priceWatcher(mirror, [{ venue: pool, state: poolState(sqrt) }], { memory: mem }).poll(at(min));
+    expect(await poll(sqrt0, 0)).toEqual([]);
+    expect(mem.disk.get(pool.id)).toMatchObject({ at: at(0).until, sqrtPriceX96: sqrt0 });
+    expect(await poll((sqrt0 * 102n) / 100n, 5)).toEqual([]); // the price x1.0404: under 5%
+    const s1 = (sqrt0 * 102n) / 100n;
+    const up = only(await poll((s1 * 103n) / 100n, 10)); // x1.0609
+    expect(up.severity).toBe('unusual');
+    expect(up.venueId).toBe(pool.id);
+    expect(up.summary).toMatch(/rose 6\.0[89]%/);
+    expect(up.summary).toContain(`${SAUCE} per ${WHBAR}`);
+    expect(up.summary).toContain(`since the look at ${at(5).until}`);
+    const s2 = (s1 * 103n) / 100n;
+    const down = only(await poll((s2 * 90n) / 100n, 15)); // x0.81
+    expect(down.severity).toBe('alarm');
+    expect(down.summary).toMatch(/fell 1[89](\.\d+)?%/);
+    expect(down.id).toBe(`price-move:${pool.id}:${at(10).until}:${at(15).until}`);
+  });
+
+  it("follows a held token's dollar price, and says HBAR's own move is part of it", async () => {
+    const mem = memory();
+    const poll = (price: number, min: number) => priceWatcher(mirror, [{ venue: held, state: tokenState(price) }], { memory: mem }).poll(at(min));
+    const p0 = usd[SAUCE]!;
+    expect(await poll(p0, 0)).toEqual([]);
+    const s = only(await poll(p0 * 0.8, 5));
+    expect(s.severity).toBe('alarm');
+    expect(s.summary).toContain('fell 20%');
+    expect(s.summary).toContain(`token ${SAUCE}`);
+    expect(s.summary).toContain("HBAR's own move");
+    expect(s.evidence[0]!.url).toBe(`https://hashscan.io/testnet/token/${SAUCE}`);
+  });
+
+  it("names a move of the agent's own between the looks rather than hiding the signal", async () => {
+    const mem = memory();
+    const ownMoves = [{ venueId: pool.id, at: '2026-12-03T12:07:00.000Z' }];
+    await priceWatcher(mirror, [{ venue: pool, state: poolState(sqrt0) }], { memory: mem, ownMoves }).poll(at(0));
+    const s = only(await priceWatcher(mirror, [{ venue: pool, state: poolState((sqrt0 * 105n) / 100n) }], { memory: mem, ownMoves }).poll(at(5)));
+    expect(s.severity).toBe('unusual');
+    expect(s.summary).toContain("A move of the agent's own in this venue is on record at 2026-12-03T12:07:00.000Z");
   });
 });
 

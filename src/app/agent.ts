@@ -55,7 +55,7 @@ import { SaucerV2Adapter } from '../venues/saucer-v2-adapter.js';
 import { TokenHoldingAdapter } from '../venues/token-holding-adapter.js';
 import type { PoolQuote } from '../rules/sale.js';
 import { TxFailed, VenueRefused } from '../venues/ports.js';
-import { allWatchers, nextWindow, runWatchers, SeenSignals, type OwnMove, type PoolLookMemory, type SupplyMemory, type WatchTarget } from '../watch/index.js';
+import { allWatchers, nextWindow, runWatchers, SeenSignals, type OwnMove, type PoolLookMemory, type PriceMemory, type SupplyMemory, type WatchTarget } from '../watch/index.js';
 import { isDollarToken } from '../watch/registry.js';
 import { answerNote, answerRecords, answersFile, appendAnswers } from './answers.js';
 import { drillProfile, loadDrill, type Drill } from './drill.js';
@@ -413,6 +413,13 @@ export class Agent {
         supplyMemory: this.supplyMemory(),
         poolMemory: this.poolMemory(),
         ownMoves: this.ownMoves(),
+        // Prices are watched for every venue the leash lists and every one still held; with no leash, for all read.
+        prices: read.refs.flatMap((venue) => {
+          const state = read.states.find((st) => st.venueId === venue.id);
+          const watched = !leash || leash.allowedVenues.includes(venue.id) || this.state.heldVenues.includes(venue.id);
+          return state && watched ? [{ venue, state }] : [];
+        }),
+        priceMemory: this.priceMemory(),
       });
       const window = nextWindow(this.state.watchedUntil, Date.parse(at));
       const run = await runWatchers(watchers, window, this.seen);
@@ -498,8 +505,20 @@ export class Agent {
     };
   }
 
+  /** The price watcher's last look at each venue, kept in the state on disk like the other baselines. */
+  private priceMemory(): PriceMemory {
+    const prices = (): NonNullable<WatchBaselines['prices']> => ((this.state.baselines ??= {}).prices ??= {});
+    return {
+      get: (venueId) => {
+        const p = prices()[venueId];
+        return p && { at: p.at, ...(p.sqrtPriceX96 === undefined ? {} : { sqrtPriceX96: BigInt(p.sqrtPriceX96) }), priceUsd: p.priceUsd };
+      },
+      set: (venueId, p) => void (prices()[venueId] = { at: p.at, ...(p.sqrtPriceX96 === undefined ? {} : { sqrtPriceX96: String(p.sqrtPriceX96) }), priceUsd: p.priceUsd }),
+    };
+  }
+
   /**
-   * The agent's own moves, for the watchers that must not report them: every receipt on the log, the receipts
+   * The agent's own moves, which the watchers leave out or name as the agent's: every receipt on the log, the receipts
    * of an exit whose call is still on its way to the log, and a send whose receipt is not on the log yet (its
    * fate unknown, or held), from the time it went out.
    */

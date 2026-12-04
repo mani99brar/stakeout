@@ -4,6 +4,7 @@ import { contractWatcher } from './contracts.js';
 import type { Http } from './http.js';
 import { liquidityWatcher, type OwnMove, type PoolLookMemory } from './liquidity.js';
 import { Mirror } from './mirror.js';
+import { priceWatcher, type PriceLook, type PriceMemory } from './price.js';
 import type { OffchainSource } from './offchain.js';
 import { reservesWatcher } from './reserves.js';
 import { statusWatcher } from './status.js';
@@ -13,8 +14,8 @@ import { tokenAdminWatcher } from './token-admin.js';
 import type { Watcher, WatchTarget } from './watcher.js';
 
 export * from './watcher.js';
-export { contractWatcher, liquidityWatcher, reservesWatcher, statusWatcher, supplyWatcher, talkWatcher, tokenAdminWatcher };
-export type { TalkTarget, SupplyMemory, PoolLookMemory, OwnMove };
+export { contractWatcher, liquidityWatcher, priceWatcher, reservesWatcher, statusWatcher, supplyWatcher, talkWatcher, tokenAdminWatcher };
+export type { TalkTarget, SupplyMemory, PoolLookMemory, OwnMove, PriceLook, PriceMemory };
 export { discoverVenues, findVenue, parseVenueId, poolVenueId, tokenVenueId } from './discover.js';
 export { allowedSources, type OffchainItem, type OffchainSource } from './offchain.js';
 
@@ -29,6 +30,8 @@ export interface WatcherSetup {
   supplyMemory?: SupplyMemory;
   poolMemory?: PoolLookMemory; // the liquidity watcher's last look at each pool; leave out and each set of watchers starts afresh
   ownMoves?: OwnMove[]; // the agent's own moves, so the liquidity watcher does not report them
+  prices?: PriceLook[]; // this round's read of each venue whose price is watched; leave out to watch no price
+  priceMemory?: PriceMemory;
 }
 
 /** Every watcher for a set of venues. */
@@ -42,6 +45,7 @@ export function allWatchers(s: WatcherSetup): Watcher[] {
     contractWatcher(mirror, s.targets),
     statusWatcher(s.http, s.network),
   ];
+  if (s.prices) watchers.push(priceWatcher(mirror, s.prices, { ...(s.priceMemory ? { memory: s.priceMemory } : {}), ...(s.ownMoves ? { ownMoves: s.ownMoves } : {}) }));
   if (s.sources?.length && s.talk?.length) watchers.push(talkWatcher(s.sources, s.talk, s.paidSources ?? []));
   return watchers;
 }

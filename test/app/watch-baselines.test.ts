@@ -68,3 +68,23 @@ describe('the liquidity watcher in the running agent', () => {
     expect(next.signals.filter((s) => s.watcher === 'pool-liquidity').map((s) => s.severity)).toEqual(['alarm']);
   });
 });
+
+describe('the price watcher in the running agent', () => {
+  it('compares the price at the first look after a start with the last look before it', async () => {
+    const h = makeHarness({ leash: null });
+    h.drill('B');
+    const first = await h.round();
+    expect(first.signals.filter((s) => s.watcher === 'price-move')).toEqual([]);
+    expect(h.agent.state.baselines?.prices?.[h.venueId]?.sqrtPriceX96).toBe(String(h.world.poolOf(h.poolId).sqrtPriceX96));
+
+    // While the agent is stopped the pool's price moves about 6.2% (600 ticks), then about 17% more.
+    h.world.setTick(h.poolId, 37524 + 600);
+    h.restart();
+    const moved = (await h.round()).signals.filter((s) => s.watcher === 'price-move');
+    expect(moved.map((s) => [s.severity, s.venueId])).toEqual([['unusual', h.venueId]]);
+    expect(moved[0]!.summary).toMatch(/rose 6\.\d+%/);
+    h.world.setTick(h.poolId, 37524 + 600 - 1900);
+    const fell = (await h.round()).signals.filter((s) => s.watcher === 'price-move');
+    expect(fell.map((s) => s.severity)).toEqual(['alarm']);
+  });
+});

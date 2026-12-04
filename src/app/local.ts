@@ -57,6 +57,8 @@ export interface WatchBaselines {
   supply?: Record<string, { amount: string; at: string }>; // token id -> total supply
   // pool account -> its two balances, liquidity in range and sqrtPriceX96, as decimal strings
   pools?: Record<string, { at: string; reserve0: string; reserve1: string; liquidity: string; sqrtPriceX96: string }>;
+  // venue id -> its price at the last look: a pool's sqrtPriceX96 as a decimal string, and each token's dollar price
+  prices?: Record<string, { at: string; sqrtPriceX96?: string; priceUsd: Record<string, number> }>;
 }
 
 /** The baselines a dry run keeps between runs, in a file of their own. A file that cannot be read starts afresh. */
