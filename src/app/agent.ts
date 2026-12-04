@@ -365,7 +365,14 @@ export class Agent {
       const before = this.record.grades.get(p.venue.id);
       if (before && before.grade === p.grade) continue;
       const hash = `sha256:${createHash('sha256').update(JSON.stringify(p, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v))).digest('hex')}`;
-      await this.publish({ v: 1, type: 'profile', venueId: p.venue.id, grade: p.grade, hash, at: s.at });
+      // A grade that cannot reach the log in time must not hold up the rules that follow: an exit that is
+      // due comes first. The grade is not recorded as published, so the next round publishes it again.
+      try {
+        await this.publish({ v: 1, type: 'profile', venueId: p.venue.id, grade: p.grade, hash, at: s.at }, { deadlineMs: this.parts.tune.publishDeadlineMs });
+      } catch (err) {
+        if (!isLogSlow(err)) this.report.said.pop();
+        this.note(`the grade of ${p.venue.id} could not be published this round (${err instanceof Error ? err.message : String(err)}); the round goes on`);
+      }
     }
   }
 

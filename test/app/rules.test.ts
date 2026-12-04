@@ -95,6 +95,21 @@ describe('a grade that falls', () => {
     expect(types.indexOf('profile')).toBeLessThan(types.indexOf('call'));
   });
 
+  it('to D still takes everything out when the changed grade itself cannot be published', async () => {
+    const h = await entered();
+    const real = h.log.publish.bind(h.log);
+    h.log.publish = async (msg, opts) => {
+      if (msg.type === 'profile') throw new Error('the consensus service refused the message');
+      return real(msg, opts);
+    };
+    h.drill('D', [], { security: 30, price: 40, profit: 40, sentiment: 40 });
+    const report = await h.round();
+    expect(report.notes.join('\n')).toContain('could not be published this round');
+    expect(report.said.some((m) => m.type === 'profile')).toBe(false);
+    expect((await h.calls()).at(-1)!.word).toBe('LEAVE');
+    expect(h.position().open).toBe(false);
+  });
+
   it('to C takes out the part above the cap the leash gives a C', async () => {
     const h = makeHarness({ usdc: 40_000_000n, leash: { maxUsdByGrade: { A: 500, B: 300, C: 10, D: 0 } } });
     await h.signLeash();
