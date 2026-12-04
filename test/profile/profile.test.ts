@@ -1,6 +1,9 @@
 // profile() end to end against a stand-in for the mirror node, SaucerSwap's API, DefiLlama,
 // the news feeds and the status page. The stand-in answers 404 for anything it does not know
 // and 400 for a contract call that reverts, as the real services do.
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { id as keccak } from 'ethers';
 import { describe, expect, it } from 'vitest';
 import { longZero } from '../../src/config.js';
@@ -212,6 +215,199 @@ describe('profile of a dollar-to-dollar pool', () => {
     expect(watchTargetFor(facts)).toMatchObject({ poolAccount: POOL, tokens: [USDC, USDT0] });
     expect(watchTargetFor(facts).contracts.sort()).toEqual([POOL, SAFE, OFT, '0.0.3946833'].sort());
     expect(talkTargetFor(facts)).toEqual({ venueId: venue.id, words: ['saucerswap', 'usdt0'], protocolIds: ['5966'] });
+  });
+});
+
+describe('a source that goes down', () => {
+  // Any host named here answers 503, as a server that is down or over its limit does.
+  function world(): { net: ReturnType<typeof fakeNet>; down: Set<string> } {
+    const down = new Set<string>();
+    const outage: Route = (url) => ([...down].some((host) => url.hostname.endsWith(host)) ? new Response('unavailable', { status: 503 }) : undefined);
+    return { net: fakeNet([outage, ...routes()]), down };
+  }
+  const HOUR = 60 * 60_000;
+
+  it('keeps the scores where they were while the last good answers stand in, and says which', async () => {
+    const { net, down } = world();
+    const readers = makeReaders('mainnet', { http: net.http, now: () => net.clock.now });
+    const venue = findVenue(await discoverVenues(readers.saucer), POOL)!;
+    const before = await profile(venue, readers);
+    expect(before.current).toBe(true);
+    expect(before.held).toBeUndefined();
+
+    down.add('saucerswap.finance');
+    down.add('llama.fi');
+    net.clock.now += 2 * HOUR; // every reuse time of those two has passed (the protocol list's 6 hours aside)
+    const during = await profile(venue, readers);
+    expect(during.scores).toEqual(before.scores);
+    expect(during.weighted).toBe(before.weighted);
+    expect(during.grade).toBe(before.grade);
+    expect(during.current).toBe(true);
+    expect(during.sourcesDown).toEqual([]);
+    expect(during.held!.map((h) => h.what)).toEqual([
+      'DefiLlama\'s hacks list (read 2.0 hours ago)',
+      'the exchange\'s pool list (read 2.0 hours ago)',
+      'the exchange\'s token prices (read 2.0 hours ago)',
+      'the pool\'s daily volume and liquidity (read 2.0 hours ago)',
+      'the reference price of USDC (read 2.0 hours ago)',
+      'the reference price of USDT0 (read 2.0 hours ago)',
+    ]);
+    expect(during.summary).toContain('Held from an earlier read because the source could not be read now');
+    // A second read moments later (the next venue of a round, say) is told the same, although the
+    // DefiLlama reader hands it the lists it parsed for the first read without asking again.
+    net.clock.now += 1_000;
+    const next = await profile(venue, readers);
+    expect(next.held!.map((h) => h.what.replace(/ \(read .*\)$/, ''))).toEqual(during.held!.map((h) => h.what.replace(/ \(read .*\)$/, '')));
+
+    // Back up: nothing is held any more.
+    down.clear();
+    net.clock.now += 10 * 60_000;
+    const after = await profile(venue, readers);
+    expect(after.held).toBeUndefined();
+    expect(after.scores).toEqual(before.scores);
+  });
+
+  it('marks the profile as not current when nothing can stand in, instead of passing the cautious guess off as a score', async () => {
+    // A cold cache with DefiLlama down: no hacks list, no protocol list, no reference prices.
+    const cold = world();
+    cold.down.add('llama.fi');
+    const readers = makeReaders('mainnet', { http: cold.net.http, now: () => cold.net.clock.now });
+    const venue = findVenue(await discoverVenues(readers.saucer), POOL)!;
+    const p = await profile(venue, readers);
+    expect(p.current).toBe(false);
+    expect(p.notCurrent).toEqual(['source defillama-hacks', 'source defillama-protocols', 'the outside reference price of USDC', 'the outside reference price of USDT0']);
+    const good = (await run()).profile;
+    expect(p.scores.security).toBeLessThan(good.scores.security); // the caution is still applied
+    expect(p.summary).toContain('Not current: 4 inputs could not be read');
+
+    // A warm cache whose kept answers have run out: SaucerSwap's history is kept 6 hours.
+    const warm = world();
+    const r2 = makeReaders('mainnet', { http: warm.net.http, now: () => warm.net.clock.now });
+    const first = await profile(venue, r2);
+    warm.down.add('saucerswap.finance');
+    warm.net.clock.now += 7 * HOUR;
+    await expect(profile(venue, r2)).rejects.toThrow(); // not even the pool list: no profile is better than an invented one
+    expect(first.current).toBe(true);
+  });
+
+  it('scores the same from a cold cache, a warm memory and a warm disk', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stakeout-profile-cache-'));
+    const print = (p: Awaited<ReturnType<typeof profile>>): string => JSON.stringify({ scores: p.scores, weighted: p.weighted, grade: p.grade, estimates: p.estimates, basis: p.basis });
+    const a = fakeNet(routes(), { cacheDir: dir });
+    const readersA = makeReaders('mainnet', { http: a.http, now: () => a.clock.now });
+    const venue = findVenue(await discoverVenues(readersA.saucer), POOL)!;
+    const cold = await profile(venue, readersA);
+    a.clock.now += 4 * 60_000;
+    const warmMemory = await profile(venue, readersA);
+    const b = fakeNet(routes(), { cacheDir: dir, startAt: a.clock.now });
+    const warmDisk = await profile(venue, makeReaders('mainnet', { http: b.http, now: () => b.clock.now }));
+    expect(print(warmMemory)).toBe(print(cold));
+    expect(print(warmDisk)).toBe(print(cold));
+    // The warm runs asked the servers only for what had passed its reuse time.
+    expect(b.calls.length).toBeLessThan(a.calls.length);
+  });
+});
+
+describe('fee counters of a pool', () => {
+  const TO = Date.parse('2026-12-03T00:00:00Z') / 1000; // the last midnight before the stand-in's clock
+  const FROM = TO - 30 * 86_400;
+  const hex = (v: bigint): string => `0x${v.toString(16).padStart(64, '0')}`;
+  interface Counter {
+    then?: bigint; // the slot 30 days before; absent = not written yet
+    until: bigint;
+    now: bigint;
+    answered?: bigint; // what the function answers now; defaults to the slot
+  }
+  /** Routes for the two counters, to be tried before the general ones. */
+  function counters(c0: Counter, c1: Counter, opts: { stateDown?: boolean } = {}): Route[] {
+    const out: Route[] = [];
+    [c0, c1].forEach((c, i) => {
+      const slot = `slot=0x${i + 1}`;
+      const state = (v: bigint | undefined, ts: string) => (opts.stateDown ? new Response('down', { status: 503 }) : { state: v === undefined ? [] : [{ slot: hex(BigInt(i + 1)), value: hex(v), timestamp: ts }], links: { next: null } });
+      out.push(when([`/api/v1/contracts/${POOL}/state`, slot, `timestamp=lte:${FROM}.`], () => state(c.then, `${FROM - 50}.000000000`)));
+      out.push(when([`/api/v1/contracts/${POOL}/state`, slot, `timestamp=lte:${TO}.`], () => state(c.until, `${TO - 50}.000000000`)));
+      out.push(when([`/api/v1/contracts/${POOL}/state`, slot], () => state(c.now, `${TO + 40_000}.000000000`)));
+    });
+    out.push(
+      when(['/api/v1/contracts/call'], (_u, body) => {
+        const { data, to } = JSON.parse(body ?? '{}') as { data: string; to: string };
+        if (to !== POOL_ADDR) return undefined;
+        if (data === sel('feeGrowthGlobal0X128()')) return { result: hex(c0.answered ?? c0.now) };
+        if (data === sel('feeGrowthGlobal1X128()')) return { result: hex(c1.answered ?? c1.now) };
+        return undefined;
+      }),
+    );
+    return out;
+  }
+  async function graded(extra: Route[]) {
+    const net = fakeNet([...extra, ...routes()]);
+    const readers = makeReaders('mainnet', { http: net.http, now: () => net.clock.now });
+    const venue = findVenue(await discoverVenues(readers.saucer), POOL)!;
+    const facts = await collectFacts(venue, readers);
+    return { net, readers, venue, facts, profile: await profile(venue, readers) };
+  }
+  const Q = 2n ** 128n;
+  const good: [Counter, Counter] = [
+    { then: 5n * Q, until: 6n * Q, now: 6n * Q + Q / 50n },
+    { then: 7n * Q, until: 9n * Q, now: 9n * Q + Q / 40n },
+  ];
+
+  it('reads their growth over 30 whole UTC days, and the profile is scored from it', async () => {
+    const { facts, profile: p, net } = await graded(counters(...good));
+    expect(facts.pool!.feeGrowth).toEqual({
+      from: '2026-11-03T00:00:00.000Z',
+      to: '2026-12-03T00:00:00.000Z',
+      days: 30,
+      token0X128: Q,
+      token1X128: 2n * Q,
+      url: `https://mainnet-public.mirrornode.hedera.com/api/v1/contracts/${POOL}/state?slot=0x1&timestamp=lte:${TO}.000000000`,
+    });
+    expect(p.estimates.feeAprFrom).toBe('fee counters');
+    expect(p.current).toBe(true);
+    // Eight reads the first time, none on the next round: past values never change.
+    expect(net.calls.filter((c) => c.url.includes('timestamp=lte:')).length).toBe(4);
+  });
+
+  it('is the same at any hour of the day, whatever happened since midnight', async () => {
+    const morning = await graded(counters(...good));
+    const later: [Counter, Counter] = [{ ...good[0], now: 6n * Q + Q / 2n }, { ...good[1], now: 9n * Q + Q }];
+    const evening = await graded(counters(...later));
+    expect(evening.facts.pool!.feeGrowth).toEqual(morning.facts.pool!.feeGrowth);
+    expect(evening.profile.scores.profit).toBe(morning.profile.scores.profit);
+  });
+
+  it('does not drop the measure because one of the two reads of "now" is older than the other', async () => {
+    const want = (await graded(counters(...good))).facts.pool!.feeGrowth;
+    // The slot was read after the function's answer was stored: the slot is ahead.
+    const slotAhead = await graded(counters({ ...good[0], answered: good[0].now - Q / 100n }, good[1]));
+    expect(slotAhead.facts.pool!.feeGrowth).toEqual(want);
+    // Both answers were stored before midnight and are reused after it: "now" is behind the midnight value.
+    const before: Counter = { ...good[0], now: good[0].until - Q / 20n };
+    const reused = await graded(counters(before, good[1]));
+    expect(reused.facts.pool!.feeGrowth).toEqual(want);
+    expect(reused.profile.estimates.feeAprFrom).toBe('fee counters');
+  });
+
+  it('falls back to the volume estimate when the slots are not the counters, or the pool is too young', async () => {
+    // The function answers something else than the slot holds: the layout is not the one assumed.
+    const wrong = await graded(counters({ ...good[0], answered: 3n * Q }, good[1]));
+    expect(wrong.facts.pool!.feeGrowth).toBeUndefined();
+    expect(wrong.profile.estimates.feeAprFrom).toBe('volume');
+    expect(wrong.profile.current).toBe(true); // nothing failed to answer; there is simply no such measure
+    // A counter that ran backwards is not a counter.
+    expect((await graded(counters({ then: 6n * Q, until: 5n * Q, now: 6n * Q }, good[1]))).facts.pool!.feeGrowth).toBeUndefined();
+    // Thirty days ago the pool had not paid a fee yet.
+    const young = await graded(counters({ until: good[0].until, now: good[0].now }, good[1]));
+    expect(young.facts.pool!.feeGrowth).toBeUndefined();
+    expect(young.profile.estimates.feeAprFrom).toBe('volume');
+  });
+
+  it('marks the profile as not current when the counters cannot be read at all', async () => {
+    const { facts, profile: p } = await graded(counters(...good, { stateDown: true }));
+    expect(facts.pool!.feeGrowth).toBeUndefined();
+    expect(facts.gaps.some((g) => g.startsWith(`fee counters of ${POOL}`))).toBe(true);
+    expect(p.current).toBe(false);
+    expect(p.estimates.feeAprFrom).toBe('volume');
   });
 });
 

@@ -8,7 +8,7 @@ import { itemEvidence } from '../watch/offchain.js';
 import type { DayBar } from '../watch/saucerswap.js';
 import { HACKS_PAGE, hackDay, protocolPage, type LlamaHack, type LlamaProtocol } from '../watch/sources/defillama.js';
 import { incidentUrl, STATUS_PAGE } from '../watch/status.js';
-import { KEY_ROLES, type ContractFacts, type HolderFacts, type KeyRole, type PoolFacts, type TokenFacts, type VenueFacts } from './facts.js';
+import { KEY_ROLES, type ContractFacts, type HeldInput, type HolderFacts, type KeyRole, type PoolFacts, type TokenFacts, type VenueFacts } from './facts.js';
 import { checkThresholds, gradeFor, nearCutOff, weightedScore } from './thresholds.js';
 
 type Concern = RiskFactor['concern'];
@@ -20,13 +20,54 @@ export interface ScoreLine {
   why: string;
 }
 
-/** A RiskProfile plus the working behind it. Anything that takes a RiskProfile takes this. */
+/** A finding whose truth is still open and which would block the venue if it proved true. */
+export interface OpenFinding {
+  id: string; // stable from read to read, so a reader with memory can tell a new one from a standing one
+  what: string; // one plain sentence
+}
+
+/**
+ * A RiskProfile plus the working behind it. Anything that takes a RiskProfile takes this.
+ *
+ * `grade`, `scores` and `weighted` are what this one read gives: the raw letter and score, kept
+ * for the public record. The letter money follows is worked out from these with memory by
+ * `steadyGrade` (src/profile/steady.ts), so that a score wandering around a line moves nothing.
+ */
 export interface GradedProfile extends RiskProfile {
   weighted: number; // the four scores combined by the thresholds' weights
   forcedD: boolean; // a blocking finding set the grade to D whatever the weighted score says
-  unsure: boolean; // the weighted score is within the unsure band of a cut-off
+  /**
+   * True when a finding is waiting to be judged (`needsJudging` is not empty). Where the score
+   * sits never sets it: a venue can sit a point from a line for weeks, and being unsure opens a
+   * market that costs a reward. A score near a line is steadied by `steadyGrade` instead.
+   */
+  unsure: boolean;
+  /** Findings rated high whose truth is open: an unconfirmed price gap, an unknown recovery, a sharp fall in liquidity, a serious open incident. */
+  needsJudging?: OpenFinding[];
+  /** The weighted score is within the thresholds' unsure band of a grade line. For the record only. */
+  nearLine?: boolean;
+  /**
+   * False when an input could not be read and nothing stood in for it. The scores that depend on
+   * it were set with caution; they are not a measurement, and no grade may move on them alone.
+   */
+  current?: boolean;
+  notCurrent?: string[]; // what could not be read, in plain words
+  /**
+   * Which of the four scores depend on an input in `notCurrent`. The others were worked out from
+   * inputs that were read, and stand as measured. Present whenever `current` is false.
+   */
+  staleScores?: (keyof Scores)[];
+  held?: HeldInput[]; // inputs standing in from an earlier read, each within its stated keep time
   basis: ScoreLine[];
-  estimates: { feeAprPct?: number; dailyVolatilityPct?: number; tvlUsd?: number; change7dPct?: number };
+  estimates: {
+    feeAprPct?: number;
+    feeAprFrom?: 'fee counters' | 'volume'; // measured from the pool's fee counters, or estimated from volume when they could not be used
+    feeDays?: number; // the days the fee figure covers
+    dailyVolatilityPct?: number;
+    tvlUsd?: number;
+    change7dPct?: number; // liquidity in dollars, last finished day against the day 7 before: the drain check
+    flow7dPct?: number; // liquidity, last week's mean against the week before, price moves taken out: the sentiment input
+  };
   sourcesDown: string[];
 }
 
@@ -35,6 +76,7 @@ interface Finding {
   short?: string; // a one-line form for the summary, when the finding itself is long
   security?: number;
   sentiment?: number;
+  judge?: OpenFinding; // set when the finding is waiting to be judged
 }
 
 // ---------- settings of the arithmetic (code, not thresholds: an heir tunes weights and cut-offs) ----------
@@ -262,6 +304,7 @@ function history(f: VenueFacts, nowMs: number): Finding[] {
   let sentiment = 0;
   let blocking = false;
   let unknownRecovery = false;
+  let judge: OpenFinding | undefined;
   for (const p of protocols) {
     const hit = drained(p, f.talk.hacks, nowMs);
     if (hit) {
@@ -271,6 +314,7 @@ function history(f: VenueFacts, nowMs: number): Finding[] {
       sentiment += 40;
     } else if (recoveryUnknown(p, f.talk.hacks, nowMs)) {
       unknownRecovery = true;
+      judge ??= { id: `recovery-unknown:${p.slug}`, what: `Whether ${p.name} recovered from its exploit is unknown.` };
       lines.push(`DefiLlama gives no figure for what is locked in ${p.name} now, so whether it recovered from its exploit is unknown.`);
       evidence.push({ what: `${p.name} on DefiLlama`, url: protocolPage(p.slug) });
     }
@@ -308,6 +352,7 @@ function history(f: VenueFacts, nowMs: number): Finding[] {
       factor: { key: 'history', finding: lines.join(' '), concern: blocking ? 'blocking' : unknownRecovery ? 'high' : concernFromPoints(security, [5, 15, 100]), evidence: dedupe(evidence) },
       security: blocking ? 100 : security,
       sentiment,
+      ...(judge && !blocking ? { judge } : {}),
     });
   }
   return out;
@@ -322,11 +367,13 @@ function network(f: VenueFacts, nowMs: number): Finding {
   const planned = f.talk.incidents.filter((i) => i.status === 'scheduled');
   const live = f.talk.incidents.filter((i) => i.status !== 'scheduled');
   let minor = 0;
+  let judge: OpenFinding | undefined;
   for (const i of live) {
     const serious = i.impact === 'critical' || i.impact === 'major';
     if (serious) {
       security += 25;
       sentiment += 30;
+      judge ??= { id: `incident:${i.id}`, what: `The status page has an open ${i.impact} incident: "${i.name}".` };
     } else if (minor++ === 0) {
       security += 5;
       sentiment += 5;
@@ -349,7 +396,7 @@ function network(f: VenueFacts, nowMs: number): Finding {
 
   lines.push('A network-wide stop locks every venue at once and cannot be exited during it.');
   security = Math.min(security, 40);
-  return { factor: { key: 'network', finding: lines.join(' '), concern: concernFromPoints(security, [5, 15, 100]), evidence: dedupe(evidence) }, security, sentiment: Math.min(sentiment, 30) };
+  return { factor: { key: 'network', finding: lines.join(' '), concern: concernFromPoints(security, [5, 15, 100]), evidence: dedupe(evidence) }, security, sentiment: Math.min(sentiment, 30), ...(judge ? { judge } : {}) };
 }
 
 // ---------- size, flows, price ----------
@@ -380,7 +427,70 @@ export function change7d(bars: DayBar[], pick: (b: DayBar) => number): number | 
   return ((now - then) / then) * 100;
 }
 
-function depth(f: VenueFacts): { findings: Finding[]; tvlUsd?: number; change?: number } {
+/**
+ * How much liquidity came or went over the last 7 finished days, in percent: the mean of those
+ * days against the mean of the 7 before them. Whole weeks are averaged so that one day entering
+ * the window moves the figure by a seventh of that day's change at most. `deflate` gives, for
+ * a day, the factor by which price alone scaled the dollar figure; dividing it out keeps a fall
+ * in a token's price from reading as money leaving. Undefined with fewer than 14 finished days,
+ * or when a day cannot be deflated.
+ */
+export function flow7dPct(bars: DayBar[], deflate: (b: DayBar) => number | undefined = () => 1): number | undefined {
+  if (bars.length < 14) return undefined;
+  const level = (days: DayBar[]): number | undefined => {
+    let sum = 0;
+    for (const b of days) {
+      const d = deflate(b);
+      if (d === undefined || !(d > 0) || !Number.isFinite(b.liquidityUsd)) return undefined;
+      sum += b.liquidityUsd / d;
+    }
+    return sum / days.length;
+  };
+  const now = level(bars.slice(-7));
+  const then = level(bars.slice(-14, -7));
+  if (now === undefined || then === undefined || !(then > 0)) return undefined;
+  return (now / then - 1) * 100;
+}
+
+/**
+ * For a pool, the dollar value of a fixed amount of liquidity moves with the square root of its
+ * tokens' prices (exactly so for liquidity spread over every price, and to first order for a
+ * band around the price). This returns that factor for a day; a dollar token counts as 1.
+ *
+ * A pool of one dollar token and one moving token carries the moving token's price in its own
+ * daily bars (the close is token1 per token0), so the factor comes from the same record as the
+ * liquidity figure and the two can never be a day apart. The exchange writes a token's own
+ * daily bar later than a pool's, which would otherwise leave the newest day without a price for
+ * the first hours after midnight UTC. Other pools use the tokens' own daily dollar prices, and
+ * the factor is undefined for a day one of them lacks.
+ */
+function priceFactor(f: VenueFacts): { deflate: (b: DayBar) => number | undefined; moving: string[] } {
+  const moving = f.tokens.filter((t) => !t.dollar);
+  const dollars = f.tokens.filter((t) => t.dollar);
+  if (f.pool && moving.length === 1 && dollars.length === 1) {
+    const dollarIsToken0 = f.pool.reserves[0]?.tokenId === dollars[0]!.id;
+    return {
+      moving: [moving[0]!.symbol],
+      // close = token1 per token0: with the dollar as token0 the moving token is worth 1/close dollars.
+      deflate: (b) => (b.close > 0 && Number.isFinite(b.close) ? Math.sqrt(dollarIsToken0 ? 1 / b.close : b.close) : undefined),
+    };
+  }
+  const byDay = moving.map((t) => new Map(t.daily.map((b) => [b.day, b.close] as const)));
+  return {
+    moving: moving.map((t) => t.symbol),
+    deflate: (b) => {
+      let product = 1;
+      for (const prices of byDay) {
+        const p = prices.get(b.day);
+        if (p === undefined || !(p > 0) || !Number.isFinite(p)) return undefined;
+        product *= p;
+      }
+      return Math.sqrt(product);
+    },
+  };
+}
+
+function depth(f: VenueFacts): { findings: Finding[]; tvlUsd?: number; change?: number; flow?: number } {
   const bars = f.pool ? f.pool.daily : (f.tokens[0]?.daily ?? []);
   const url = f.pool ? f.pool.dailyUrl : f.tokens[0]?.dailyUrl;
   const lastBar = bars[bars.length - 1];
@@ -432,12 +542,30 @@ function depth(f: VenueFacts): { findings: Finding[]; tvlUsd?: number; change?: 
     concern = 'high';
     line += ` Liquidity fell ${pct(-change, 0)} in the last 7 finished days.`;
   }
-  const findings: Finding[] = [{ factor: { key: 'depth', finding: line, concern, evidence: dedupe(evidence) }, security }];
+  // A fall this sharp that is not yet a verdict is exactly what needs judging: a drain, or a price move.
+  const sharpFall = change !== undefined && change <= -25 && concern !== 'blocking';
+  const findings: Finding[] = [
+    {
+      factor: { key: 'depth', finding: line, concern, evidence: dedupe(evidence) },
+      security,
+      ...(sharpFall ? { judge: { id: 'liquidity-fall', what: `Liquidity in dollars fell ${pct(-change!, 0)} in 7 days; whether that is money leaving or prices falling is open.` } } : {}),
+    },
+  ];
 
-  // Money flowing out moves sentiment. Falls inside 2% are noise.
+  // Money flowing out moves sentiment. Falls inside 2% are noise. The check above stays on the
+  // plain day-to-day figure so that a drain shows at once; sentiment reads the steadier
+  // week-against-week figure, with price moves taken out where the pool holds a moving token.
   const protoLines: string[] = [];
   let sentiment = 0;
-  if (change !== undefined && change < -2) {
+  const factor = f.pool ? priceFactor(f) : undefined;
+  const adjusted = factor && factor.moving.length > 0 ? flow7dPct(bars, factor.deflate) : undefined;
+  const flow = adjusted ?? flow7dPct(bars);
+  const flowNote = adjusted !== undefined ? `, after taking out what the price of ${factor!.moving.join(' and ')} alone did to the dollar figure` : factor && factor.moving.length > 0 && flow !== undefined ? ' (in dollars; price moves could not be taken out)' : '';
+  if (flow !== undefined) {
+    if (flow < -2) sentiment += Math.min(40, -flow * 2);
+    protoLines.push(`Liquidity here averaged ${pct(Math.abs(flow))} ${flow >= 0 ? 'more' : 'less'} over the last 7 finished days than over the 7 before${flowNote}.`);
+  } else if (change !== undefined && change < -2) {
+    // Too little history for two whole weeks: the day-to-day figure is all there is.
     sentiment += Math.min(40, -change * 2);
     protoLines.push(`Liquidity here is down ${pct(-change)} over the last 7 finished days.`);
   } else if (change !== undefined) {
@@ -457,7 +585,7 @@ function depth(f: VenueFacts): { findings: Finding[]; tvlUsd?: number; change?: 
       sentiment,
     });
   }
-  return { findings, ...(tvl !== undefined ? { tvlUsd: tvl } : {}), ...(change !== undefined ? { change } : {}) };
+  return { findings, ...(tvl !== undefined ? { tvlUsd: tvl } : {}), ...(change !== undefined ? { change } : {}), ...(flow !== undefined ? { flow } : {}) };
 }
 
 /** Standard deviation of daily log returns, in percent; undefined with fewer than 8 usable days. */
@@ -504,6 +632,7 @@ function peg(f: VenueFacts): PegRead {
   let security = 0;
   let blocking = false;
   let unconfirmed = false;
+  let judge: OpenFinding | undefined;
   for (const t of f.tokens.filter((x) => x.dollar)) {
     const price = t.refPrice?.priceUsd ?? usablePrice(t);
     const src = t.refPrice ? 'DefiLlama\'s reference price' : 'the exchange\'s own pool price';
@@ -521,7 +650,11 @@ function peg(f: VenueFacts): PegRead {
       security += 20;
       unconfirmed = true;
       unconfirmedWorst = Math.max(unconfirmedWorst, dev);
-      lines.push(`${t.symbol} (${t.id}) is meant to be a dollar and shows $${price.toFixed(4)} by ${src}, ${pct(dev)} off. No outside reference price confirms it, so this is unconfirmed.`);
+      judge ??= { id: `peg-unconfirmed:${t.id}`, what: `${t.symbol} shows ${pct(dev)} off its dollar by the exchange's own price, and no outside price confirms or denies it.` };
+      lines.push(
+        `${t.symbol} (${t.id}) is meant to be a dollar and shows $${price.toFixed(4)} by ${src}, ${pct(dev)} off. ` +
+          (t.refPriceUnread ? 'The outside reference price could not be read this time, so this is unconfirmed.' : 'No outside reference price confirms it, so this is unconfirmed.'),
+      );
       continue;
     }
     worst = Math.max(worst, dev);
@@ -564,14 +697,20 @@ function peg(f: VenueFacts): PegRead {
       continue;
     }
     const dev = ((market - red.rate) / red.rate) * 100;
-    if (Math.abs(dev) > 5) security += 20;
-    else if (Math.abs(dev) > PEG_LEAVE_PCT) security += 10;
+    if (Math.abs(dev) > 5) {
+      security += 20;
+      judge ??= { id: `redemption-gap:${t.id}`, what: `${t.symbol} trades ${pct(Math.abs(dev))} away from its redemption rate.` };
+    } else if (Math.abs(dev) > PEG_LEAVE_PCT) security += 10;
     lines.push(`${t.symbol} trades in the pool at ${market.toFixed(5)} HBAR against a redemption rate of ${red.rate.toFixed(5)} (${dev >= 0 ? '+' : ''}${pct(dev, 2)}).`);
   }
   const read = { worstDollarDevPct: worst, unconfirmedDevPct: unconfirmedWorst, unpriced };
   if (lines.length === 0) return read;
   return {
-    finding: { factor: { key: 'peg', finding: lines.join(' '), concern: blocking ? 'blocking' : unconfirmed ? 'high' : concernFromPoints(security, [5, 15, 100]), evidence: dedupe(evidence) }, security: blocking ? 100 : security },
+    finding: {
+      factor: { key: 'peg', finding: lines.join(' '), concern: blocking ? 'blocking' : unconfirmed ? 'high' : concernFromPoints(security, [5, 15, 100]), evidence: dedupe(evidence) },
+      security: blocking ? 100 : security,
+      ...(judge && !blocking ? { judge } : {}),
+    },
     ...read,
   };
 }
@@ -638,56 +777,122 @@ function priceScore(f: VenueFacts, pg: PegRead, tvlShares: Map<string, number>):
 // ---------- profit (an estimate) ----------
 
 const REF_POSITION_USD = 1_000;
-const STEADY_BAND_PCT = 0.1; // dollar-to-dollar pools are provided in a band about this narrow
 
-/**
- * Yearly fee income, in percent, of a reference position: $1,000 spread evenly across a band
- * around today's price. It assumes the last 7 days of volume repeat and all of it trades while
- * the price is inside the band. It leaves out impermanent loss, time out of range and rewards.
- */
-export function feeAprPct(p: PoolFacts, tokens: TokenFacts[], bandPct: number): number | undefined {
+/** The liquidity $1,000 buys when spread evenly across a band around today's price, with each token's dollar value per smallest unit. */
+function referencePosition(p: PoolFacts, tokens: TokenFacts[], bandPct: number): { refL: number; usd0: number; usd1: number } | undefined {
   const t0 = tokens.find((t) => t.id === p.reserves[0]?.tokenId);
   const t1 = tokens.find((t) => t.id === p.reserves[1]?.tokenId);
   const p0 = t0 ? usablePrice(t0) : undefined;
   const p1 = t1 ? usablePrice(t1) : undefined;
-  const days = p.daily.slice(-7);
-  if (!t0 || !t1 || p0 === undefined || p1 === undefined || days.length < 3 || p.sqrtPriceX96 <= 0n) return undefined;
+  if (!t0 || !t1 || p0 === undefined || p1 === undefined || p.sqrtPriceX96 <= 0n) return undefined;
   const sqrtP = Number(p.sqrtPriceX96) / 2 ** 96;
   const k = Math.sqrt(1 + bandPct / 100);
+  const usd0 = p0 / 10 ** t0.decimals;
+  const usd1 = p1 / 10 ** t1.decimals;
   // Dollar value of one unit of liquidity placed across [P/(1+band), P*(1+band)].
-  const usdPerL = (1 / sqrtP - 1 / (sqrtP * k)) * (p0 / 10 ** t0.decimals) + (sqrtP - sqrtP / k) * (p1 / 10 ** t1.decimals);
+  const usdPerL = (1 / sqrtP - 1 / (sqrtP * k)) * usd0 + (sqrtP - sqrtP / k) * usd1;
   if (!(usdPerL > 0)) return undefined;
-  const refL = REF_POSITION_USD / usdPerL;
+  return { refL: REF_POSITION_USD / usdPerL, usd0, usd1 };
+}
+
+/**
+ * Yearly fee income, in percent, of the same reference position, measured instead of estimated:
+ * what the pool's own fee counters paid a unit of liquidity in range over the last 30 whole UTC
+ * days, times the liquidity $1,000 buys in the band. It needs no volume figure, no fee tier and
+ * no guess at how much liquidity is in range right now, which is why it is preferred: the
+ * liquidity in range at one moment moved by 10% within a quarter of an hour on the live pool,
+ * and the volume estimate moved with it. It still assumes the position stayed in range.
+ */
+export function measuredFeeAprPct(p: PoolFacts, tokens: TokenFacts[], bandPct: number): { aprPct: number; incomeUsd: number } | undefined {
+  const g = p.feeGrowth;
+  const ref = referencePosition(p, tokens, bandPct);
+  if (!g || !ref || !(g.days > 0) || g.token0X128 < 0n || g.token1X128 < 0n) return undefined;
+  const perUnit = (Number(g.token0X128) / 2 ** 128) * ref.usd0 + (Number(g.token1X128) / 2 ** 128) * ref.usd1;
+  const incomeUsd = ref.refL * perUnit;
+  if (!Number.isFinite(incomeUsd)) return undefined;
+  return { aprPct: (incomeUsd / REF_POSITION_USD) * (365 / g.days) * 100, incomeUsd };
+}
+
+/**
+ * Fee income is read from the mean daily volume of this many finished days. A week was too
+ * short: one busy day entering a 7-day window moved the estimate by 40% and the profit score by
+ * 8 points at midnight UTC. Over 30 days the same day moves the score by a point or two.
+ */
+export const VOLUME_DAYS = 30;
+const MIN_VOLUME_DAYS = 7;
+
+/** The finished days fee income is estimated from. */
+export const volumeWindow = (daily: DayBar[]): DayBar[] => daily.slice(-VOLUME_DAYS);
+
+/**
+ * Yearly fee income, in percent, of a reference position: $1,000 spread evenly across a band
+ * around today's price. It assumes the mean daily volume of the last 30 finished days repeats
+ * and all of it trades while the price is inside the band. It leaves out impermanent loss, time
+ * out of range and rewards. Undefined with fewer than 7 finished days.
+ */
+export function feeAprPct(p: PoolFacts, tokens: TokenFacts[], bandPct: number): number | undefined {
+  const ref = referencePosition(p, tokens, bandPct);
+  const days = volumeWindow(p.daily);
+  if (!ref || days.length < MIN_VOLUME_DAYS) return undefined;
+  const { refL } = ref;
   const share = refL / (Number(p.liquidity) + refL);
   const dailyVolume = days.reduce((a, b) => a + b.volumeUsd, 0) / days.length;
   const dailyIncome = dailyVolume * (p.feePips / 1_000_000) * p.lpFeeShare * share;
   return (dailyIncome * 365 * 100) / REF_POSITION_USD;
 }
 
-function profitScore(f: VenueFacts): { score: number; finding: Finding; aprPct?: number } {
+function profitScore(f: VenueFacts): { score: number; finding: Finding; aprPct?: number; days?: number; from?: 'fee counters' | 'volume' } {
   if (f.pool) {
-    const band = f.venue.exposure === 'steady' ? STEADY_BAND_PCT : LIMITS.rangePct;
-    const apr = feeAprPct(f.pool, f.tokens, band);
-    const days = f.pool.daily.slice(-7);
-    const vol7 = days.reduce((a, b) => a + b.volumeUsd, 0);
+    // The band is the one the agent itself opens: a position ten times narrower would earn ten
+    // times the share of fees, and scoring that would promise income the agent never collects.
+    const band = f.venue.exposure === 'steady' ? LIMITS.steadyRangePct : LIMITS.rangePct;
+    const measured = measuredFeeAprPct(f.pool, f.tokens, band);
+    const apr = measured?.aprPct ?? feeAprPct(f.pool, f.tokens, band);
+    const days = volumeWindow(f.pool.daily);
+    const volume = days.reduce((a, b) => a + b.volumeUsd, 0);
     const evidence: Evidence[] = [
       { what: 'Daily volume from the exchange\'s API', url: f.pool.dailyUrl },
       { what: 'The pool contract (fee tier, active liquidity, protocol fee share)', url: f.pool.url },
     ];
     if (apr === undefined) {
-      return { score: 20, finding: { factor: { key: 'activity', finding: 'Fee income (estimate): it could not be estimated, because volume history or a price is missing.', concern: 'medium', evidence } } };
+      return { score: 20, finding: { factor: { key: 'activity', finding: `Fee income (estimate): it could not be estimated, because a price is missing or fewer than ${MIN_VOLUME_DAYS} finished days of volume are on record.`, concern: 'medium', evidence } } };
     }
     // A negative volume figure from the API must not push the score under its floor.
     const score = Math.round(20 + 80 * (1 - Math.exp(-Math.max(0, apr) / 30)));
+    // A small yield is shown with two decimals: "0.0%" would read as none at all.
+    const shown = apr < 1 ? pct(apr, 2) : pct(apr);
+    if (measured && f.pool.feeGrowth) {
+      const g = f.pool.feeGrowth;
+      const volumeNote = days.length ? ` By the exchange's own figures traders did ${usd(volume)} of volume in the last ${days.length} finished days at the ${pct(f.pool.feePips / 10_000, 2)} tier.` : '';
+      return {
+        score,
+        aprPct: apr < 1 ? Math.round(apr * 100) / 100 : round1(apr),
+        days: g.days,
+        from: 'fee counters',
+        finding: {
+          factor: {
+            key: 'activity',
+            finding:
+              `Fee income (estimate): read from the pool's own fee counters over the ${g.days} whole days that ended at 00:00 UTC on ${g.to.slice(0, 10)}. ` +
+              `A $${REF_POSITION_USD.toLocaleString('en-US')} position within ±${band}% of today's price that stayed in range all that time would have been paid about $${measured.incomeUsd.toFixed(2)}, which is ${shown} a year.${volumeNote} ` +
+              'It leaves out impermanent loss, time out of range, rewards and network fees.',
+            concern: apr < 2 ? 'medium' : 'none',
+            evidence: [{ what: 'The pool\'s fee counter on the mirror node, as it stood at the end of the period', url: g.url }, ...evidence],
+          },
+        },
+      };
+    }
     return {
       score,
-      aprPct: round1(apr),
+      aprPct: apr < 1 ? Math.round(apr * 100) / 100 : round1(apr),
+      days: days.length,
+      from: 'volume',
       finding: {
         factor: {
           key: 'activity',
           finding:
-            `Fee income (estimate): traders paid fees on ${usd(vol7)} of volume in the last ${days.length} finished days at the ${pct(f.pool.feePips / 10_000, 2)} tier, of which liquidity providers keep ${pct(f.pool.lpFeeShare * 100, 0)}. ` +
-            `A $${REF_POSITION_USD.toLocaleString('en-US')} position within ±${band}% of today's price would earn about ${pct(apr)} a year in fees if that volume repeats and the price stays in the band. ` +
+            `Fee income (estimate): traders paid fees on ${usd(volume)} of volume in the last ${days.length} finished days (about ${usd(volume / days.length)} a day) at the ${pct(f.pool.feePips / 10_000, 2)} tier, of which liquidity providers keep ${pct(f.pool.lpFeeShare * 100, 0)}. ` +
+            `A $${REF_POSITION_USD.toLocaleString('en-US')} position within ±${band}% of today's price would earn about ${shown} a year in fees if that volume repeats and the price stays in the band. ` +
             'It leaves out impermanent loss, time out of range, rewards and network fees.',
           concern: apr < 2 ? 'medium' : 'none',
           evidence,
@@ -743,6 +948,51 @@ function talk(f: VenueFacts): Finding {
     },
     sentiment,
   };
+}
+
+// ---------- what a missing input touches ----------
+
+const SCORE_KEYS: (keyof Scores)[] = ['security', 'price', 'profit', 'sentiment'];
+
+// Each kind of on-chain or exchange read that can fail, by the start of its gap note, and the scores
+// it feeds. A gap of a kind not listed here is taken to touch all four.
+const GAP_FEEDS: [string, (keyof Scores)[]][] = [
+  ['contract ', ['security']],
+  ['proxy slot of ', ['security']],
+  ['multisig check of ', ['security']],
+  ['factory owner', ['security']],
+  ['redemption rate of ', ['security']],
+  ['price history of ', ['security', 'price', 'sentiment']],
+  ['live pool state of ', ['security', 'price', 'profit']],
+  ['volume history of ', ['security', 'profit', 'sentiment']],
+  ['fee counters of ', ['profit']],
+];
+
+// Sources of public talk and records, by name, and the scores they feed. A news feed not listed
+// here moves sentiment only.
+const SOURCE_FEEDS: Record<string, (keyof Scores)[]> = {
+  'defillama-hacks': ['security', 'sentiment'],
+  'defillama-protocols': ['security', 'sentiment'],
+  'hedera-status': ['security', 'sentiment'],
+  'hedera-maintenance': ['security', 'sentiment'],
+};
+
+/**
+ * The scores that rest on an input this read could not get. A news feed that is down leaves the
+ * security, price and profit scores as measured; only sentiment is in doubt.
+ */
+export function staleScores(f: VenueFacts): (keyof Scores)[] {
+  const out = new Set<keyof Scores>();
+  for (const gap of f.gaps) {
+    const hit = GAP_FEEDS.find(([start]) => gap.startsWith(start));
+    for (const k of hit ? hit[1] : SCORE_KEYS) out.add(k);
+  }
+  for (const name of f.talk.sourcesDown) for (const k of SOURCE_FEEDS[name] ?? ['sentiment']) out.add(k);
+  if (f.tokens.some((t) => t.refPriceUnread)) {
+    out.add('security');
+    out.add('price');
+  }
+  return SCORE_KEYS.filter((k) => out.has(k));
 }
 
 // ---------- putting it together ----------
@@ -832,7 +1082,23 @@ export function scoreVenue(f: VenueFacts, thresholds: Thresholds): GradedProfile
   // scores may buy that back, so the grade is D whatever the weighted score says.
   const forcedD = blocking.length > 0;
   const grade: Grade = forcedD ? 'D' : gradeFor(weighted, thresholds);
-  const unsure = !forcedD && nearCutOff(weighted, thresholds);
+  // Being unsure opens a market, and a market costs a reward. So "unsure" is tied to a finding
+  // that is waiting to be judged: one rated high, whose truth is open, and which would block the
+  // venue if it proved true. Where the score sits does not count: both pools this agent first
+  // watched sat inside the band around a line on every read, which would have meant a question
+  // every hour for nothing a market can settle. A score near a line is the business of
+  // steadyGrade, which simply does not move the letter until the score clears the line by a margin.
+  const needsJudging = forcedD ? [] : findings.flatMap((x) => (x.judge ? [x.judge] : []));
+  const unsure = needsJudging.length > 0;
+  const nearLine = !forcedD && nearCutOff(weighted, thresholds);
+  // What could not be read and had nothing to stand in for it. The scores above treated each
+  // with caution; that caution is a guess, so the profile is marked as not current.
+  const notCurrent = [
+    ...f.gaps,
+    ...f.talk.sourcesDown.map((name) => `source ${name}`),
+    ...f.tokens.filter((t) => t.refPriceUnread).map((t) => `the outside reference price of ${t.symbol}`),
+  ];
+  const held = f.held ?? [];
 
   const ranked = [...findings].sort((a, b) => ORDER.indexOf(a.factor.concern) - ORDER.indexOf(b.factor.concern));
   const factors = ranked.map((x) => x.factor);
@@ -842,7 +1108,10 @@ export function scoreVenue(f: VenueFacts, thresholds: Thresholds): GradedProfile
       ? `Grade D: do not put money in ${f.venue.name}. ${firstSentence(blocking[0]!.factor.finding)}`
       : `Grade ${grade} for ${f.venue.name}: ${weighted} of 100 (security ${security}, price ${price.score}, profit ${profit.score}, sentiment ${sentiment}).`,
     !forcedD && worst.length ? `Main concern: ${worst[0]!.short ?? firstSentence(worst[0]!.factor.finding)}` : !forcedD ? 'No finding is rated high or blocking.' : `Weighted it scores ${weighted} of 100, but a blocking finding overrides the weighting.`,
-    unsure ? `The score is within ${thresholds.unsureBand} points of a cut-off, so the letter could go either way.` : '',
+    unsure ? `Waiting to be judged: ${needsJudging[0]!.what}` : '',
+    nearLine ? `The score is within ${thresholds.unsureBand} points of a grade line; that alone is no reason to be unsure, and the grade the agent acts on does not move until the score clears a line by a margin.` : '',
+    notCurrent.length ? `Not current: ${notCurrent.length} input${notCurrent.length === 1 ? '' : 's'} could not be read (${notCurrent.slice(0, 3).join('; ')}${notCurrent.length > 3 ? '; ...' : ''}). The scores that depend on them were set with caution and are not a measurement.` : '',
+    held.length ? `Held from an earlier read because the source could not be read now: ${held.map((h) => h.what).join('; ')}.` : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -859,12 +1128,20 @@ export function scoreVenue(f: VenueFacts, thresholds: Thresholds): GradedProfile
     weighted,
     forcedD,
     unsure,
+    ...(needsJudging.length ? { needsJudging } : {}),
+    nearLine,
+    current: notCurrent.length === 0,
+    ...(notCurrent.length ? { notCurrent, staleScores: staleScores(f) } : {}),
+    ...(held.length ? { held } : {}),
     basis,
     estimates: {
       ...(profit.aprPct !== undefined ? { feeAprPct: profit.aprPct } : {}),
+      ...(profit.from !== undefined ? { feeAprFrom: profit.from } : {}),
+      ...(profit.days !== undefined ? { feeDays: profit.days } : {}),
       ...(price.volPct !== undefined ? { dailyVolatilityPct: price.volPct } : {}),
       ...(d.tvlUsd !== undefined ? { tvlUsd: Math.round(d.tvlUsd) } : {}),
       ...(d.change !== undefined ? { change7dPct: round1(d.change) } : {}),
+      ...(d.flow !== undefined ? { flow7dPct: round1(d.flow) } : {}),
     },
     sourcesDown: f.talk.sourcesDown,
   };

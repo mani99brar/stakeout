@@ -278,8 +278,11 @@ describe('sentiment', () => {
     expect(noisy.scores.security).toBe(calm.scores.security);
     expect(factor(noisy, 'history', 'Talk:')!.evidence.map((e) => e.url)).toEqual(['https://rekt.news/1', 'https://rekt.news/2']);
 
-    const leaving = scoreVenue(healthyPool({ pool: pool({ daily: bars(32, (i) => ({ close: 20, volumeUsd: 800_000, liquidityUsd: i < 27 ? 2_900_000 : 2_610_000 })) }) }), T);
-    expect(leaving.scores.sentiment).toBe(calm.scores.sentiment - 20); // -10% in a week, two points per percent
+    // A tenth of the liquidity left and stayed out for the whole of the last week; HBAR's price did not move.
+    const flat = whbar({ daily: bars(32, () => ({ close: 0.05, volumeUsd: 700_000, liquidityUsd: 9_000_000 })) });
+    const leaving = scoreVenue(healthyPool({ tokens: [usdc(), flat], pool: pool({ daily: bars(32, (i) => ({ close: 20, volumeUsd: 800_000, liquidityUsd: i < 25 ? 2_900_000 : 2_610_000 })) }) }), T);
+    expect(leaving.scores.sentiment).toBe(scoreVenue(healthyPool({ tokens: [usdc(), flat] }), T).scores.sentiment - 20); // -10% week on week, two points per percent
+    expect(leaving.estimates.flow7dPct).toBe(-10);
   });
 
   it('counts a live major incident but not maintenance that has not started', () => {
