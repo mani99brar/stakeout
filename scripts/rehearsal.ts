@@ -7,7 +7,8 @@
 //   STAKEOUT_AGENT_KEY=<entry> STAKEOUT_OWNER_KEY=<entry> STAKEOUT_MARKET_BETTOR_KEYS=<entry>,<entry> \
 //   STAKEOUT_CLAUDE_LOGIN=own-login npx tsx scripts/rehearsal.ts [--plan]
 //
-//   --plan   reads the balances, prints what each step is expected to cost, and sends nothing.
+//   --plan     reads the balances, prints what each step is expected to cost, and sends nothing.
+//   --holding  the second story instead, reusing this one's topics and market: see rehearsal-holding.ts.
 //
 // Who is who. The agent's key runs the agent. The owner's key signs the leash, the bypasses and the
 // final exit-only order, and is also the market's arbitrator. The two betting accounts bet in the
@@ -37,6 +38,12 @@ import { questionKey } from '../src/market/client.js';
 import { marketReader, sendMarketCall } from '../src/market/evm.js';
 import { bettorKeyNames } from '../src/market/rehearsal.js';
 import type { Leash, LogMessage, Question } from '../src/types.js';
+
+// The second story (a token held as a placement, the model's first entry, a restart): its own script.
+if (process.argv.includes('--holding')) {
+  await import('./rehearsal-holding.js');
+  process.exit(0);
+}
 
 const network = process.env.STAKEOUT_NETWORK;
 if (network !== 'testnet') throw new Error('the rehearsal signs transactions and runs on testnet only: set STAKEOUT_NETWORK=testnet');
@@ -355,6 +362,13 @@ async function round(stepName: string): Promise<RoundReport> {
 const saidCall = (report: RoundReport, word: string): boolean => report.said.some((m) => m.type === 'call' && m.call.word === word);
 
 try {
+  // ---------- 0. the owner's fingerprint of the policy: without it the agent only watches ----------
+  await step('policy', async () => {
+    const state = await readGovernance(parts.log!, parts.roles!, parts.challengePeriodMs);
+    if (state.policy?.hash === parts.policy.hash) return;
+    await ownerSays('policy', { v: 1, type: 'policy', hash: parts.policy.hash, at: new Date().toISOString() }, 'put the policy fingerprint on the log');
+  }, { sends: true });
+
   // ---------- 1. the first leash, signed by the owner ----------
   await step('first-leash', async () => {
     const state = await readGovernance(parts.log!, parts.roles!, parts.challengePeriodMs);
