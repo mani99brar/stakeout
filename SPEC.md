@@ -8,8 +8,8 @@ decision: staying earns fees and carries the risk, leaving earns nothing and car
 
 1. **Watch.** Read-only watchers follow Hedera's public records (mirror node, HashScan, status and notice
    pages): admin-key use on tokens, freezes, supply jumps, payouts with no trade behind them, a pool
-   holding much less than at the last look, a sharp price move between two looks, contract changes,
-   network actions. A held token's trading pool is watched like a pool venue. Watchers report signals; they
+   holding much less than at the last look, a sharp price move between two looks (the agent's own trades
+   left out), contract changes, network actions. A held token's trading pool is watched like a pool venue. Watchers report signals; they
    never decide.
 2. **Grade.** Each venue gets a risk profile with a grade A-D and the evidence for it. D means no money.
    Money follows the steady grade (rule 9), not the letter of one read; both are published.
