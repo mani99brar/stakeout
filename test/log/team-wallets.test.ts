@@ -44,6 +44,19 @@ describe('the team list setting', () => {
     expect(() => teamWalletsFromEnv({ env: {} })).toThrow(/STAKEOUT_TEAM_WALLETS/);
   });
 
+  it('never repeats a bad entry in its refusal, in case a secret was pasted there by mistake', () => {
+    const pasted = '0x' + '7f'.repeat(32); // the length of a private key, not of an address
+    let message = '';
+    try {
+      parseTeamList(`0.0.11,${pasted}`);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toMatch(/entry 2 of STAKEOUT_TEAM_WALLETS/);
+    expect(message).not.toContain(pasted);
+    expect(message).not.toContain('7f7f');
+  });
+
   it('is read from STAKEOUT_TEAM_WALLETS', async () => {
     const team = teamWalletsFromEnv({ env: { STAKEOUT_TEAM_WALLETS: `${TEAM_A.accountId},${TEAM_B.evmAddress.toUpperCase().replace('0X', '0x')}` } });
     expect(team.listed).toEqual([TEAM_A.accountId, TEAM_B.evmAddress]);

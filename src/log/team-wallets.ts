@@ -73,9 +73,10 @@ export function parseTeamList(raw: string | undefined): string[] {
   if (raw === undefined || raw.trim() === '') throw new Error(help);
   if (raw.trim() === 'none') return [];
   const entries = raw.split(',').map((entry) => entry.trim());
-  for (const entry of entries) {
-    if (!nameOf(entry)) throw new Error(`${JSON.stringify(entry)} is not an account id or an EVM address; ${help}`);
-  }
+  entries.forEach((entry, i) => {
+    // The entry itself is not repeated: a secret pasted into this setting by mistake must not reach a log.
+    if (!nameOf(entry)) throw new Error(`entry ${i + 1} of ${TEAM_WALLETS_ENV} is not an account id or an EVM address; ${help}`);
+  });
   return entries.map((entry) => entry.toLowerCase());
 }
 
