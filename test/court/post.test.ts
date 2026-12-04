@@ -62,6 +62,13 @@ describe('whether a court ruling goes on the governance topic', () => {
     expect(!decision.post && decision.why).toMatch(/refused to arbitrate[\s\S]*would bring the request into force[\s\S]*The owner decides/);
   });
 
+  it('never publishes a refusal while the request is still inside its challenge period', () => {
+    const topic = topicWithRequest();
+    const decision = postDecision(line('refused'), topic.at(T0 + HOUR), courtRulingsOnLog(topic.entries, LOG.arbitrator));
+    expect(decision.post).toBe(false);
+    expect(!decision.post && decision.why).toMatch(/still inside its challenge period/);
+  });
+
   it("publishes all three outcomes for a request already in force, as a record the log's rules take no step on", () => {
     for (const outcome of ['kept', 'broke', 'refused'] as const) {
       const decision = decide(inForce(), line(outcome));

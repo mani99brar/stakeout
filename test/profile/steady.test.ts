@@ -131,6 +131,16 @@ describe('steadyGrade', () => {
     expect(steadyGrade(undefined, read(95, 0, { forcedD: true }), T).grade).toBe('D');
   });
 
+  it('goes to D on a blocking read that carries the same time as the last read', () => {
+    const calm = run(held('A'), [90, 90]).last;
+    const same = steadyGrade(calm, read(90, Date.parse(calm.at) / 60_000 - START / 60_000, { grade: 'D', forcedD: true, factors: [blockingFactor] }), T);
+    expect(same.at).toBe(calm.at);
+    expect(same.grade).toBe('D');
+    expect(forMoney(read(90, Date.parse(calm.at) / 60_000 - START / 60_000, { grade: 'D', forcedD: true, factors: [blockingFactor] }), same).grade).toBe('D');
+    // The same moment read again, not blocking: nothing changes.
+    expect(steadyGrade(calm, read(90, Date.parse(calm.at) / 60_000 - START / 60_000), T)).toBe(calm);
+  });
+
   // A read with an input that could not be read: only the scores resting on that input are in doubt.
   const withScores = (scores: Scores, minute: number, over: Partial<GradedProfile> = {}): GradedProfile => {
     const weighted = weightedScore(scores, T);

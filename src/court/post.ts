@@ -51,6 +51,13 @@ export function postDecision(line: string, state: GovernanceState, already: read
   const twin = already.find((r) => r.proposalId === message.proposalId && r.disputeId === ruling.disputeId && r.contract === ruling.contract);
   if (twin) return { post: false, why: `the ruling of dispute ${ruling.disputeId} is already on the topic as message ${twin.ref.sequenceNumber}: ${twin.ref.url}` };
 
+  // A refusal written as "upheld" while the request is still waiting could meet a challenge that lands
+  // before it on the topic, and bring the request into force. It is posted only once the request is settled.
+  if (ruling.outcome === 'refused' && status.state === 'waiting')
+    return {
+      post: false,
+      why: `request ${message.proposalId} is still inside its challenge period on Hedera; a refusal is posted only once the request is in force or rejected, so that it can never decide a challenge.`,
+    };
   if (status.state === 'challenged') {
     if (ruling.outcome === 'refused')
       return {

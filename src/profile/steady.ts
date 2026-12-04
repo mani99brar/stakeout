@@ -125,12 +125,17 @@ export function steadyGrade(previous: SteadyGrade | undefined, profile: RiskProf
   const at = profile.at;
   const now = Date.parse(at);
   if (!Number.isFinite(now)) throw new Error(`steadyGrade: the profile of ${venueId} has no usable time`);
-  if (previous && now <= Date.parse(previous.at)) return previous;
-
   const graded = profile as Partial<GradedProfile>;
-  const rawWeighted = typeof graded.weighted === 'number' && Number.isFinite(graded.weighted) ? graded.weighted : weightedScore(profile.scores, thresholds);
   // SPEC rule 9: a finding that blocks makes the grade D whatever the weights say, with no delay.
   const blocked = graded.forcedD === true || profile.factors.some((f) => f.concern === 'blocking');
+  // A read older than the last changes nothing, and one of the same moment changes nothing unless it blocks
+  // a venue the last read left above D.
+  if (previous) {
+    const prevAt = Date.parse(previous.at);
+    if (now < prevAt || (now === prevAt && !(blocked && previous.grade !== 'D'))) return previous;
+  }
+
+  const rawWeighted = typeof graded.weighted === 'number' && Number.isFinite(graded.weighted) ? graded.weighted : weightedScore(profile.scores, thresholds);
   const current = graded.current !== false;
   const m = rules.marginPoints;
 
