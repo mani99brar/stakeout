@@ -58,6 +58,7 @@ describe('an entry needs the deep review', () => {
     expect(h.world.sent).toEqual([]);
     expect(report.notes).toContain(`the quick check said RE-ENTER for ${h.venueId}: the deep review decides every entry`);
     expect(recordsOf(h).map((r) => `${r.check} ${r.word}`)).toEqual(['quick RE-ENTER', 'deep STAY']);
+    expect(report.notes).not.toContain('the quick check asked for the deep review');
   });
 
   it('asks nothing more after a quick STAY', async () => {

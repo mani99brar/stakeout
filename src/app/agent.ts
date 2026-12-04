@@ -1074,6 +1074,7 @@ export class Agent {
     let mode: 'screen' | 'review' = 'screen';
     let decision: BrainDecision = await brain.screen(input);
     if (decision.needsDeepReview) {
+      this.note('the quick check asked for the deep review');
       mode = 'review';
       decision = await brain.review(input);
     } else if (wordsOf(decision).some((d) => d.word === 'RE-ENTER' && d.decidedBy.by === 'model')) {
