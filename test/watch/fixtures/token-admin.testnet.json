@@ -1,0 +1,249 @@
+{
+ "_about": "Real records read from the Hedera testnet mirror node (testnet.mirrornode.hedera.com) on 4 Dec 2026. A freeze, unfreeze or KYC record names the ACCOUNT in entity_id and names no token anywhere; the token is found only by reading the account's relationships.",
+ "transactions": {
+  "freeze": {
+   "batch_key": null,
+   "bytes": null,
+   "charged_tx_fee": 2644623,
+   "consensus_timestamp": "1796371133.019438104",
+   "entity_id": "0.0.11725262",
+   "high_volume": false,
+   "high_volume_pricing_multiplier": 0,
+   "max_fee": "200000000",
+   "max_custom_fees": [],
+   "memo_base64": "",
+   "name": "TOKENFREEZE",
+   "nft_transfers": [],
+   "node": "0.0.8",
+   "nonce": 0,
+   "parent_consensus_timestamp": null,
+   "result": "SUCCESS",
+   "scheduled": false,
+   "staking_reward_transfers": [],
+   "token_transfers": [],
+   "transaction_hash": "uOKn3HutXRSbxCNsYAOpzO+J2ivRJyF1EQt5X2/7H5gyu/86XnIKVSOKlANQAgSu",
+   "transaction_id": "0.0.10952257-1796371122-111666865",
+   "transfers": [
+    {
+     "account": "0.0.802",
+     "amount": 2644623,
+     "is_approval": false
+    },
+    {
+     "account": "0.0.10952257",
+     "amount": -2644623,
+     "is_approval": false
+    }
+   ],
+   "valid_duration_seconds": "120",
+   "valid_start_timestamp": "1796371122.111666865"
+  },
+  "revokeKyc": {
+   "batch_key": null,
+   "bytes": null,
+   "charged_tx_fee": 1777966,
+   "consensus_timestamp": "1794706608.815801134",
+   "entity_id": "0.0.11463819",
+   "high_volume": false,
+   "high_volume_pricing_multiplier": 0,
+   "max_fee": "200000000",
+   "max_custom_fees": [],
+   "memo_base64": "",
+   "name": "TOKENREVOKEKYC",
+   "nft_transfers": [],
+   "node": "0.0.3",
+   "nonce": 0,
+   "parent_consensus_timestamp": null,
+   "result": "SUCCESS",
+   "scheduled": false,
+   "staking_reward_transfers": [],
+   "token_transfers": [],
+   "transaction_hash": "xAiHB2Ol+zJO35o4YKTqGuM/xMuYt9R0MjJPFPoVEvTYU8+PYhrzpaj+ODzZTUpS",
+   "transaction_id": "0.0.11189484-1794706602-658570945",
+   "transfers": [
+    {
+     "account": "0.0.802",
+     "amount": 1777966,
+     "is_approval": false
+    },
+    {
+     "account": "0.0.11189484",
+     "amount": -1777966,
+     "is_approval": false
+    }
+   ],
+   "valid_duration_seconds": "120",
+   "valid_start_timestamp": "1794706602.658570945"
+  },
+  "unfreeze": {
+   "batch_key": null,
+   "bytes": null,
+   "charged_tx_fee": 2207076,
+   "consensus_timestamp": "1796357415.239004104",
+   "entity_id": "0.0.6247859",
+   "high_volume": false,
+   "high_volume_pricing_multiplier": 0,
+   "max_fee": "1000000000",
+   "max_custom_fees": [],
+   "memo_base64": "",
+   "name": "TOKENUNFREEZE",
+   "nft_transfers": [],
+   "node": "0.0.6",
+   "nonce": 0,
+   "parent_consensus_timestamp": null,
+   "result": "SUCCESS",
+   "scheduled": false,
+   "staking_reward_transfers": [],
+   "token_transfers": [],
+   "transaction_hash": "cOK+0Db5hx53HmqKSXoCu5J6wCKAxPx2tcUql1IHGtK/Z1gItoLIsz64kVG95m2W",
+   "transaction_id": "0.0.6247859-1796357407-920391333",
+   "transfers": [
+    {
+     "account": "0.0.802",
+     "amount": 2207076,
+     "is_approval": false
+    },
+    {
+     "account": "0.0.6247859",
+     "amount": -2207076,
+     "is_approval": false
+    }
+   ],
+   "valid_duration_seconds": "120",
+   "valid_start_timestamp": "1796357407.920391333"
+  },
+  "grantKyc": {
+   "batch_key": null,
+   "bytes": null,
+   "charged_tx_fee": 1987636,
+   "consensus_timestamp": "1796327578.047220225",
+   "entity_id": "0.0.11718080",
+   "high_volume": false,
+   "high_volume_pricing_multiplier": 0,
+   "max_fee": "5000000000",
+   "max_custom_fees": [],
+   "memo_base64": "TWlycm9yIE5vZGUgYWNjZXB0YW5jZSB0ZXN0OiAyMDI2LTEyLTAzVDE5OjUyOjU3LjY0MDQ1NFogR3JhbnQga3ljIGZvciB0b2tlbg==",
+   "name": "TOKENGRANTKYC",
+   "nft_transfers": [],
+   "node": "0.0.5",
+   "nonce": 0,
+   "parent_consensus_timestamp": null,
+   "result": "SUCCESS",
+   "scheduled": false,
+   "staking_reward_transfers": [],
+   "token_transfers": [],
+   "transaction_hash": "ZwTnJcocaXuBrohVh1HOFIiiN7pRtE/r8kNaQxso4Y5hgL0wZYxfAyZCmmQBuvoD",
+   "transaction_id": "0.0.11718049-1796327567-640000208",
+   "transfers": [
+    {
+     "account": "0.0.802",
+     "amount": 1987636,
+     "is_approval": false
+    },
+    {
+     "account": "0.0.11718049",
+     "amount": -1987636,
+     "is_approval": false
+    }
+   ],
+   "valid_duration_seconds": "120",
+   "valid_start_timestamp": "1796327567.640000208"
+  },
+  "freezeLaterUnfrozen": {
+   "batch_key": null,
+   "bytes": null,
+   "charged_tx_fee": 1987636,
+   "consensus_timestamp": "1796327422.467343353",
+   "entity_id": "0.0.11718080",
+   "high_volume": false,
+   "high_volume_pricing_multiplier": 0,
+   "max_fee": "5000000000",
+   "max_custom_fees": [],
+   "memo_base64": "TWlycm9yIE5vZGUgYWNjZXB0YW5jZSB0ZXN0OiAyMDI2LTEyLTAzVDE5OjUwOjIyLjE0MzU2N1ogRnJlZXplIHRva2VuIGFjY291bnQ=",
+   "name": "TOKENFREEZE",
+   "nft_transfers": [],
+   "node": "0.0.5",
+   "nonce": 0,
+   "parent_consensus_timestamp": null,
+   "result": "SUCCESS",
+   "scheduled": false,
+   "staking_reward_transfers": [],
+   "token_transfers": [],
+   "transaction_hash": "WmI3s//oXVdCM/nUHViC6vsyNy1P/lCDGAoZraw2IqU9fFrDQ5ay8R4MIIe2j7h2",
+   "transaction_id": "0.0.11718049-1796327412-143000245",
+   "transfers": [
+    {
+     "account": "0.0.802",
+     "amount": 1987636,
+     "is_approval": false
+    },
+    {
+     "account": "0.0.11718049",
+     "amount": -1987636,
+     "is_approval": false
+    }
+   ],
+   "valid_duration_seconds": "120",
+   "valid_start_timestamp": "1796327412.143000245"
+  }
+ },
+ "relationships": {
+  "frozen": {
+   "account": "0.0.11725262",
+   "answer": {
+    "tokens": [
+     {
+      "automatic_association": true,
+      "balance": 1,
+      "created_timestamp": "1796371131.579505062",
+      "decimals": 0,
+      "token_id": "0.0.11003386",
+      "freeze_status": "FROZEN",
+      "kyc_status": "NOT_APPLICABLE"
+     }
+    ],
+    "links": {
+     "next": null
+    }
+   }
+  },
+  "revoked": {
+   "account": "0.0.11463819",
+   "answer": {
+    "tokens": [
+     {
+      "automatic_association": false,
+      "balance": 514,
+      "created_timestamp": "1794706542.794157639",
+      "decimals": 2,
+      "token_id": "0.0.11208602",
+      "freeze_status": "UNFROZEN",
+      "kyc_status": "REVOKED"
+     }
+    ],
+    "links": {
+     "next": null
+    }
+   }
+  },
+  "unfrozen": {
+   "account": "0.0.11718080",
+   "answer": {
+    "tokens": [
+     {
+      "automatic_association": false,
+      "balance": 2350,
+      "created_timestamp": "1796327265.207016104",
+      "decimals": 10,
+      "token_id": "0.0.11718117",
+      "freeze_status": "UNFROZEN",
+      "kyc_status": "NOT_APPLICABLE"
+     }
+    ],
+    "links": {
+     "next": null
+    }
+   }
+  }
+ }
+}

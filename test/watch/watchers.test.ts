@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Signal, VenueRef } from '../../src/types.js';
 import { contractWatcher, EIP1967_IMPLEMENTATION_SLOT } from '../../src/watch/contracts.js';
@@ -52,50 +53,53 @@ describe('mirror node pages', () => {
 });
 
 describe('token-admin watcher', () => {
+  // A freeze, unfreeze or KYC record names the account in entity_id and no token at all (see the
+  // real records in fixtures/token-admin.testnet.json), so these fakes do the same.
   it('raises an alarm when a freeze leaves the pool account frozen, with the record as evidence', async () => {
-    const { mirror } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), USDT0)]), noTxs, when([`/accounts/${POOL}/tokens`], { tokens: [rel(USDC), rel(USDT0, 'FROZEN')], links: { next: null } })]);
+    const { mirror } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), POOL)]), noTxs, holdings(POOL, [rel(USDC), rel(USDT0, 'FROZEN')])]);
     const s = only(await tokenAdminWatcher(mirror, [target]).poll(window));
     expect(s.severity).toBe('alarm');
     expect(s.id).toBe(`token-admin:${T(10)}:${venue.id}`);
     expect(s.venueId).toBe(venue.id);
+    expect(s.summary).toContain(`frozen for ${USDT0}`);
     expect(s.summary).toContain('nothing can be withdrawn');
     expect(s.evidence[0]!.url).toBe(`https://hashscan.io/mainnet/transaction/${T(10)}`);
   });
 
-  it('calls a freeze that leaves the pool unlocked routine, without claiming who it hit', async () => {
-    const { mirror, net } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), USDT0)]), noTxs, holdings(POOL, [rel(USDC), rel(USDT0)])]);
+  it('calls a freeze of the pool account routine when the pool is not frozen for its tokens now', async () => {
+    const { mirror, net } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), POOL)]), noTxs, holdings(POOL, [rel(USDC), rel(USDT0)])]);
     const s = only(await tokenAdminWatcher(mirror, [target]).poll(window));
     expect(s.severity).toBe('routine');
-    expect(s.summary).toContain('is not locked for that token now');
-    expect(s.summary).not.toContain('another account'); // the record does not say whose account it was
-    // The pool's row is asked for by token id, so a long list of other tokens cannot hide it.
+    expect(s.summary).toContain('is not frozen now for any token of');
+    // Each row is asked for by token id, so a long list of other tokens cannot hide it.
     expect(net.calls.some((c) => c.url.includes(`/accounts/${POOL}/tokens?token.id=${USDT0}`))).toBe(true);
+    expect(net.calls.some((c) => c.url.includes(`/accounts/${POOL}/tokens?token.id=${USDC}`))).toBe(true);
   });
 
-  it('says unusual when the pool\'s relationship with the token cannot be found', async () => {
-    const { mirror } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), USDT0)]), noTxs, holdings(POOL, [rel(USDC)])]);
+  it('says unusual when the pool\'s relationship with one of its tokens cannot be found', async () => {
+    const { mirror } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), POOL)]), noTxs, holdings(POOL, [rel(USDC)])]);
     const s = only(await tokenAdminWatcher(mirror, [target]).poll(window));
     expect(s.severity).toBe('unusual');
-    expect(s.summary).toContain('whether the pool is locked is unknown');
+    expect(s.summary).toContain('whether it is locked for that token is unknown');
   });
 
   it('raises an alarm when a freeze or a KYC revocation locks the agent\'s own account', async () => {
     const ME = '0.0.700001';
     for (const [type, row] of [['TOKENFREEZE', rel(USDT0, 'FROZEN')], ['TOKENREVOKEKYC', rel(USDT0, 'UNFROZEN', 'REVOKED')]] as const) {
-      const { mirror } = mirrorOf([txs(type, [txRecord(type, T(10), USDT0)]), noTxs, holdings(ME, [row])]);
+      const { mirror } = mirrorOf([txs(type, [txRecord(type, T(10), ME)]), noTxs, holdings(ME, [row])]);
       const s = only(await tokenAdminWatcher(mirror, [targetFor(tokenVenue)], { ownAccounts: [ME] }).poll(window));
       expect(s.severity).toBe('alarm');
       expect(s.summary).toContain(`the agent's own account ${ME} is now locked`);
     }
-    const { mirror } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), USDT0)]), noTxs, holdings(ME, [rel(USDT0)])]);
-    expect(only(await tokenAdminWatcher(mirror, [targetFor(tokenVenue)], { ownAccounts: [ME] }).poll(window)).severity).toBe('unusual');
+    // Frozen for some other token: the agent's own account can still move this one.
+    const { mirror } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), ME)]), noTxs, holdings(ME, [rel(USDT0)])]);
+    expect(only(await tokenAdminWatcher(mirror, [targetFor(tokenVenue)], { ownAccounts: [ME] }).poll(window)).severity).toBe('routine');
   });
 
-  it('cannot tell who a freeze hit for a held token, so it says unusual', async () => {
-    const { mirror } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), USDT0)]), noTxs]);
-    const s = only(await tokenAdminWatcher(mirror, [targetFor(tokenVenue)]).poll(window));
-    expect(s.severity).toBe('unusual');
-    expect(s.summary).toContain('does not name the account');
+  it('says nothing about a freeze of an account it does not watch', async () => {
+    const { mirror, net } = mirrorOf([txs('TOKENFREEZE', [txRecord('TOKENFREEZE', T(10), '0.0.777')]), noTxs]);
+    expect(await tokenAdminWatcher(mirror, [target, targetFor(tokenVenue)], { ownAccounts: ['0.0.700001'] }).poll(window)).toEqual([]);
+    expect(net.calls.some((c) => c.url.includes('/accounts/'))).toBe(false);
   });
 
   it('tells a wipe of the pool from a wipe of someone else', async () => {
@@ -173,6 +177,72 @@ describe('token-admin watcher', () => {
     const s = only(await tokenAdminWatcher(mirror, [target]).poll(window));
     expect(s.id).toBe(`token-admin:unread:TOKENWIPE:${T(1)}`);
     expect(s.severity).toBe('unusual');
+  });
+});
+
+describe('token-admin watcher on real testnet records of freezes and KYC changes', () => {
+  // Records and account rows read from the testnet mirror node. In each record entity_id is the
+  // account the key was used on, and no token is named anywhere in it.
+  const real = JSON.parse(readFileSync(new URL('./fixtures/token-admin.testnet.json', import.meta.url), 'utf8')) as {
+    transactions: Record<'freeze' | 'revokeKyc' | 'unfreeze' | 'grantKyc' | 'freezeLaterUnfrozen', Record<string, unknown> & { consensus_timestamp: string; entity_id: string; name: string }>;
+    relationships: Record<'frozen' | 'revoked' | 'unfrozen', { account: string; answer: { tokens: { token_id: string }[] } }>;
+  };
+  const tx = real.transactions;
+  const testnet = (routes: Route[]) => {
+    const net = fakeNet(routes);
+    return { net, mirror: new Mirror(net.http, 'testnet') };
+  };
+  /** Like the mirror node: an account's row for one token, or an empty list when it has no relationship with it. */
+  const rows = (r: { account: string; answer: { tokens: { token_id: string }[] } }): Route =>
+    when([`/accounts/${r.account}/tokens`], (url) => {
+      const asked = url.searchParams.get('token.id');
+      return { tokens: r.answer.tokens.filter((t) => t.token_id === asked), links: { next: null } };
+    });
+  const WHBAR = '0.0.15058';
+  const poolVenue = (account: string, token: string): VenueRef => ({ id: `hedera:saucerswap-v2:${account}`, chain: 'hedera', network: 'testnet', kind: 'saucerswap-v2-pool', name: 'SaucerSwap V2 X/HBAR 0.30%', contract: account, tokens: [token, WHBAR], exposure: 'moving' });
+
+  it('names the account, not the token, in a real freeze record', () => {
+    for (const t of Object.values(tx)) {
+      expect(t.entity_id).toMatch(/^0\.0\.\d+$/);
+      expect(JSON.stringify(t)).not.toContain('"token_id"');
+    }
+    expect(tx.freeze.entity_id).toBe(real.relationships.frozen.account);
+  });
+
+  it('raises an alarm when a real freeze leaves a watched pool account frozen for its token', async () => {
+    const account = real.relationships.frozen.account;
+    const token = real.relationships.frozen.answer.tokens[0]!.token_id;
+    const venue = poolVenue(account, token);
+    const { mirror } = testnet([txs('TOKENFREEZE', [tx.freeze]), noTxs, rows(real.relationships.frozen)]);
+    const s = only(await tokenAdminWatcher(mirror, [targetFor(venue)]).poll(window));
+    expect(s.severity).toBe('alarm');
+    expect(s.venueId).toBe(venue.id);
+    expect(s.id).toBe(`token-admin:${tx.freeze.consensus_timestamp}:${venue.id}`);
+    expect(s.summary).toContain(`pool account ${account}`);
+    expect(s.summary).toContain(`frozen for ${token}`);
+  });
+
+  it('raises an alarm when a real KYC revocation locks the agent\'s own account for a held token', async () => {
+    const me = real.relationships.revoked.account;
+    const token = real.relationships.revoked.answer.tokens[0]!.token_id;
+    const held: VenueRef = { id: `hedera:token:${token}`, chain: 'hedera', network: 'testnet', kind: 'token-holding', name: 'X token', tokens: [token], exposure: 'moving' };
+    const { mirror } = testnet([txs('TOKENREVOKEKYC', [tx.revokeKyc]), noTxs, rows(real.relationships.revoked)]);
+    const s = only(await tokenAdminWatcher(mirror, [targetFor(held)], { ownAccounts: [me] }).poll(window));
+    expect(s.severity).toBe('alarm');
+    expect(s.summary).toContain(`the agent's own account ${me} is now locked`);
+  });
+
+  it('calls a real freeze routine when the watched account is not frozen for its tokens now, and ignores accounts it does not watch', async () => {
+    const account = real.relationships.unfrozen.account;
+    const token = real.relationships.unfrozen.answer.tokens[0]!.token_id;
+    const { mirror } = testnet([txs('TOKENFREEZE', [tx.freezeLaterUnfrozen]), txs('TOKENGRANTKYC', [tx.grantKyc]), txs('TOKENUNFREEZE', [tx.unfreeze]), noTxs, rows(real.relationships.unfrozen)]);
+    const held: VenueRef = { id: `hedera:token:${token}`, chain: 'hedera', network: 'testnet', kind: 'token-holding', name: 'X token', tokens: [token], exposure: 'moving' };
+    const out = await tokenAdminWatcher(mirror, [targetFor(held)], { ownAccounts: [account] }).poll(window);
+    // The freeze and the KYC grant were on the watched account; the unfreeze was on another one.
+    expect(out.map((s) => [s.at, s.severity])).toEqual([
+      ['2026-12-03T19:50:22.467Z', 'routine'],
+      ['2026-12-03T19:52:58.047Z', 'routine'],
+    ]);
   });
 });
 

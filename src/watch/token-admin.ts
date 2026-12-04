@@ -1,14 +1,17 @@
 // Watches the use of token keys on the tokens a venue holds: freezes, wipes, pauses, deletions,
-// key changes, fee-schedule changes and KYC revocations.
+// key changes, fee-schedule changes and KYC changes.
 //
 // The mirror node cannot filter transactions by token, so each poll asks for the newest records
-// of each admin type (they are rare network-wide) and matches the token id itself. A freeze or
-// key-update record does not say which account was frozen or which key changed, so the watcher
-// looks at the effect: the pool account's freeze status, or the token's keys before and after.
+// of each admin type (they are rare network-wide) and matches them itself. Most records name the
+// token in `entity_id`. A freeze, unfreeze or KYC record is different: its `entity_id` is the
+// ACCOUNT the key was used on, and the record names no token anywhere. Those are matched against
+// the accounts that matter (each venue's pool account and the agent's own), and the watcher then
+// reads that account's state for each token the venue holds. A key-update record does not say
+// which key changed, so the watcher compares the token's keys before and after.
 import type { Signal } from '../types.js';
 import { decodeMirrorKey, describeKey, sameKey, signersNeeded } from './hedera-key.js';
 import { toBig } from './http.js';
-import { isoToTs, tsToIso, type Mirror, type MirrorToken, type MirrorTransaction } from './mirror.js';
+import { isoToTs, tsToIso, type Mirror, type MirrorToken, type MirrorTokenRelationship, type MirrorTransaction } from './mirror.js';
 import type { Watcher, WatchTarget, WatchWindow } from './watcher.js';
 
 export const TOKEN_ADMIN_TYPES = [
@@ -21,7 +24,11 @@ export const TOKEN_ADMIN_TYPES = [
   'TOKENUNPAUSE',
   'TOKENFEESCHEDULEUPDATE',
   'TOKENREVOKEKYC',
+  'TOKENGRANTKYC',
 ] as const;
+
+/** Record types whose `entity_id` is the account the key was used on, not a token. */
+export const ACCOUNT_RECORD_TYPES: ReadonlySet<string> = new Set(['TOKENFREEZE', 'TOKENUNFREEZE', 'TOKENREVOKEKYC', 'TOKENGRANTKYC']);
 
 const KEY_FIELDS = ['admin_key', 'wipe_key', 'freeze_key', 'pause_key', 'kyc_key', 'supply_key', 'fee_schedule_key'] as const;
 const KEY_NAMES: Record<(typeof KEY_FIELDS)[number], string> = {
@@ -71,6 +78,43 @@ export function tokenAdminWatcher(mirror: Mirror, targets: WatchTarget[], opts: 
   const byToken = new Map<string, WatchTarget[]>();
   for (const t of targets) for (const id of t.tokens) byToken.set(id, [...(byToken.get(id) ?? []), t]);
   const own = new Set(opts.ownAccounts ?? []);
+  const byPoolAccount = new Map<string, WatchTarget[]>();
+  for (const t of targets) if (t.poolAccount) byPoolAccount.set(t.poolAccount, [...(byPoolAccount.get(t.poolAccount) ?? []), t]);
+
+  /**
+   * A freeze, unfreeze or KYC record on one account. `whose` says whether the account is the
+   * venue's pool account or the agent's own. The record names no token, so the account's state
+   * is read for each token that matters there: what the pool holds, or what the venue holds.
+   */
+  async function judgeAccount(tx: MirrorTransaction, target: WatchTarget, whose: 'pool' | 'own', rel: (account: string, token: string) => Promise<MirrorTokenRelationship | undefined>): Promise<Pick<Signal, 'severity' | 'summary'> & { locked: string[] }> {
+    const account = tx.entity_id!;
+    const where = target.venue.name;
+    const who = whose === 'own' ? `the agent's own account ${account}` : `the pool account ${account} of ${where}`;
+    if (tx.name === 'TOKENUNFREEZE') return { severity: 'routine', summary: `The freeze key of a token was used to unfreeze ${who}.`, locked: [] };
+    if (tx.name === 'TOKENGRANTKYC') return { severity: 'routine', summary: `The KYC key of a token was used to grant KYC to ${who}.`, locked: [] };
+    const freeze = tx.name === 'TOKENFREEZE';
+    const what = freeze ? 'freeze' : 'KYC';
+    const tokens = target.tokens;
+    const locked: string[] = [];
+    const unknown: string[] = [];
+    for (const token of tokens) {
+      const r = await rel(account, token);
+      if (!r) unknown.push(token);
+      else if (freeze ? r.freeze_status === 'FROZEN' : r.kyc_status === 'REVOKED') locked.push(token);
+    }
+    const state = freeze ? 'frozen' : 'without KYC';
+    if (locked.length > 0) {
+      const list = locked.join(' and ');
+      return whose === 'own'
+        ? { severity: 'alarm', summary: `The ${what} key of token ${list} was used and the agent's own account ${account} is now locked: it is ${state} for ${list} and cannot move it.`, locked }
+        : { severity: 'alarm', summary: `The ${what} key of token ${list} was used on ${who}: it is now ${state} for ${list}, so nothing can be withdrawn in that token.`, locked };
+    }
+    // An account the agent owns need not hold every token; a pool account always holds its own.
+    if (whose === 'pool' && unknown.length > 0) {
+      return { severity: 'unusual', summary: `The ${what} key of a token was used on ${who}, and no relationship between that account and ${unknown.join(' and ')} could be read, so whether it is locked for that token is unknown.`, locked };
+    }
+    return { severity: 'routine', summary: `The ${what} key of a token was used on ${who}, which is not ${state} now for any token of ${where}: it was another token's key, or it was undone.`, locked };
+  }
 
   async function judge(tx: MirrorTransaction, target: WatchTarget): Promise<Pick<Signal, 'severity' | 'summary'>> {
     const token = tx.entity_id!;
@@ -85,28 +129,6 @@ export function tokenAdminWatcher(mirror: Mirror, targets: WatchTarget[], opts: 
         return { severity: 'alarm', summary: `Token ${token} was deleted: it can no longer be transferred, so ${where} is locked in that token.` };
       case 'TOKENFEESCHEDULEUPDATE':
         return { severity: 'unusual', summary: `The fee schedule of token ${token} was changed: its issuer can charge a fee on transfers.` };
-      case 'TOKENFREEZE':
-      case 'TOKENREVOKEKYC': {
-        const what = tx.name === 'TOKENFREEZE' ? 'freeze' : 'KYC';
-        // The record does not name the account, so the watcher reads the state of the accounts
-        // it cares about: true = locked now, false = not locked now, undefined = no relationship found.
-        const lockedNow = async (account: string): Promise<boolean | undefined> => {
-          const rel = await mirror.accountToken(account, token, 0);
-          if (!rel) return undefined;
-          return tx.name === 'TOKENFREEZE' ? rel.freeze_status === 'FROZEN' : rel.kyc_status === 'REVOKED';
-        };
-        for (const mine of own) {
-          if ((await lockedNow(mine)) === true) return { severity: 'alarm', summary: `The ${what} key of token ${token} was used and the agent's own account ${mine} is now locked for that token: it cannot move it.` };
-        }
-        const ownNote = own.size ? ' None of the agent\'s own accounts is locked for it now.' : '';
-        if (!pool) return { severity: 'unusual', summary: `The ${what} key of token ${token} was used. The record does not name the account it was used on.${ownNote}` };
-        const locked = await lockedNow(pool);
-        if (locked === true) return { severity: 'alarm', summary: `The ${what} key of token ${token} was used and the pool account ${pool} of ${where} is now locked for that token: nothing can be withdrawn in it.` };
-        if (locked === undefined) return { severity: 'unusual', summary: `The ${what} key of token ${token} was used. The record does not name the account it was used on, and no relationship between the pool account ${pool} and that token could be read, so whether the pool is locked is unknown.` };
-        return { severity: 'routine', summary: `The ${what} key of token ${token} was used. The record does not name the account it was used on; the pool account ${pool} is not locked for that token now.${ownNote}` };
-      }
-      case 'TOKENUNFREEZE':
-        return { severity: 'routine', summary: `An account was unfrozen for token ${token}.` };
       case 'TOKENWIPE': {
         const hit = tx.token_transfers.filter((t) => t.token_id === token && toBig(t.amount) < 0n).map((t) => t.account);
         if (pool && hit.includes(pool)) return { severity: 'alarm', summary: `Token ${token} was wiped from the pool account ${pool} of ${where}.` };
@@ -137,14 +159,46 @@ export function tokenAdminWatcher(mirror: Mirror, targets: WatchTarget[], opts: 
   return {
     name,
     async poll(w: WatchWindow): Promise<Signal[]> {
-      if (byToken.size === 0) return [];
+      if (byToken.size === 0 && byPoolAccount.size === 0) return [];
       const since = isoToTs(w.since);
       const until = isoToTs(w.until);
       const out: Signal[] = [];
+      // Account rows read in this poll, so a record on the agent's own account that touches many
+      // venues reads each row once.
+      const rows = new Map<string, Promise<MirrorTokenRelationship | undefined>>();
+      const rel = (account: string, token: string): Promise<MirrorTokenRelationship | undefined> => {
+        const key = `${account}:${token}`;
+        let p = rows.get(key);
+        if (!p) rows.set(key, (p = mirror.accountToken(account, token, 0)));
+        return p;
+      };
       for (const type of TOKEN_ADMIN_TYPES) {
         const page = await mirror.transactionsByType(type, since, until);
         for (const tx of page.rows) {
           if (tx.result !== 'SUCCESS' || !tx.entity_id) continue;
+          if (ACCOUNT_RECORD_TYPES.has(tx.name)) {
+            const account = tx.entity_id;
+            const hits: [WatchTarget, 'pool' | 'own'][] = [
+              ...(byPoolAccount.get(account) ?? []).map((t) => [t, 'pool'] as [WatchTarget, 'pool']),
+              ...(own.has(account) ? targets.map((t) => [t, 'own'] as [WatchTarget, 'own']) : []),
+            ];
+            for (const [target, whose] of hits) {
+              const { locked, ...verdict } = await judgeAccount(tx, target, whose, rel);
+              out.push({
+                id: `${name}:${tx.consensus_timestamp}:${target.venue.id}`,
+                at: tsToIso(tx.consensus_timestamp),
+                watcher: name,
+                venueId: target.venue.id,
+                ...verdict,
+                evidence: [
+                  mirror.txEvidence(`${tx.name} on account ${account} (transaction ${tx.transaction_id})`, tx.consensus_timestamp),
+                  ...locked.map((token) => ({ what: `Account ${account}'s relationship with token ${token}`, url: mirror.accountTokensUrl(account, token) })),
+                  { what: `Account ${account} on the explorer`, url: mirror.accountUrl(account) },
+                ],
+              });
+            }
+            continue;
+          }
           for (const target of byToken.get(tx.entity_id) ?? []) {
             const verdict = await judge(tx, target);
             out.push({
