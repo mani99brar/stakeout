@@ -35,10 +35,11 @@ export function sdkPrecheckRefusal(err: unknown): string | null {
 /**
  * The reason of a precheck refusal returned by a Hedera JSON-RPC relay to eth_sendRawTransaction, as ethers
  * reports it, or null for anything else. The relay answers with a JSON-RPC error object when it turns a
- * transaction away before submitting it (too little balance, a nonce already used or not yet due, a gas
- * price under its minimum) and with code -32003 "Transaction rejected: <status>" when the consensus node
- * refused it before it ran. A timeout, a dropped connection, a server error page or an internal error of
- * the relay is not a refusal.
+ * transaction away before submitting it (too little balance, a nonce not yet due, a gas price under its
+ * minimum) and with code -32003 "Transaction rejected: <status>" when the consensus node refused it before
+ * it ran; only the statuses in NEVER_RAN count from the node. A nonce already used is not a refusal: an
+ * earlier copy of the same transaction may be the one that used it. A duplicate, a busy node, a timeout, a
+ * dropped connection, a server error page or an internal error of the relay is not a refusal either.
  */
 export function relayPrecheckRefusal(err: unknown): string | null {
   if (typeof err !== 'object' || err === null) return null;
@@ -53,8 +54,9 @@ export function relayPrecheckRefusal(err: unknown): string | null {
   if (!rpc || typeof rpc.code !== 'number' || typeof rpc.message !== 'string') return null;
   const message = rpc.message;
   if (rpc.code === -32000 && /^Insufficient funds for transfer$/.test(message)) return message;
-  if (rpc.code === -32000 && /^Nonce too (low|high)\. /.test(message)) return message;
+  if (rpc.code === -32000 && /^Nonce too high\. /.test(message)) return message;
   if (rpc.code === -32009 && /^Gas price '.*' is below configured minimum gas price/.test(message)) return message;
-  if (rpc.code === -32003 && /^Transaction rejected: /.test(message)) return message;
+  const status = rpc.code === -32003 ? /^Transaction rejected: ([A-Z_]+)\b/.exec(message)?.[1] : undefined;
+  if (status !== undefined && NEVER_RAN.has(status)) return message;
   return null;
 }

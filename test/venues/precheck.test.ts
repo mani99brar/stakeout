@@ -32,8 +32,13 @@ describe('a refusal at precheck', () => {
 
   it('is read from the relay only for the errors it returns before submitting, or for a node refusal it passes on', () => {
     expect(relayPrecheckRefusal(relayError(-32000, 'Insufficient funds for transfer'))).toBe('Insufficient funds for transfer');
-    expect(relayPrecheckRefusal(relayError(-32000, 'Nonce too low. Provided nonce: 3, current nonce: 4'))).toMatch(/^Nonce too low/);
+    expect(relayPrecheckRefusal(relayError(-32000, 'Nonce too high. Provided nonce: 5, current nonce: 4'))).toMatch(/^Nonce too high/);
     expect(relayPrecheckRefusal(relayError(-32003, 'Transaction rejected: INSUFFICIENT_PAYER_BALANCE'))).toMatch(/INSUFFICIENT_PAYER_BALANCE/);
+    // A used nonce or a duplicate may mean an earlier copy of this very transaction went through.
+    expect(relayPrecheckRefusal(relayError(-32000, 'Nonce too low. Provided nonce: 3, current nonce: 4'))).toBeNull();
+    expect(relayPrecheckRefusal(relayError(-32003, 'Transaction rejected: DUPLICATE_TRANSACTION'))).toBeNull();
+    expect(relayPrecheckRefusal(relayError(-32003, 'Transaction rejected: BUSY'))).toBeNull();
+    expect(relayPrecheckRefusal(relayError(-32003, 'Transaction rejected: INSUFFICIENT_PAYER_BALANCE_X'))).toBeNull();
     expect(relayPrecheckRefusal(relayError(-32009, "Gas price '1' is below configured minimum gas price '710000000000'"))).toMatch(/below configured minimum/);
     // A timeout, an internal error of the relay, a server error page: the fate is unknown.
     expect(relayPrecheckRefusal(relayError(-32010, 'Request timeout. Please try again.'))).toBeNull();
