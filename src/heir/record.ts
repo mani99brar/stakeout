@@ -19,8 +19,9 @@
 //     ahead, the STAY is a miss; otherwise it was right.
 //   - `savedUsd` always reads the same way: what the call did better than the other choice, in dollars.
 //     Negative means the call cost money (a false alarm's lost fees and fees paid, a miss's loss).
-// Left out, and counted as left out, wherever the record cannot say: a drill (it answered a labelled
-// rehearsal finding, not the market), a RE-ENTER (the book after an entry is not kept), a LEAVE or PARTIAL
+// Drills: on a test network a call made in a drill round is scored like any other and marked as a drill, so
+// the writer can tell that it answered a labelled rehearsal finding; on the main network it is left out.
+// Left out, and counted as left out, wherever the record cannot say: a drill on the main network, a RE-ENTER (the book after an entry is not kept), a LEAVE or PARTIAL
 // under which no exit went through, a STAY with nothing placed, a call with no book kept, several exits under
 // one call, and a call whose stretch of the price series has a gap or cannot be valued.
 import { SCREEN_MODELS } from '../brain/settings.js';
@@ -52,6 +53,7 @@ export interface RecordInput {
   now: string;
   scoreAfterMs?: number; // default LIMITS.heirScoreAfterMs
   screenModels?: readonly string[];
+  scoreDrills?: boolean; // true on a test network only: a drill round's calls are scored and marked as drills
 }
 
 export interface BuiltRecord {
@@ -85,7 +87,7 @@ function stretch(series: readonly SeriesPoint[], at: string, scoreAfterMs: numbe
 }
 
 /** The book with one placement taken out at the first point: a pool's tokens held, a held token sold for dollars. */
-function takenOut(book: Book, venueId: string, point: SeriesPoint, tokens: TokenTable, dollarToken: string): Book {
+export function takenOut(book: Book, venueId: string, point: SeriesPoint, tokens: TokenTable, dollarToken: string): Book {
   const placement = book.placements.find((p) => p.venueId === venueId)!;
   const rest = book.placements.filter((p) => p !== placement);
   if (placement.kind === 'pool') return { placements: rest, idle: [...book.idle, ...placementTokens(placement, point)] };
@@ -110,8 +112,8 @@ export function buildTrackRecord(input: RecordInput): BuiltRecord {
   const pending: number[] = [];
   for (const { call, ref } of mine) {
     const out = (why: string): void => void leftOut.push({ seq: call.seq, why });
-    if (call.drill === true) {
-      out('a drill: it answered a labelled rehearsal finding, not the market');
+    if (call.drill === true && input.scoreDrills !== true) {
+      out('a drill on the main network: it answered a labelled rehearsal finding, not the market');
       continue;
     }
     if (call.word === 'RE-ENTER') {
@@ -157,17 +159,17 @@ export function buildTrackRecord(input: RecordInput): BuiltRecord {
     }
 
     try {
-      const evidence = [{ what: `call #${call.seq} on the public log`, url: ref.url }];
+      const evidence = [{ what: `call #${call.seq} on the public log`, url: ref.url }, ...call.evidence];
       if (book.kind === 'exit') {
         const m = scoreMove({ before: book.before, after: book.after!, series: span, tokens: input.tokens, costUsd: book.costUsd });
         const savedUsd = round4(m.savedUsd);
         outcomes.push({
           call,
-          result: savedUsd > 0 ? 'right' : 'false-alarm',
+          result: m.savedUsd > 0 ? 'right' : 'false-alarm', // on the figure before rounding, so the sign decides
           savedUsd,
           note:
             `${m.hours.toFixed(1)} hours after it, the book as the exit left it was worth ${usd(m.actualUsd)} and the same book left alone ${usd(m.ghostUsd)}; ` +
-            `after ${usd(m.costUsd)} in fees the exit ${savedUsd > 0 ? 'saved' : 'cost'} ${usd(Math.abs(savedUsd))}.` +
+            `after ${usd(m.costUsd)} in fees the exit ${m.savedUsd > 0 ? 'saved' : 'cost'} ${usd(Math.abs(savedUsd))}.` +
             (m.feesKnown ? '' : ' Pool fees the position would have earned are not counted (the price record holds no fee counters).'),
           evidence,
         });
@@ -181,7 +183,7 @@ export function buildTrackRecord(input: RecordInput): BuiltRecord {
           savedUsd,
           note:
             `${m.hours.toFixed(1)} hours after it, the position left in place stood at ${usd(m.ghostUsd)} for the whole book, against ${usd(m.actualUsd)} had it been taken out, ` +
-            `and leaving would have cost about ${usd(m.costUsd)}; staying ${savedUsd >= 0 ? 'did better by' : 'lost'} ${usd(Math.abs(savedUsd))}.` +
+            `and leaving would have cost about ${usd(m.costUsd)}; staying ${m.savedUsd > 0 ? 'lost' : 'did better by'} ${usd(Math.abs(savedUsd))}.` +
             (m.feesKnown ? '' : ' Pool fees the position earned are not counted (the price record holds no fee counters).'),
           evidence,
         });
@@ -191,9 +193,10 @@ export function buildTrackRecord(input: RecordInput): BuiltRecord {
     }
   }
 
-  const from = mine[0]?.call.at ?? input.now;
+  // The period is that of the calls the record scored: the first and the last of them.
+  const times = outcomes.map((o) => o.call.at).sort();
   return {
-    record: { from: from < input.now ? from : input.now, to: input.now, outcomes },
+    record: { from: times[0] ?? input.now, to: times.at(-1) ?? input.now, outcomes },
     leftOut,
     pending,
     fingerprint: hashOf(outcomes.map((o) => ({ seq: o.call.seq, result: o.result }))),

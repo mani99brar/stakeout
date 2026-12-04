@@ -1,6 +1,8 @@
 // The live version's record: which calls count, when each is scored, and which way the dollars point.
 import { describe, expect, it } from 'vitest';
 import { buildTrackRecord, type KeptBook } from '../../src/heir/record.js';
+import { writerPrompt } from '../../src/heir/writer.js';
+import { live as PARENT } from './fakes.js';
 import type { Book } from '../../src/score/book.js';
 import type { BrainConfig, Call, PublishedCall } from '../../src/types.js';
 import { HOLD, USDC, WHBAR, point, tokens } from '../score/fixtures.js';
@@ -122,6 +124,16 @@ describe('the record of the live version', () => {
     expect(r.record.outcomes).toEqual([]);
     expect(r.leftOut.map((l) => l.seq)).toEqual([drill, enter, leaveNothing, stayEmpty, gap, twice].map((c) => c.call.seq));
     expect(r.leftOut.map((l) => l.why).join('\n')).toMatch(/drill[\s\S]*entry[\s\S]*no exit[\s\S]*nothing was placed[\s\S]*no point at the call[\s\S]*several exits/);
+  });
+
+  it('scores a drill round\'s call on a test network, marked as a drill with its references in what the writer reads', () => {
+    const drill = call('LEAVE', { drill: true, evidence: [{ what: 'a labelled drill finding', url: 'https://hashscan.io/testnet/topic/0.0.9001/message/1' }] });
+    const r = buildTrackRecord({ live: LIVE, calls: [drill], books: [exitBook(drill.call.seq)], series: falling, tokens, dollarToken: USDC, now: at(65), scoreDrills: true });
+    expect(r.record.outcomes.map((o) => o.call.seq)).toEqual([drill.call.seq]);
+    expect(r.record.from).toBe(T);
+    const line = writerPrompt({ parent: PARENT, record: r.record, policy: 'policy' }).split('\n').find((l) => l.includes('"drill":true'))!;
+    expect(line).toContain(drill.ref.url);
+    expect(line).toContain('https://hashscan.io/testnet/topic/0.0.9001/message/1');
   });
 
   it('takes a book only for the call it was kept at: the same number at another time is another call', () => {
