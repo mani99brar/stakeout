@@ -12,11 +12,11 @@ import { idFromLongZero, type Mirror, type MirrorToken } from '../watch/mirror.j
 import { allowedSources, isNegative, itemsAbout, tidy, type OffchainItem, type OffchainSource } from '../watch/offchain.js';
 import { isDollarToken, knownToken, SAUCERSWAP_V2 } from '../watch/registry.js';
 import type { DayBar, Saucer, SaucerTokenInfo } from '../watch/saucerswap.js';
-import { hacksFor, networkHacks, protocolsForToken, type DefiLlama, type LlamaHack, type LlamaProtocol } from '../watch/sources/defillama.js';
-import { isOpen, readStatus, type StatusIncident } from '../watch/status.js';
+import { HACKS_URL, hacksFor, networkHacks, PROTOCOLS_URL, protocolsForToken, type DefiLlama, type LlamaHack, type LlamaProtocol } from '../watch/sources/defillama.js';
+import { isOpen, readStatus, STATUS_PAGE, type StatusIncident } from '../watch/status.js';
 import type { TalkTarget } from '../watch/talk.js';
 import { targetFor, type WatchTarget } from '../watch/watcher.js';
-import { KEY_ROLES, type ContractFacts, type HolderFacts, type KeyRole, type PoolFacts, type TalkFacts, type TokenFacts, type VenueFacts } from './facts.js';
+import { KEY_ROLES, type ContractFacts, type HeldInput, type HolderFacts, type KeyRole, type PoolFacts, type TalkFacts, type TokenFacts, type VenueFacts } from './facts.js';
 
 export interface Readers {
   mirror: Mirror;
@@ -57,6 +57,8 @@ const TOKEN_KEY_FIELD: Record<KeyRole, keyof MirrorToken> = {
 class Collector {
   private readonly contracts = new Map<string, Promise<ContractFacts>>();
   readonly gaps: string[] = [];
+  /** The exchange and price URLs this venue's read asked for, with what each one is in plain words. */
+  readonly asked = new Map<string, string>();
 
   constructor(private readonly r: Readers) {}
 
@@ -171,11 +173,14 @@ class Collector {
     };
     if (listed && Number.isFinite(listed.priceUsd) && listed.priceUsd > 0) facts.priceUsd = listed.priceUsd;
     if (dollar && onMainnet) {
+      this.asked.set(llama.priceUrl([id]), `the reference price of ${facts.symbol}`);
       try {
         const ref = (await llama.hederaPrices([id])).get(id);
         if (ref && ref.confidence >= 0.9) facts.refPrice = { priceUsd: ref.price, url: llama.priceUrl([id]), at: ref.at };
       } catch {
-        // no outside reference this time: the exchange's own price is used and said so
+        // No outside reference this time. The exchange's own price is used, and the profile says
+        // the reference was not read, which is not the same as there being none.
+        facts.refPriceUnread = true;
       }
     }
     if (known?.redemption) {
@@ -189,6 +194,7 @@ class Collector {
     if (wantDaily) {
       // The link is kept even when the read fails, so a factor that says "no history" still shows where it looked.
       facts.dailyUrl = saucer.tokenDailyUrl(id, 32);
+      this.asked.set(facts.dailyUrl, `the daily prices of ${facts.symbol}`);
       try {
         facts.daily = await saucer.tokenDaily(id, 32);
       } catch (err) {
@@ -233,6 +239,7 @@ class Collector {
     }
 
     let daily: DayBar[] = [];
+    this.asked.set(saucer.poolDailyUrl(listed.id, 32), 'the pool\'s daily volume and liquidity');
     try {
       daily = await saucer.poolDaily(listed.id, 32);
     } catch (err) {
@@ -330,6 +337,33 @@ async function readTalk(r: Readers, words: string[], protocols: LlamaProtocol[],
   };
 }
 
+const agoWords = (ms: number): string => (ms < 90 * 60_000 ? `${Math.max(1, Math.round(ms / 60_000))} minutes` : `${(ms / 3_600_000).toFixed(1)} hours`);
+
+/**
+ * The inputs of this venue's read that are standing in from an earlier answer because their
+ * source could not be read. Answers held for other venues (another pool's history) are left out.
+ */
+function heldInputs(r: Readers, asked: Map<string, string>, nowMs: number): HeldInput[] {
+  const out = new Map<string, HeldInput>();
+  for (const http of new Set([r.mirror.http, r.saucer.http, r.llama.http])) {
+    for (const h of http.heldNow()) {
+      let what = asked.get(h.url);
+      if (what === undefined) {
+        if (h.url.startsWith(r.saucer.base) || h.url.startsWith('https://coins.llama.fi/')) continue; // another venue's
+        if (h.url.startsWith(r.mirror.base)) what = 'records from the mirror node';
+        else if (h.url === HACKS_URL) what = 'DefiLlama\'s hacks list';
+        else if (h.url === PROTOCOLS_URL) what = 'DefiLlama\'s protocol list';
+        else if (h.url.startsWith(STATUS_PAGE)) what = 'the status page';
+        else if (h.url.startsWith('https://api.llama.fi/')) continue;
+        else what = 'a news feed';
+      }
+      const before = out.get(what);
+      if (!before || h.fetchedAt < Date.parse(before.readAt)) out.set(what, { what: `${what} (read ${agoWords(nowMs - h.fetchedAt)} ago)`, readAt: new Date(h.fetchedAt).toISOString(), why: h.why });
+    }
+  }
+  return [...out.values()].sort((a, b) => a.what.localeCompare(b.what));
+}
+
 /** Reads everything a profile of this venue is scored from. */
 export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFacts> {
   const parsed = parseVenueId(venue.id);
@@ -370,6 +404,8 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
       throw new Error(`venue ${venue.id} lists ${venue.tokens.join(' and ')}, but pool ${venue.contract} trades ${listedPool.tokenA.id} and ${listedPool.tokenB.id}`);
     }
   }
+  c.asked.set(r.saucer.poolsUrl(), 'the exchange\'s pool list');
+  c.asked.set(r.saucer.tokensUrl(), 'the exchange\'s token prices');
   const listed = new Map((await r.saucer.tokens()).map((t) => [t.id, t] as const));
   const tokens: TokenFacts[] = [];
   for (const id of venue.tokens) tokens.push(await c.token(id, listed.get(id), protocols, !isPool || !isDollarToken(venue.network, id)));
@@ -380,6 +416,7 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
   const words = [...new Set([...(isPool ? SAUCERSWAP_V2.talk : []), ...tokens.flatMap((t) => t.talkWords)])];
   const talk = await readTalk(r, words, allProtocols, hacks, nowMs);
   if (llamaDown) talk.sourcesDown = [...talk.sourcesDown, 'defillama-protocols'].sort();
+  const held = heldInputs(r, c.asked, nowMs);
 
   return {
     venue,
@@ -395,6 +432,7 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
         .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0]?.open === true,
     ...(r.positions === undefined ? { stakeUnknown: true } : {}),
     gaps: c.gaps,
+    ...(held.length ? { held } : {}),
   };
 }
 

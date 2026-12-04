@@ -165,5 +165,20 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
     hasStake: false,
     stakeNote: NO_STAKE_NOTE,
   };
-  return { ...profile, weighted, forcedD: blocking, unsure: !blocking && nearCutOff(weighted, thresholds), basis, estimates: { tvlUsd: Math.round(tvl), ...(c7 != null ? { change7dPct: Math.round(c7 * 10) / 10 } : {}) }, sourcesDown: hacksDown ? ['defillama-hacks'] : [] };
+  // A read like this has no finding that waits to be judged, so it is never "unsure"; a score
+  // near a line is noted and nothing more. An unread hacks list makes the read not current.
+  const recoveryOpen = !blocking && unknownRecovery ? [{ id: `recovery-unknown:${p.slug}`, what: `Whether ${p.name} recovered from its exploit is unknown.` }] : [];
+  return {
+    ...profile,
+    weighted,
+    forcedD: blocking,
+    unsure: recoveryOpen.length > 0,
+    ...(recoveryOpen.length ? { needsJudging: recoveryOpen } : {}),
+    nearLine: !blocking && nearCutOff(weighted, thresholds),
+    current: !hacksDown,
+    ...(hacksDown ? { notCurrent: ['source defillama-hacks'] } : {}),
+    basis,
+    estimates: { tvlUsd: Math.round(tvl), ...(c7 != null ? { change7dPct: Math.round(c7 * 10) / 10 } : {}) },
+    sourcesDown: hacksDown ? ['defillama-hacks'] : [],
+  };
 }

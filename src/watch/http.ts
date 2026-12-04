@@ -119,6 +119,11 @@ export class Http {
     if (this.cacheDir) mkdirSync(this.cacheDir, { recursive: true });
   }
 
+  /** The time by this reader's own clock, so that code built on it keeps one clock. */
+  clock(): number {
+    return this.now();
+  }
+
   ruleFor(url: string): HostRule {
     const host = new URL(url).hostname;
     for (const [suffix, rule] of this.rules) if (host === suffix || host.endsWith(`.${suffix}`) || host.endsWith(suffix)) return rule;

@@ -46,13 +46,14 @@ export class DefiLlama {
   // The lists are large; parse each at most once every ten minutes per reader.
   private list<T>(url: string, ttlMs: number, shape: (row: T) => T): Promise<T[]> {
     const hit = this.parsed.get(url);
-    if (hit && Date.now() - hit.at < 10 * 60_000) return hit.rows as Promise<T[]>;
+    const now = this.http.clock();
+    if (hit && now - hit.at < 10 * 60_000) return hit.rows as Promise<T[]>;
     // An error object served with status 200 is not an empty list: it is a list that was not read.
     const rows = this.http.getJson<T[]>(url, { ttlMs }).then((all) => {
       if (!Array.isArray(all)) throw new Error(`${url} did not answer with a list`);
       return all.map(shape);
     });
-    this.parsed.set(url, { at: Date.now(), rows });
+    this.parsed.set(url, { at: now, rows });
     rows.catch(() => this.parsed.delete(url));
     return rows;
   }

@@ -1,6 +1,9 @@
 // profile() end to end against a stand-in for the mirror node, SaucerSwap's API, DefiLlama,
 // the news feeds and the status page. The stand-in answers 404 for anything it does not know
 // and 400 for a contract call that reverts, as the real services do.
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { id as keccak } from 'ethers';
 import { describe, expect, it } from 'vitest';
 import { longZero } from '../../src/config.js';
@@ -212,6 +215,91 @@ describe('profile of a dollar-to-dollar pool', () => {
     expect(watchTargetFor(facts)).toMatchObject({ poolAccount: POOL, tokens: [USDC, USDT0] });
     expect(watchTargetFor(facts).contracts.sort()).toEqual([POOL, SAFE, OFT, '0.0.3946833'].sort());
     expect(talkTargetFor(facts)).toEqual({ venueId: venue.id, words: ['saucerswap', 'usdt0'], protocolIds: ['5966'] });
+  });
+});
+
+describe('a source that goes down', () => {
+  // Any host named here answers 503, as a server that is down or over its limit does.
+  function world(): { net: ReturnType<typeof fakeNet>; down: Set<string> } {
+    const down = new Set<string>();
+    const outage: Route = (url) => ([...down].some((host) => url.hostname.endsWith(host)) ? new Response('unavailable', { status: 503 }) : undefined);
+    return { net: fakeNet([outage, ...routes()]), down };
+  }
+  const HOUR = 60 * 60_000;
+
+  it('keeps the scores where they were while the last good answers stand in, and says which', async () => {
+    const { net, down } = world();
+    const readers = makeReaders('mainnet', { http: net.http, now: () => net.clock.now });
+    const venue = findVenue(await discoverVenues(readers.saucer), POOL)!;
+    const before = await profile(venue, readers);
+    expect(before.current).toBe(true);
+    expect(before.held).toBeUndefined();
+
+    down.add('saucerswap.finance');
+    down.add('llama.fi');
+    net.clock.now += 2 * HOUR; // every reuse time of those two has passed (the protocol list's 6 hours aside)
+    const during = await profile(venue, readers);
+    expect(during.scores).toEqual(before.scores);
+    expect(during.weighted).toBe(before.weighted);
+    expect(during.grade).toBe(before.grade);
+    expect(during.current).toBe(true);
+    expect(during.sourcesDown).toEqual([]);
+    expect(during.held!.map((h) => h.what)).toEqual([
+      'DefiLlama\'s hacks list (read 2.0 hours ago)',
+      'the exchange\'s pool list (read 2.0 hours ago)',
+      'the exchange\'s token prices (read 2.0 hours ago)',
+      'the pool\'s daily volume and liquidity (read 2.0 hours ago)',
+      'the reference price of USDC (read 2.0 hours ago)',
+      'the reference price of USDT0 (read 2.0 hours ago)',
+    ]);
+    expect(during.summary).toContain('Held from an earlier read because the source could not be read now');
+
+    // Back up: nothing is held any more.
+    down.clear();
+    net.clock.now += 10 * 60_000;
+    const after = await profile(venue, readers);
+    expect(after.held).toBeUndefined();
+    expect(after.scores).toEqual(before.scores);
+  });
+
+  it('marks the profile as not current when nothing can stand in, instead of passing the cautious guess off as a score', async () => {
+    // A cold cache with DefiLlama down: no hacks list, no protocol list, no reference prices.
+    const cold = world();
+    cold.down.add('llama.fi');
+    const readers = makeReaders('mainnet', { http: cold.net.http, now: () => cold.net.clock.now });
+    const venue = findVenue(await discoverVenues(readers.saucer), POOL)!;
+    const p = await profile(venue, readers);
+    expect(p.current).toBe(false);
+    expect(p.notCurrent).toEqual(['source defillama-hacks', 'source defillama-protocols', 'the outside reference price of USDC', 'the outside reference price of USDT0']);
+    const good = (await run()).profile;
+    expect(p.scores.security).toBeLessThan(good.scores.security); // the caution is still applied
+    expect(p.summary).toContain('Not current: 4 inputs could not be read');
+
+    // A warm cache whose kept answers have run out: SaucerSwap's history is kept 6 hours.
+    const warm = world();
+    const r2 = makeReaders('mainnet', { http: warm.net.http, now: () => warm.net.clock.now });
+    const first = await profile(venue, r2);
+    warm.down.add('saucerswap.finance');
+    warm.net.clock.now += 7 * HOUR;
+    await expect(profile(venue, r2)).rejects.toThrow(); // not even the pool list: no profile is better than an invented one
+    expect(first.current).toBe(true);
+  });
+
+  it('scores the same from a cold cache, a warm memory and a warm disk', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stakeout-profile-cache-'));
+    const print = (p: Awaited<ReturnType<typeof profile>>): string => JSON.stringify({ scores: p.scores, weighted: p.weighted, grade: p.grade, estimates: p.estimates, basis: p.basis });
+    const a = fakeNet(routes(), { cacheDir: dir });
+    const readersA = makeReaders('mainnet', { http: a.http, now: () => a.clock.now });
+    const venue = findVenue(await discoverVenues(readersA.saucer), POOL)!;
+    const cold = await profile(venue, readersA);
+    a.clock.now += 4 * 60_000;
+    const warmMemory = await profile(venue, readersA);
+    const b = fakeNet(routes(), { cacheDir: dir, startAt: a.clock.now });
+    const warmDisk = await profile(venue, makeReaders('mainnet', { http: b.http, now: () => b.clock.now }));
+    expect(print(warmMemory)).toBe(print(cold));
+    expect(print(warmDisk)).toBe(print(cold));
+    // The warm runs asked the servers only for what had passed its reuse time.
+    expect(b.calls.length).toBeLessThan(a.calls.length);
   });
 });
 

@@ -50,6 +50,8 @@ export interface TokenFacts {
   priceUsd?: number; // from the exchange's own pools; absent when it gave none
   priceUrl: string;
   refPrice?: { priceUsd: number; url: string; at: string }; // an outside reference price, when one exists
+  /** True when the reference price was asked for and the source could not be read: no reference is then not the same as none existing. */
+  refPriceUnread?: boolean;
   redemption?: { rate: number; contract: string; url: string }; // staked tokens: HBAR paid per token on redemption
   daily: DayBar[]; // finished days, oldest first (close in dollars)
   dailyUrl?: string;
@@ -83,6 +85,13 @@ export interface TalkFacts {
   sourcesDown: string[]; // sources that could not be read this time
 }
 
+/** An input taken from an earlier read because its source could not be read this time. */
+export interface HeldInput {
+  what: string; // plain words, for example "the pool's daily volume and liquidity"
+  readAt: string; // when the source last gave it
+  why: string; // what went wrong with the newer read
+}
+
 export interface VenueFacts {
   venue: VenueRef;
   at: string;
@@ -93,4 +102,6 @@ export interface VenueFacts {
   hasStake: boolean;
   stakeUnknown?: boolean; // true when the caller gave no positions: hasStake is then "not checked", not "none"
   gaps: string[]; // on-chain reads that failed; each one is scored with caution and said out loud
+  /** Inputs standing in from an earlier read, each within its source's stated keep time. Absent means none. */
+  held?: HeldInput[];
 }
