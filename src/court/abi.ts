@@ -20,7 +20,7 @@ export const LEASH_DISPUTE_ABI = [
   'function externalDisputeId(string requestId) view returns (uint256)',
   'function cases(uint256) view returns (address challenger, uint8 outcome, uint64 filedAt, uint64 ruledAt, uint256 bond, uint256 deposit, uint256 arbitrationFee, uint256 ruling, uint256 templateId, bytes32 requestKey, string requestId)',
   'function postBond() payable',
-  'function challenge(string requestId, string requestUrl, string promiseText, string evidence) payable returns (uint256 disputeId)',
+  'function challenge((string requestId, string messageNumber, string messageTime, string promiseText, string inForceAt, string deadline, string evidence) f) payable returns (uint256 disputeId)',
   'function withdraw()',
   'event DisputeRequest(address indexed _arbitrator, uint256 indexed _arbitratorDisputeID, uint256 _externalDisputeID, uint256 _templateId, string _templateUri)',
   'event Ruling(address indexed _arbitrator, uint256 indexed _disputeID, uint256 _ruling)',

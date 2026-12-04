@@ -9,8 +9,9 @@ import {IArbitrableV2, IArbitratorV2, IDisputeTemplateRegistry, IEvidenceModule}
 /// The agent asks its owner for wider limits (a "leash request") on a public log, and each request
 /// carries a promise anyone can check. The agent's side keeps a bond in this contract. A challenger
 /// who says the agent broke the promise made in one request files a case here: the filing names the
-/// request, carries the evidence, pays the court's fee and adds a deposit. The court answers one
-/// question: did the agent keep the promise it made in that request?
+/// request and where it sits on the log, quotes the promise, states when the request came into force
+/// and when the promise's window ends, carries the evidence, pays the court's fee and adds a deposit.
+/// The court answers one question: did the agent keep the promise it made in that request?
 ///
 ///   - "Broke its promise" (ruling 2): the bond locked for the case and the deposit go to the challenger.
 ///   - "Kept its promise"  (ruling 1): the deposit goes to the agent's side and the bond is unlocked.
@@ -52,6 +53,19 @@ contract LeashDispute is IArbitrableV2 {
         string requestId; // the request's id on the agent's public log
     }
 
+    /// What a challenger files. Every string but the evidence is placed in the case page, so each has
+    /// a fixed shape the contract checks. Jurors are told that all of it is the challenger's account
+    /// and that the agent's public log governs wherever the two differ.
+    struct Filing {
+        string requestId; // the request's id on the agent's public log
+        string messageNumber; // sequence number of the request's message on the governance topic, e.g. "3"
+        string messageTime; // that message's consensus timestamp, seconds.nanoseconds, e.g. "1796342279.373162104"
+        string promiseText; // the promise, quoted from that message
+        string inForceAt; // when the request came into force, e.g. "2026-12-03T23:58:11.036870747Z"
+        string deadline; // when the promise's window ends, in the same form
+        string evidence; // JSON for the court's evidence module: {"name": ..., "description": ...}
+    }
+
     struct Request {
         RequestState state;
         uint256 disputeId; // the latest case about this request (meaningful once state != Open or after a refusal)
@@ -64,9 +78,12 @@ contract LeashDispute is IArbitrableV2 {
     uint256 public constant RULING_BROKE = 2;
 
     uint256 public constant MAX_REQUEST_ID_BYTES = 64;
-    uint256 public constant MAX_REQUEST_URL_BYTES = 256;
+    uint256 public constant MAX_MESSAGE_NUMBER_BYTES = 20;
     uint256 public constant MAX_PROMISE_BYTES = 1024;
     uint256 public constant MAX_EVIDENCE_BYTES = 8192;
+    /// A time on the case page is always written the same way, to the nanosecond, in UTC:
+    /// "2026-12-03T23:58:11.036870747Z". Two times in this form compare as text.
+    uint256 public constant TIME_BYTES = 30;
 
     /// The court reads arbitrator extra data as three 32-byte words: court id, number of jurors,
     /// dispute kit id. Anything shorter than 64 bytes silently falls back to the general court.
@@ -91,9 +108,10 @@ contract LeashDispute is IArbitrableV2 {
     uint256 public immutable bondWithdrawalDelay;
 
     bytes public arbitratorExtraData;
-    /// The dispute template is templatePart[0] + requestId + templatePart[1] + requestUrl +
-    /// templatePart[2] + promiseText + templatePart[3]. The parts are fixed text; only the three fields vary.
-    string[4] public templatePart;
+    /// The dispute template is the seven parts with the six fields of a filing between them, in the
+    /// order requestId, messageNumber, messageTime, promiseText, inForceAt, deadline. The parts are
+    /// fixed text: the rules a juror decides by cannot be changed by whoever files.
+    string[7] public templatePart;
     string public templateDataMappings;
 
     // ---------- state ----------
@@ -130,8 +148,8 @@ contract LeashDispute is IArbitrableV2 {
         uint256 templateId,
         uint256 arbitrationFee
     );
-    /// The words of a filing, kept on record beside the case: the link, the quoted promise, the evidence.
-    event FilingText(uint256 indexed disputeId, string requestUrl, string promiseText, string evidence);
+    /// The words of a filing, kept on record beside the case.
+    event FilingText(uint256 indexed disputeId, Filing filing);
     event CaseSettled(
         uint256 indexed disputeId, bytes32 indexed requestKey, Outcome outcome, uint256 toChallenger, uint256 toAgentSide
     );
@@ -151,7 +169,8 @@ contract LeashDispute is IArbitrableV2 {
     error AnnouncementLapsed(uint256 lapsedAt);
     error BondTooLow(uint256 freeBond, uint256 needed);
     error Underpaid(uint256 sent, uint256 needed);
-    /// field: 1 request id, 2 request url, 3 promise, 4 evidence.
+    /// field: 1 request id, 2 message number, 3 promise, 4 evidence, 5 message time, 6 in-force time,
+    /// 7 deadline (malformed, or not later than the in-force time).
     error BadField(uint8 field);
     error DisputeIdReused();
     error NothingAnnounced();
@@ -185,7 +204,7 @@ contract LeashDispute is IArbitrableV2 {
         uint256 _bondPerCase,
         uint256 _challengerDeposit,
         uint256 _bondWithdrawalDelay,
-        string[4] memory _templatePart,
+        string[7] memory _templatePart,
         string memory _templateDataMappings
     ) {
         if (
@@ -244,38 +263,38 @@ contract LeashDispute is IArbitrableV2 {
     // ---------- filing ----------
 
     /// @notice Files a case: did the agent keep the promise it made in this leash request?
-    /// @param requestId The request's id on the agent's public log.
-    /// @param requestUrl A link to the public record of the request (https only).
-    /// @param promiseText The promise, quoted from that record. Jurors check the quote against the record.
-    /// @param evidence The challenger's evidence, as the JSON the court's evidence module expects
-    ///        ({"name": ..., "description": ...}), with links to public records.
+    /// @param f The filing: see Filing. The promise is quoted from the request's message on the agent's
+    ///        public log, and jurors check every field against that log.
     /// @dev Send at least arbitrationCost + challengerDeposit (see filingCost). Exactly the court's fee
     ///      is forwarded to the court; anything above what is needed is credited back for withdraw().
     /// @return disputeId The court's id for the new dispute.
-    function challenge(
-        string calldata requestId,
-        string calldata requestUrl,
-        string calldata promiseText,
-        string calldata evidence
-    ) external payable nonReentrant returns (uint256 disputeId) {
-        _checkField(requestId, MAX_REQUEST_ID_BYTES, false, 1);
-        _checkField(requestUrl, MAX_REQUEST_URL_BYTES, false, 2);
-        if (!_startsWithHttps(requestUrl)) revert BadField(2);
-        _checkField(promiseText, MAX_PROMISE_BYTES, true, 3);
-        if (bytes(evidence).length == 0 || bytes(evidence).length > MAX_EVIDENCE_BYTES) revert BadField(4);
+    function challenge(Filing calldata f) external payable nonReentrant returns (uint256 disputeId) {
+        _checkFiling(f);
 
-        bytes32 key = keccak256(bytes(requestId));
+        bytes32 key = keccak256(bytes(f.requestId));
         uint256 fee = _takeFiling(key);
-        uint256 templateId = _registerTemplate(requestId, requestUrl, promiseText);
+        uint256 templateId = _registerTemplate(f);
 
         // Exactly the fee, never msg.value: the court turns every extra wei into extra jurors.
         disputeId = arbitrator.createDispute{value: fee}(NUMBER_OF_CHOICES, arbitratorExtraData);
-        _recordCase(disputeId, key, requestId, templateId, fee);
+        _recordCase(disputeId, key, f.requestId, templateId, fee);
 
         uint256 externalId = _externalDisputeId(key);
         emit DisputeRequest(arbitrator, disputeId, externalId, templateId, "");
-        evidenceModule.submitEvidence(externalId, evidence);
-        emit FilingText(disputeId, requestUrl, promiseText, evidence);
+        evidenceModule.submitEvidence(externalId, f.evidence);
+        emit FilingText(disputeId, f);
+    }
+
+    function _checkFiling(Filing calldata f) private pure {
+        _checkField(f.requestId, MAX_REQUEST_ID_BYTES, false, 1);
+        if (!_isMessageNumber(bytes(f.messageNumber))) revert BadField(2);
+        _checkField(f.promiseText, MAX_PROMISE_BYTES, true, 3);
+        if (bytes(f.evidence).length == 0 || bytes(f.evidence).length > MAX_EVIDENCE_BYTES) revert BadField(4);
+        if (!_isConsensusTime(bytes(f.messageTime))) revert BadField(5);
+        if (!_isTime(bytes(f.inForceAt))) revert BadField(6);
+        if (!_isTime(bytes(f.deadline))) revert BadField(7);
+        // Both are 30 bytes in one fixed form, so the later time is the larger text.
+        if (bytes30(bytes(f.deadline)) <= bytes30(bytes(f.inForceAt))) revert BadField(7);
     }
 
     /// Checks that the request can be challenged and the payment covers it, then locks the bond and
@@ -298,17 +317,13 @@ contract LeashDispute is IArbitrableV2 {
         if (msg.value > needed) owed[msg.sender] += msg.value - needed;
     }
 
-    function _registerTemplate(string calldata requestId, string calldata requestUrl, string calldata promiseText)
-        private
-        returns (uint256)
-    {
-        return templateRegistry.setDisputeTemplate(
-            "LeashDispute",
-            string.concat(
-                templatePart[0], requestId, templatePart[1], requestUrl, templatePart[2], promiseText, templatePart[3]
-            ),
-            templateDataMappings
-        );
+    function _registerTemplate(Filing calldata f) private returns (uint256) {
+        // Joined in three steps: one call with all thirteen pieces needs more stack than there is.
+        string memory text =
+            string.concat(templatePart[0], f.requestId, templatePart[1], f.messageNumber, templatePart[2]);
+        text = string.concat(text, f.messageTime, templatePart[3], f.promiseText, templatePart[4]);
+        text = string.concat(text, f.inForceAt, templatePart[5], f.deadline, templatePart[6]);
+        return templateRegistry.setDisputeTemplate("LeashDispute", text, templateDataMappings);
     }
 
     function _recordCase(uint256 disputeId, bytes32 key, string calldata requestId, uint256 templateId, uint256 fee)
@@ -416,7 +431,7 @@ contract LeashDispute is IArbitrableV2 {
         return _externalDisputeId(keccak256(bytes(requestId)));
     }
 
-    /// @notice True if `value` may be used as a request id, request url (both without spaces) or promise text (with spaces).
+    /// @notice True if `value` may be used as a request id (without spaces) or promise text (with spaces).
     function isPlainText(string calldata value, bool allowSpaces) external pure returns (bool) {
         return _isPlainText(bytes(value), allowSpaces);
     }
@@ -432,9 +447,10 @@ contract LeashDispute is IArbitrableV2 {
         if (b.length == 0 || b.length > maxBytes || !_isPlainText(b, allowSpaces)) revert BadField(field);
     }
 
-    /// The three fields are placed inside a JSON string that the court's page first runs through a
+    /// The fields are placed inside a JSON string that the court's page first runs through a
     /// Mustache renderer and then parses. So they may hold printable ASCII only, without the characters
-    /// that could end the string (" and \) or open a Mustache tag ({ and }).
+    /// that could end the string (" and \) or open a Mustache tag ({ and }). The numbers and times of a
+    /// filing have stricter shapes of their own, which pass this rule too.
     function _isPlainText(bytes calldata b, bool allowSpaces) private pure returns (bool) {
         for (uint256 i = 0; i < b.length; i++) {
             bytes1 ch = b[i];
@@ -445,9 +461,50 @@ contract LeashDispute is IArbitrableV2 {
         return true;
     }
 
-    function _startsWithHttps(string calldata value) private pure returns (bool) {
-        bytes calldata b = bytes(value);
-        return b.length > 8 && keccak256(b[0:8]) == keccak256("https://");
+    function _isDigit(bytes1 ch) private pure returns (bool) {
+        return ch >= 0x30 && ch <= 0x39;
+    }
+
+    /// A topic's sequence number: digits only, no leading zero. It ends a link on the case page.
+    function _isMessageNumber(bytes calldata b) private pure returns (bool) {
+        if (b.length == 0 || b.length > MAX_MESSAGE_NUMBER_BYTES || b[0] == 0x30) return false;
+        for (uint256 i = 0; i < b.length; i++) {
+            if (!_isDigit(b[i])) return false;
+        }
+        return true;
+    }
+
+    /// A Hedera consensus timestamp: 1 to 12 digits of seconds, a dot, nine digits of nanoseconds.
+    function _isConsensusTime(bytes calldata b) private pure returns (bool) {
+        if (b.length < 11 || b.length > 22) return false;
+        uint256 dot = b.length - 10;
+        for (uint256 i = 0; i < b.length; i++) {
+            if (i == dot ? b[i] != 0x2e : !_isDigit(b[i])) return false;
+        }
+        return true;
+    }
+
+    /// A UTC time to the nanosecond, "YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ". Only the shape is checked:
+    /// whether the day exists and what the time means is for the jurors, who read it beside the log.
+    function _isTime(bytes calldata b) private pure returns (bool) {
+        if (b.length != TIME_BYTES) return false;
+        for (uint256 i = 0; i < TIME_BYTES; i++) {
+            bytes1 ch = b[i];
+            if (i == 4 || i == 7) {
+                if (ch != 0x2d) return false; // -
+            } else if (i == 10) {
+                if (ch != 0x54) return false; // T
+            } else if (i == 13 || i == 16) {
+                if (ch != 0x3a) return false; // :
+            } else if (i == 19) {
+                if (ch != 0x2e) return false; // .
+            } else if (i == 29) {
+                if (ch != 0x5a) return false; // Z
+            } else if (!_isDigit(ch)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     function _send(address to, uint256 amount) private {
