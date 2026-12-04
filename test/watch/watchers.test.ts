@@ -364,6 +364,27 @@ describe('supply watcher', () => {
     expect((await runWatchers([w], at(15), seen)).signals.map((s) => s.severity)).toEqual(['alarm']);
   });
 
+  it('compares a new watcher\'s first look with a memory kept by an earlier one, as across a restart', async () => {
+    // SAUCE's real record on testnet, then the same record after a mint of 25%.
+    const tp = JSON.parse(readFileSync(new URL('./fixtures/trading-pool.testnet.json', import.meta.url), 'utf8')) as { tokenRecords: Record<string, Record<string, unknown> & { total_supply: string }> };
+    const sauce = tp.tokenRecords['0.0.1183558']!;
+    const minted = ((BigInt(sauce.total_supply) * 5n) / 4n).toString();
+    const held: VenueRef = { id: 'hedera:token:0.0.1183558', chain: 'hedera', network: 'testnet', kind: 'token-holding', name: 'SAUCE token', tokens: ['0.0.1183558'], exposure: 'moving' };
+    const disk: Record<string, { amount: string; at: string }> = {};
+    const memory = { get: (id: string) => (disk[id] ? BigInt(disk[id].amount) : undefined), set: (id: string, v: bigint, at: string) => void (disk[id] = { amount: v.toString(), at }), since: (id: string) => disk[id]?.at };
+    let record = sauce;
+    const net = fakeNet([when(['/tokens/0.0.1183558'], () => record)]);
+    const mirror = new Mirror(net.http, 'testnet');
+    expect(await supplyWatcher(mirror, [targetFor(held)], { memory }).poll(window)).toEqual([]);
+    expect(disk['0.0.1183558']).toEqual({ amount: sauce.total_supply, at: window.until });
+    record = { ...sauce, total_supply: minted };
+    const later = { since: '2026-12-03T13:00:00.000Z', until: '2026-12-03T13:05:00.000Z' };
+    const s = only(await supplyWatcher(mirror, [targetFor(held)], { memory }).poll(later)); // a new watcher, as after a restart
+    expect(s.severity).toBe('alarm');
+    expect(s.summary).toContain(`${sauce.total_supply} -> ${minted}`);
+    expect(s.summary).toContain(`since the look at ${window.until}`);
+  });
+
   it('keeps an alarm it could not deliver: the baseline moves only when the whole poll succeeds', async () => {
     let supply = 1_000_000n;
     let usdcUp = true;

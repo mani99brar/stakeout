@@ -48,6 +48,22 @@ export interface LocalState {
   // Signals that are not routine and that no check which answered has been shown yet, oldest first. They are
   // shown at the next check, and the model is asked at the next round while any wait.
   waitingSignals?: Signal[];
+  // The last look of the watchers that compare two looks, so that a restart loses no change.
+  baselines?: WatchBaselines;
+}
+
+/** What the watchers that compare two looks saw last. Amounts are strings of the token's smallest unit. */
+export interface WatchBaselines {
+  supply?: Record<string, { amount: string; at: string }>; // token id -> total supply
+}
+
+/** The baselines a dry run keeps between runs, in a file of their own. A file that cannot be read starts afresh. */
+export function readBaselinesFile(file: string): WatchBaselines {
+  try {
+    return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as WatchBaselines) : {};
+  } catch {
+    return {};
+  }
 }
 
 export const emptyState = (): LocalState => ({ seenSignals: [], pendingFees: [], bookHbarTinybar: '0', heldVenues: [], heirTried: [], snapBacks: [], markets: {}, exits: [] });
@@ -62,7 +78,7 @@ export function readState(file: string): LocalState {
   }
 }
 
-export function writeState(file: string, state: LocalState | Record<string, SteadyGrade>): void {
+export function writeState(file: string, state: LocalState | Record<string, SteadyGrade> | WatchBaselines): void {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
   writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', 'utf8');

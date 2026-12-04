@@ -55,13 +55,13 @@ import { SaucerV2Adapter } from '../venues/saucer-v2-adapter.js';
 import { TokenHoldingAdapter } from '../venues/token-holding-adapter.js';
 import type { PoolQuote } from '../rules/sale.js';
 import { TxFailed, VenueRefused } from '../venues/ports.js';
-import { allWatchers, nextWindow, runWatchers, SeenSignals, type WatchTarget } from '../watch/index.js';
+import { allWatchers, nextWindow, runWatchers, SeenSignals, type SupplyMemory, type WatchTarget } from '../watch/index.js';
 import { isDollarToken } from '../watch/registry.js';
 import { answerNote, answerRecords, answersFile, appendAnswers } from './answers.js';
 import { drillProfile, loadDrill, type Drill } from './drill.js';
 import { HeirFlow } from './heir-flow.js';
 import { KeyLock, lockFile } from './lock.js';
-import { emptyState, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState } from './local.js';
+import { emptyState, readBaselinesFile, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState, type WatchBaselines } from './local.js';
 import { MarketFlow } from './market-flow.js';
 import { movedMoney, type MirrorTxRow } from './money-tx.js';
 import type { Parts } from './parts.js';
@@ -140,7 +140,7 @@ export class Agent {
   private readonly stateFile: string;
   private readonly steadyFile: string;
   private readonly seen = new SeenSignals();
-  private readonly supply = new Map<string, bigint>();
+  private readonly baselinesFile: string;
   private done: FileDoneLedger | Set<string> | null = null;
   private module: ActionModule | null = null;
   private moduleFor = '';
@@ -160,6 +160,9 @@ export class Agent {
     // another show the letter money would follow rather than a cautious first read each time.
     this.steadyFile = join(parts.dataDir, `steady-grades.${parts.network}.json`);
     if (parts.dryRun) this.state.steadyGrades = readSteadyFile(this.steadyFile);
+    // Likewise the watchers' last looks: a dry run compares with the dry run before it, never with a live run's.
+    this.baselinesFile = join(parts.dataDir, `watch-baselines.dry-run.${parts.network}.json`);
+    if (parts.dryRun) this.state.baselines = readBaselinesFile(this.baselinesFile);
     for (const id of this.state.seenSignals) this.seen.fresh([{ id, at: '', watcher: '', severity: 'routine', summary: '', evidence: [] }]);
     this.market = new MarketFlow(this);
     this.upkeep = new Upkeep(this);
@@ -177,7 +180,10 @@ export class Agent {
 
   save(): void {
     if (!this.parts.dryRun) writeState(this.stateFile, this.state);
-    else if (this.report) writeSteadyFile(this.steadyFile, this.state.steadyGrades ?? {});
+    else if (this.report) {
+      writeSteadyFile(this.steadyFile, this.state.steadyGrades ?? {});
+      writeState(this.baselinesFile, this.state.baselines ?? {});
+    }
   }
 
   private keyLock: KeyLock | null = null;
@@ -404,7 +410,7 @@ export class Agent {
         targets,
         ...(parts.agentAccount ? { ownAccounts: [parts.agentAccount] } : {}),
         paidSources: leash?.paidSources ?? [],
-        supplyMemory: { get: (id) => this.supply.get(id), set: (id, v) => void this.supply.set(id, v) },
+        supplyMemory: this.supplyMemory(),
       });
       const window = nextWindow(this.state.watchedUntil, Date.parse(at));
       const run = await runWatchers(watchers, window, this.seen);
@@ -466,6 +472,16 @@ export class Agent {
     const carried = waiting.filter((s) => !now.has(s.id));
     if (carried.length > 0) this.note(`${carried.length} earlier signal(s) wait to be shown to the model`);
     return carried;
+  }
+
+  /** The supply watcher's memory, kept in the state on disk so that a mint while the agent was stopped is seen. */
+  private supplyMemory(): SupplyMemory {
+    const supply = (): NonNullable<WatchBaselines['supply']> => ((this.state.baselines ??= {}).supply ??= {});
+    return {
+      get: (id) => (supply()[id] === undefined ? undefined : BigInt(supply()[id]!.amount)),
+      set: (id, v, at) => void (supply()[id] = { amount: v.toString(), at }),
+      since: (id) => supply()[id]?.at,
+    };
   }
 
   /** The signals a check that answered was shown wait no more. */
