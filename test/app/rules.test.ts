@@ -48,6 +48,86 @@ describe('the loss stop', () => {
   });
 });
 
+describe('the loss stop over the whole book', () => {
+  /** In the pool, then out again on the model's word: the HBAR that came out stays in the book as capital. */
+  async function outWithHbar(): Promise<Harness> {
+    const h = await entered();
+    h.advance(7 * 3_600_000); // nothing changed for six hours: the model is asked again
+    h.drill('B');
+    h.model({ word: 'LEAVE', kind: 'allocation', reason: 'The fees here do not pay for the risk this week.', evidence: [] });
+    await h.round();
+    expect(h.position().open).toBe(false);
+    expect(BigInt(h.agent.state.bookHbarTinybar)).toBeGreaterThan(0n);
+    return h;
+  }
+
+  it('fires with no position open and sells the HBAR the book holds, keeping the fee reserve', async () => {
+    const h = await outWithHbar();
+    const hbarBefore = h.world.hbarOf(h.account.evm);
+    h.world.setTick(h.poolId, 37524 + 6000); // HBAR falls by about 45%
+    h.drill('B');
+    const report = await h.round();
+    const stop = (await h.calls()).at(-1)!;
+    expect(stop.decidedBy).toEqual({ by: 'rule', rule: 'loss-stop' });
+    expect(stop.venueId).toBe(h.venueId);
+    expect(report.moved.map((r) => r.action).every((a) => a === 'swap')).toBe(true);
+    expect(report.moved.length).toBeGreaterThan(0);
+    expect(h.agent.state.stopSale).toBeUndefined(); // the sale finished
+    expect(BigInt(h.agent.state.bookHbarTinybar)).toBe(0n);
+    // The fee reserve stays: the account still holds at least the reserve.
+    expect(h.world.hbarOf(h.account.evm)).toBeGreaterThanOrEqual(h.parts.tune.feeReserveTinybar);
+    expect(h.world.hbarOf(h.account.evm)).toBeLessThan(hbarBefore);
+    expect(report.notes.join('\n')).toContain("the loss stop's sale is done");
+  });
+
+  it('finishes its sale after a restart when the process stopped half way', async () => {
+    const h = await outWithHbar();
+    h.world.setTick(h.poolId, 37524 + 6000);
+    h.drill('B');
+    // The first slice is refused on the chain: the sale cannot finish in this round.
+    const sender = h.parts.sender!;
+    const real = sender.contractCall.bind(sender);
+    sender.contractCall = async () => {
+      throw new Error('the connection dropped');
+    };
+    await h.round();
+    expect(h.agent.state.stopSale).toBeDefined();
+    sender.contractCall = real;
+
+    h.restart();
+    expect(h.agent.state.stopSale).toBeDefined(); // kept on disk
+    h.drill('B');
+    const report = await h.round();
+    expect(report.moved.some((r) => r.action === 'swap')).toBe(true);
+    expect(h.agent.state.stopSale).toBeUndefined();
+    // It fired once: one shorter leash, and the stop's LEAVE of the first round is not said again for nothing.
+    const leashes = (await h.messages()).flatMap((m) => (m.type === 'leash' && m.leash.exitOnly ? [m.leash] : []));
+    expect(leashes.length).toBe(1);
+  });
+});
+
+describe('exit-only set by something other than the owner', () => {
+  it('takes every placement out as a rule, and puts nothing back in', async () => {
+    const h = await entered();
+    // A cut the agent itself put on the log (as after a ruling against it): exit-only.
+    await h.log.publish({ v: 1, type: 'leash', leash: { ...h.leash, version: 2, exitOnly: true } });
+    h.advance(1000);
+    h.drill('A');
+    const report = await h.round();
+    const leave = (await h.calls()).at(-1)!;
+    expect(leave.word).toBe('LEAVE');
+    expect(leave.decidedBy).toEqual({ by: 'rule', rule: 'leash' });
+    expect(report.moved.map((r) => r.action)).toEqual(['exit']); // no sale: only the loss stop sells
+    expect(h.position().open).toBe(false);
+
+    h.advance(7 * 3_600_000);
+    h.drill('A');
+    const later = await h.round();
+    expect(later.moved).toEqual([]);
+    expect(later.modelCalls).toBe(0);
+  });
+});
+
 describe("the owner's exit-only order", () => {
   it('pulls everything out as a rule and the agent does not go back in', async () => {
     const h = await entered();

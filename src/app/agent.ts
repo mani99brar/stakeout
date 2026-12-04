@@ -283,7 +283,10 @@ export class Agent {
     for (const c of this.record.calls) if (c.call.word === 'RE-ENTER') ids.add(c.call.venueId);
     // And the ones a position was last seen open in, whoever opened it and whatever the leash lists now.
     for (const id of this.state.heldVenues) ids.add(id);
-    if (ids.size === 0) ids.add(`hedera:saucerswap-v2:${NETWORKS[parts.network].saucer.pool}`);
+    // The network's USDC/HBAR pool is where the loss stop sells HBAR: it is read whenever HBAR may need selling
+    // (the book holds some, a sale is under way, or a held token is bought and sold through HBAR).
+    const salePool = `hedera:saucerswap-v2:${NETWORKS[parts.network].saucer.pool}`;
+    if (ids.size === 0 || this.state.stopSale || BigInt(this.state.bookHbarTinybar) > 0n || [...ids].some((id) => id.startsWith('hedera:token:'))) ids.add(salePool);
     const read = await this.venues.read([...ids], parts.agentAccount, at);
     for (const u of read.unreadable) this.note(`venue ${u.venueId} could not be read: ${u.why}`);
     const incomplete = parts.agentAccount ? read.unreadable.filter((u) => !u.unsupported).map((u) => u.venueId) : [];
@@ -436,23 +439,13 @@ export class Agent {
     const decisions: Decision[] = [];
     let stopFired = false;
 
-    // The owner's order: exit-only by the owner's own message means everything comes out.
-    if (leash.exitOnly && s.leashVia === 'exit-only') {
-      for (const p of open) {
-        decisions.push({
-          venueId: p.venueId,
-          word: 'LEAVE',
-          reason: "Plain rule (owner's order): the owner ordered exit-only on the public log. Leaving this venue and staying out until the owner re-arms.",
-          kind: 'owner',
-          evidence: s.gov?.leash ? [{ what: "The owner's order on the public log", url: s.gov.leash.logRef.url }] : [],
-          decidedBy: { by: 'rule', rule: 'owner-order' },
-        });
-      }
-    }
-
-    if (decisions.length === 0 && open.length > 0) {
+    // The loss stop covers the whole book: the placements, and the moving tokens held as capital (the HBAR
+    // that came out of positions). It runs once per arming: after it fired, the leash is exit-only and its
+    // sale goes on round by round until no moving token is left as capital.
+    const stopCause = `loss-stop:${this.upkeep.armed(s).since}`;
+    const stopDone = this.state.snapBacks.includes(stopCause) || this.state.stopSale !== undefined;
+    if (!stopDone && (open.length > 0 || s.bookHbar > 0n)) {
       const armed = this.upkeep.armed(s);
-      const quotes = poolQuotes(s);
       const dollarTokens = [...new Set(s.refs.flatMap((r) => r.tokens))].filter((t) => t !== usdc && isDollarToken(parts.network, t));
       const fired = plainRules({
         // A book with a venue missing from it looks like a loss. The stop is measured on a whole book only.
@@ -463,16 +456,27 @@ export class Agent {
         venues: s.states,
         network: parts.network,
         dollarTokens,
-        pools: quotes,
+        pools: poolQuotes(s),
         idle: s.bookHbar > 0n ? [{ token: NATIVE, amount: s.bookHbar }] : [],
         evidence: open.map((p) => this.venueLink(s, p.venueId)),
         rangeEvidence: Object.fromEntries(open.map((p) => [p.venueId, [this.venueLink(s, p.venueId)]])),
       });
       stopFired = fired.stopFired;
-      decisions.push(...fired.decisions.filter((d) => open.some((p) => p.venueId === d.venueId)));
+      // The stop's LEAVEs name every venue with money in it and every pool its sale goes through; a range
+      // exit only ever names an open position.
+      decisions.push(...(stopFired ? fired.decisions : fired.decisions.filter((d) => open.some((p) => p.venueId === d.venueId))));
     }
 
-    if (decisions.length === 0) {
+    // Exit-only means out, whatever set it: the owner's order, the loss stop or a ruling against the agent.
+    if (leash.exitOnly) {
+      const decided = new Set(decisions.map((d) => d.venueId));
+      for (const p of open) {
+        if (decided.has(p.venueId)) continue;
+        decisions.push(this.exitOnlyLeave(s, p.venueId, stopCause));
+      }
+    }
+
+    if (decisions.length === 0 && !leash.exitOnly) {
       for (const p of open) {
         const profile = s.profiles.find((x) => x.venue.id === p.venueId);
         const listed = leash.allowedVenues.includes(p.venueId);
@@ -529,10 +533,163 @@ export class Agent {
       }
     }
 
-    if (decisions.length === 0) return false;
-    for (const decision of decisions) await this.sayAndAct(s, decision);
+    if (stopFired) {
+      // Kept on disk before anything moves: a stop interrupted half way finishes its sale after a restart, and
+      // an exit that went ahead of a slow log still gets its sale in the next round.
+      this.state.stopSale = { since: this.upkeep.armed(s).since, slicesLeft: LIMITS.stopSaleSlices };
+      this.save();
+    }
+    // Exits of placements first; a LEAVE for a pool the sale goes through, with nothing in it, last.
+    const ordered = [...decisions].sort((a, b) => Number(!open.some((p) => p.venueId === a.venueId)) - Number(!open.some((p) => p.venueId === b.venueId)));
+    for (const decision of ordered) await this.sayAndAct(s, decision);
     if (stopFired) await this.upkeep.afterStop(s);
-    return true;
+    const sold = this.state.stopSale ? await this.stopSale(s) : false;
+    return decisions.length > 0 || sold || leash.exitOnly;
+  }
+
+  /** The LEAVE that exit-only orders for a placement, labelled by what set exit-only. */
+  private exitOnlyLeave(s: Situation, venueId: string, stopCause: string): Decision {
+    const evidence: Evidence[] = s.gov?.leash ? [{ what: 'The leash in force on the public log', url: s.gov.leash.logRef.url }] : [];
+    if (s.leashVia === 'exit-only') {
+      return {
+        venueId,
+        word: 'LEAVE',
+        reason: "Plain rule (owner's order): the owner ordered exit-only on the public log. Leaving this venue and staying out until the owner re-arms.",
+        kind: 'owner',
+        evidence,
+        decidedBy: { by: 'rule', rule: 'owner-order' },
+      };
+    }
+    if (this.state.snapBacks.includes(stopCause) || this.state.stopSale) {
+      return {
+        venueId,
+        word: 'LEAVE',
+        reason: 'Plain rule (loss stop): the loss stop fired and the leash is exit-only. Every placement comes out, and nothing goes in until the owner re-arms. This is a price rule, not a security alarm.',
+        kind: 'price',
+        evidence,
+        decidedBy: { by: 'rule', rule: 'loss-stop' },
+      };
+    }
+    return {
+      venueId,
+      word: 'LEAVE',
+      reason: 'Plain rule (leash): the leash in force is exit-only, after a ruling against the agent or a cut to it. Every placement comes out, and nothing goes in until the owner re-arms.',
+      kind: 'allocation',
+      evidence,
+      decidedBy: { by: 'rule', rule: 'leash' },
+    };
+  }
+
+  /**
+   * The moving tokens the book holds as capital, outside any placement: the HBAR that came out of positions
+   * (never the fee reserve), and any other non-dollar token of a pool read this round that is not an open holding.
+   */
+  private movingCapital(s: Situation): TokenAmount[] {
+    const { usdc, whbar } = NETWORKS[this.parts.network].tokens;
+    const out: TokenAmount[] = s.bookHbar > 0n ? [{ token: NATIVE, amount: s.bookHbar }] : [];
+    const held = new Set(s.positions.filter((p) => p.open).flatMap((p) => (s.refs.find((r) => r.id === p.venueId)?.kind === 'token-holding' ? p.holdings.map((h) => h.token) : [])));
+    const poolTokens = new Set(s.refs.filter((r) => r.kind === 'saucerswap-v2-pool').flatMap((r) => r.tokens));
+    for (const w of s.wallet) {
+      if (w.amount <= 0n || w.token === NATIVE || w.token === whbar || w.token === usdc || held.has(w.token)) continue;
+      if (!poolTokens.has(w.token) || isDollarToken(this.parts.network, w.token)) continue;
+      out.push(w);
+    }
+    return out;
+  }
+
+  /**
+   * The loss stop's sale: every moving token held as capital, sold for USDC in slices, each slice planned
+   * from fresh reads of the wallet and the pool, each with its minimum. It goes on in later rounds until
+   * nothing moving is left. The fee reserve is never sold. True when it moved anything.
+   */
+  private async stopSale(s: Situation): Promise<boolean> {
+    const pending = this.state.stopSale;
+    if (!pending || this.stopping) return false;
+    if (s.incomplete.length > 0) {
+      this.note("the loss stop's sale waits: the book is not whole this round");
+      return false;
+    }
+    let sold = false;
+    for (let round = 0; round < LIMITS.stopSaleSlices + 2; round++) {
+      if (this.parts.agentAccount) await this.refreshWallet(s);
+      const sell = this.movingCapital(s);
+      if (sell.length === 0) {
+        this.state.stopSale = undefined;
+        this.note("the loss stop's sale is done: the book holds no moving token as capital");
+        this.save();
+        return sold;
+      }
+      const pools = await Promise.all(s.adapters.filter((a) => a instanceof SaucerV2Adapter).map((a) => a.poolQuote()));
+      const planned = planStopSales({ network: this.parts.network, wallet: s.wallet, sell, pools, feeReserveTinybar: this.parts.tune.feeReserveTinybar, slices: Math.max(1, pending.slicesLeft) });
+      for (const n of planned.notes) this.note(n);
+      const next = planned.actions[0];
+      if (!next) {
+        if (planned.unsold.length > 0) this.note(`the loss stop could not sell ${planned.unsold.map((u) => `${u.amount} of ${u.token}`).join(', ')}: no pool read this round sells it for USDC, or it is too little`);
+        // What is left cannot be sold by a swap at all: the sale is as done as it can be.
+        this.state.stopSale = undefined;
+        this.save();
+        return sold;
+      }
+      const published = await this.stopCall(s, next.venueId);
+      if (!published) return sold;
+      const receipt = await this.runAction(s, published, next);
+      if (!receipt) return sold;
+      sold = true;
+      pending.slicesLeft = Math.max(1, pending.slicesLeft - 1);
+      this.save();
+      if (this.stopping || this.parts.dryRun) return sold;
+    }
+    return sold;
+  }
+
+  /** The published loss-stop LEAVE a sale through this pool goes out under: one said this round, or a new one. */
+  private async stopCall(s: Situation, venueId: string): Promise<PublishedCall | null> {
+    const said = this.report.said.flatMap((m) => (m.type === 'call' && m.call.venueId === venueId && m.call.word === 'LEAVE' && m.call.decidedBy.by === 'rule' && m.call.decidedBy.rule === 'loss-stop' ? [m.call] : []));
+    for (const call of said.reverse()) {
+      const published = this.record.calls.find((c) => c.call.seq === call.seq);
+      if (published) return published;
+    }
+    if (this.late) {
+      this.note("an earlier call is still on its way to the log; the loss stop's sale waits for the next round");
+      return null;
+    }
+    const decision: Decision = {
+      venueId,
+      word: 'LEAVE',
+      reason: "Plain rule (loss stop): the loss stop fired. Selling the moving tokens the book holds as capital for USDC through this pool, in slices, each with a minimum. The HBAR kept for fees is not sold. This is a price rule, not a security alarm.",
+      kind: 'price',
+      evidence: [this.venueLink(s, venueId)],
+      decidedBy: { by: 'rule', rule: 'loss-stop' },
+    };
+    const call = this.buildCall(s, decision);
+    if (this.parts.dryRun || !this.parts.log || !this.parts.sender) {
+      this.report.said.push({ v: 1, type: 'call', call });
+      this.parts.say(`SAY ${describe({ v: 1, type: 'call', call })}`);
+      return null;
+    }
+    try {
+      const ref = await this.publish({ v: 1, type: 'call', call }, { deadlineMs: this.parts.tune.publishDeadlineMs });
+      return { call, ref };
+    } catch (err) {
+      // A sale is not an exit: it never goes ahead of its call. It waits for the next round.
+      if (!isLogSlow(err)) this.report.said.pop();
+      this.note(`the loss stop's call for ${venueId} did not reach the log in time; the sale waits for the next round`);
+      return null;
+    }
+  }
+
+  /** Sends one action under a published call and books it. Null when it did not go through. */
+  private async runAction(s: Situation, published: PublishedCall, action: Action): Promise<ActionReceipt | null> {
+    try {
+      const sending = this.moduleNow(s).execute(published, action, this.guard, this.guardCtx(s));
+      this.inFlight = sending.catch(() => undefined);
+      const receipt = await sending;
+      await this.afterMove(s, receipt, true, published.call);
+      return receipt;
+    } catch (err) {
+      await this.failed(s, published.call, action, err);
+      return null;
+    }
   }
 
   venueLink(s: Situation, venueId: string): Evidence {
@@ -1028,9 +1185,8 @@ export class Agent {
       if (call.word === 'RE-ENTER') {
         await this.enter(s, published, run);
       } else {
+        // A loss stop's sale is not part of its exit: it runs after every exit of the round (see stopSale).
         for (const action of await this.plan(s, call)) await run(action);
-        const lossStop = call.decidedBy.by === 'rule' && call.decidedBy.rule === 'loss-stop';
-        if (lossStop && call.word === 'LEAVE') await this.sellAfterStop(s, published, receipts, run);
       }
     } catch (err) {
       const refused = err instanceof PlanRefused || err instanceof ActionRefused;
@@ -1099,29 +1255,6 @@ export class Agent {
     // The swap took a transaction's time. What it bought waits in the agent's own account if the leash changed meanwhile.
     if (!(await this.leashStillStands(s, `the enter under call #${call.seq} is not sent`))) return;
     await run(second.enter);
-  }
-
-  /** The loss stop's sale: the moving side the exits paid out, for USDC, in slices, each planned from fresh reads. */
-  private async sellAfterStop(s: Situation, published: PublishedCall, exits: ActionReceipt[], run: (a: Action) => Promise<ActionReceipt | null>): Promise<void> {
-    const { usdc } = NETWORKS[this.parts.network].tokens;
-    const dollars = new Set([usdc, ...s.refs.flatMap((r) => r.tokens).filter((t) => isDollarToken(this.parts.network, t))]);
-    let sell = exits.flatMap((r) => r.received).filter((t) => !dollars.has(t.token) && t.amount > 0n);
-    if (sell.length === 0) return;
-    for (let slices = LIMITS.stopSaleSlices; slices > 0 && sell.length > 0; slices--) {
-      const wallet = await this.venues.wallet(this.parts.agentAccount!, s.refs);
-      const pools = await Promise.all(s.adapters.map((a) => a.poolQuote()));
-      const planned = planStopSales({ network: this.parts.network, wallet, sell, pools, feeReserveTinybar: this.parts.tune.feeReserveTinybar, slices });
-      for (const n of planned.notes) this.note(n);
-      // Each sale goes out under the call of the venue whose pool it uses.
-      const next = planned.actions.find((a) => a.venueId === published.call.venueId);
-      if (!next) {
-        if (planned.unsold.length > 0) this.note(`the loss stop could not sell ${planned.unsold.map((u) => `${u.amount} of ${u.token}`).join(', ')} through ${published.call.venueId}`);
-        return;
-      }
-      const receipt = await run(next);
-      if (!receipt) return;
-      sell = sell.map((t) => (t.token === next.give.token ? { token: t.token, amount: t.amount - next.give.amount } : t)).filter((t) => t.amount > 0n);
-    }
   }
 
   private async afterMove(s: Situation, receipt: ActionReceipt, publishNow = true, under?: Call): Promise<void> {
