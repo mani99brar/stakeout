@@ -1,0 +1,53 @@
+{
+ "_about": "A real token record read from the Hedera testnet mirror node (testnet.mirrornode.hedera.com/api/v1/tokens/0.0.11701556) on 4 Dec 2026: a token that is paused now (pause_status PAUSED).",
+ "token": {
+  "admin_key": {
+   "_type": "ProtobufEncoded",
+   "key": "2a710802126d0a221220822db7d7d63b3039b0d34855b3f33e346c4c83a366ed153926d0a433687094700a2212206555b902c796fa35e4ce90f27d720d7f774baea3ef5e7f39228fe363c41c3aa00a233a2102b4420c86b209454002f9449e0822fb1c96e8ecb30613561d2d76d11ce56dfb0a"
+  },
+  "auto_renew_account": "0.0.11638653",
+  "auto_renew_period": 7776000,
+  "created_timestamp": "1796220107.544052087",
+  "custom_fees": {
+   "created_timestamp": "1796220107.544052087",
+   "fixed_fees": [],
+   "fractional_fees": []
+  },
+  "decimals": "0",
+  "deleted": false,
+  "expiry_timestamp": 1803996106000000000,
+  "fee_schedule_key": null,
+  "freeze_default": false,
+  "freeze_key": {
+   "_type": "ProtobufEncoded",
+   "key": "2a710802126d0a221220822db7d7d63b3039b0d34855b3f33e346c4c83a366ed153926d0a433687094700a2212206555b902c796fa35e4ce90f27d720d7f774baea3ef5e7f39228fe363c41c3aa00a233a2102b4420c86b209454002f9449e0822fb1c96e8ecb30613561d2d76d11ce56dfb0a"
+  },
+  "initial_supply": "10000",
+  "kyc_key": {
+   "_type": "ProtobufEncoded",
+   "key": "2a710802126d0a221220822db7d7d63b3039b0d34855b3f33e346c4c83a366ed153926d0a433687094700a2212206555b902c796fa35e4ce90f27d720d7f774baea3ef5e7f39228fe363c41c3aa00a233a2102b4420c86b209454002f9449e0822fb1c96e8ecb30613561d2d76d11ce56dfb0a"
+  },
+  "max_supply": "0",
+  "memo": "",
+  "metadata": "",
+  "metadata_key": null,
+  "modified_timestamp": "1796220247.944371439",
+  "name": "Regulated Token",
+  "pause_key": {
+   "_type": "ProtobufEncoded",
+   "key": "2a710802126d0a221220822db7d7d63b3039b0d34855b3f33e346c4c83a366ed153926d0a433687094700a2212206555b902c796fa35e4ce90f27d720d7f774baea3ef5e7f39228fe363c41c3aa00a233a2102b4420c86b209454002f9449e0822fb1c96e8ecb30613561d2d76d11ce56dfb0a"
+  },
+  "pause_status": "PAUSED",
+  "supply_key": null,
+  "supply_type": "INFINITE",
+  "symbol": "RTKN",
+  "token_id": "0.0.11701556",
+  "total_supply": "10000",
+  "treasury_account_id": "0.0.11638653",
+  "type": "FUNGIBLE_COMMON",
+  "wipe_key": {
+   "_type": "ProtobufEncoded",
+   "key": "2a710802126d0a221220822db7d7d63b3039b0d34855b3f33e346c4c83a366ed153926d0a433687094700a2212206555b902c796fa35e4ce90f27d720d7f774baea3ef5e7f39228fe363c41c3aa00a233a2102b4420c86b209454002f9449e0822fb1c96e8ecb30613561d2d76d11ce56dfb0a"
+  }
+ }
+}

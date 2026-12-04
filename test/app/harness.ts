@@ -91,7 +91,18 @@ export function makeHarness(opts: HarnessOptions = {}) {
   const base: Route[] = [
     when(['/api/v1/contracts/call'], (_u, body) => {
       const { data, to } = JSON.parse(body ?? '{}') as { data: string; to: string };
-      const pool = world.poolOf(poolId);
+      let pool = world.poolOf(poolId);
+      if (to.toLowerCase() !== poolAddress) {
+        // Any other pool of the world (a held token's trading pool) answers the same two reads.
+        try {
+          pool = world.poolOf(`0.0.${BigInt(to)}`);
+        } catch {
+          return reverted();
+        }
+        if (data === sel('slot0()')) return { result: `0x${word(pool.sqrtPriceX96)}${word(1)}${word(0)}${word(1)}${word(1)}${word(0)}${word(1)}` };
+        if (data === sel('liquidity()')) return { result: `0x${word(pool.liquidity)}` };
+        return reverted();
+      }
       if (to.toLowerCase() === poolAddress && data === sel('slot0()')) return { result: `0x${word(pool.sqrtPriceX96)}${word(1)}${word(0)}${word(1)}${word(1)}${word(0)}${word(1)}` };
       if (to.toLowerCase() === poolAddress && data === sel('liquidity()')) return { result: `0x${word(pool.liquidity)}` };
       return reverted();
@@ -126,13 +137,32 @@ export function makeHarness(opts: HarnessOptions = {}) {
       created_timestamp: '1774000000.000000000',
       runtime_bytecode: `0x608063${sel('swap(address,bool,int256,uint160,bytes)').slice(2)}`,
     }),
-    when([`/api/v1/accounts/${poolId}/tokens`], {
-      tokens: [
+    // Like the mirror node: asked with ?token.id= it answers with that token's row only.
+    when([`/api/v1/accounts/${poolId}/tokens`], (url) => {
+      const rows = [
         { token_id: usdc, balance: 30_000_000_000, freeze_status: 'UNFROZEN', kyc_status: 'NOT_APPLICABLE' },
         { token_id: whbar, balance: 800_000_000_000, freeze_status: 'UNFROZEN', kyc_status: 'NOT_APPLICABLE' },
-      ],
-      links: { next: null },
+      ];
+      const asked = url.searchParams.get('token.id');
+      return { tokens: asked ? rows.filter((r) => r.token_id === asked) : rows, links: { next: null } };
     }),
+    // Any other pool of the world (a held token's trading pool): its account's row for the token asked
+    // for, from the world's balances, as the mirror node answers with ?token.id=.
+    (url) => {
+      const m = /^\/api\/v1\/accounts\/(0\.0\.\d+)\/tokens$/.exec(url.pathname);
+      if (!m) return undefined;
+      let pool;
+      try {
+        pool = world.poolOf(m[1]!);
+      } catch {
+        return undefined;
+      }
+      const asked = url.searchParams.get('token.id');
+      const rows = [pool.token0, pool.token1]
+        .filter((t) => t === asked)
+        .map((t) => ({ token_id: t, balance: Number(world.tokenOf(t, pool.address)), freeze_status: 'NOT_APPLICABLE', kyc_status: 'NOT_APPLICABLE' }));
+      return { tokens: rows, links: { next: null } };
+    },
     when(['/api/v1/transactions'], { transactions: [], links: { next: null } }),
     when(['/api/v1/contracts/results'], { results: [], logs: [], links: { next: null } }),
     when(['api.llama.fi/protocols'], [{ id: '5966', name: 'SaucerSwap V2', slug: 'saucerswap-v2', address: 'hedera:0.0.731861', category: 'Dexs', chains: ['Hedera'], audits: '2', tvl: 11_158_542, change_1d: 0.1, change_7d: 0.2 }]),

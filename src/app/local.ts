@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SteadyGrade } from '../profile/steady.js';
-import type { LogRef } from '../types.js';
+import type { LogRef, Signal } from '../types.js';
 
 export interface LocalState {
   // The loss stop's measure: the book's dollar value when the leash now in force was armed.
@@ -45,6 +45,40 @@ export interface LocalState {
   stopSale?: { since: string; slicesLeft: number };
   // The grade money follows, venue by venue, with the memory it is worked out from (plain JSON).
   steadyGrades?: Record<string, SteadyGrade>;
+  // Signals that are not routine and that no check which answered has been shown yet, oldest first. They are
+  // shown at the next check, and the model is asked at the next round while any wait.
+  waitingSignals?: Signal[];
+  // The last look of the watchers that compare two looks, so that a restart loses no change.
+  baselines?: WatchBaselines;
+}
+
+/** What the watchers that compare two looks saw last. Amounts are strings of the token's smallest unit. */
+export interface WatchBaselines {
+  supply?: Record<string, { amount: string; at: string }>; // token id -> total supply
+  // pool account -> its two balances, liquidity in range and sqrtPriceX96, as decimal strings
+  pools?: Record<string, { at: string; reserve0: string; reserve1: string; liquidity: string; sqrtPriceX96: string }>;
+  // venue id -> its price at the last look: a pool's sqrtPriceX96 as a decimal string, and each token's dollar price
+  prices?: Record<string, { at: string; sqrtPriceX96?: string; priceUsd: Record<string, number> }>;
+}
+
+/** The baselines a dry run keeps between runs, in a file of their own. A file that cannot be read starts afresh. */
+export function readBaselinesFile(file: string): WatchBaselines {
+  return readBaselinesChecked(file).baselines;
+}
+
+/**
+ * As readBaselinesFile, and says why it started afresh: the file is missing, or it could not be read as
+ * baselines. The caller tells the round, so a first look that only sets the baselines is not taken for a quiet one.
+ */
+export function readBaselinesChecked(file: string): { baselines: WatchBaselines; problem?: 'missing' | 'unreadable' } {
+  if (!existsSync(file)) return { baselines: {}, problem: 'missing' };
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { baselines: {}, problem: 'unreadable' };
+    return { baselines: parsed as WatchBaselines };
+  } catch {
+    return { baselines: {}, problem: 'unreadable' };
+  }
 }
 
 export const emptyState = (): LocalState => ({ seenSignals: [], pendingFees: [], bookHbarTinybar: '0', heldVenues: [], heirTried: [], snapBacks: [], markets: {}, exits: [] });
@@ -59,7 +93,7 @@ export function readState(file: string): LocalState {
   }
 }
 
-export function writeState(file: string, state: LocalState | Record<string, SteadyGrade>): void {
+export function writeState(file: string, state: LocalState | Record<string, SteadyGrade> | WatchBaselines): void {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
   writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', 'utf8');

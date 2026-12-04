@@ -9,7 +9,7 @@ import type { Signal } from '../types.js';
 import { dataInt, dataWord, POOL_EVENTS } from './events.js';
 import { toBig } from './http.js';
 import { cmpTs, isoToTs, tsToIso, type Mirror, type MirrorLog } from './mirror.js';
-import type { Watcher, WatchTarget, WatchWindow } from './watcher.js';
+import { poolPairOf, poolWords, type Watcher, type WatchTarget, type WatchWindow } from './watcher.js';
 
 /** What a pool's events say left it, as [token0, token1] amounts, for one event. */
 export function paidOut(log: MirrorLog): [bigint, bigint] {
@@ -37,12 +37,17 @@ export function reservesWatcher(mirror: Mirror, targets: WatchTarget[], opts: Re
   const name = 'pool-reserves';
   const maxPages = opts.maxPages ?? 10;
   const tolerance = BigInt(opts.toleranceBps ?? 10);
-  const pools = targets.filter((t) => t.poolAccount && t.tokens.length === 2);
+  // One read per pool account, told to every venue that depends on it: a pool venue and a held token that
+  // trades through the same pool share the read.
+  const pools = new Map<string, WatchTarget[]>();
+  for (const t of targets) if (poolPairOf(t)) pools.set(t.poolAccount!, [...(pools.get(t.poolAccount!) ?? []), t]);
 
-  async function check(target: WatchTarget, since: string, until: string): Promise<Signal[]> {
-    const pool = target.poolAccount!;
+  async function check(holders: WatchTarget[], since: string, until: string): Promise<Signal[]> {
+    const pool = holders[0]!.poolAccount!;
     // token0 is the lower address; for Hedera tokens that is the lower entity number.
-    const ordered = [...target.tokens].sort((a, b) => Number(a.split('.')[2]) - Number(b.split('.')[2]));
+    const ordered = [...poolPairOf(holders[0]!)!].sort((a, b) => Number(a.split('.')[2]) - Number(b.split('.')[2]));
+    // A pool venue's own ids stay as they were; a venue that only trades through the pool adds its id.
+    const idFor = (base: string, target: WatchTarget): string => (target.venue.kind === 'saucerswap-v2-pool' && target.venue.contract === pool ? base : `${base}:${target.venue.id}`);
     const txs = await mirror.transactionsForAccount(pool, since, until, maxPages);
     const out: Signal[] = [];
 
@@ -83,35 +88,39 @@ export function reservesWatcher(mirror: Mirror, targets: WatchTarget[], opts: Re
         if (unexplained * 10_000n <= amount * tolerance) continue;
         // Judged per token: an event that paid out only the other token is nothing behind this one.
         const nothing = backed === 0n;
-        out.push({
-          id: `${name}:${pool}:${root}:${tokenId}`,
-          at: tsToIso(root),
-          watcher: name,
-          venueId: target.venue.id,
-          severity: nothing ? 'alarm' : 'unusual',
-          summary: nothing
-            ? `${amount} of token ${tokenId} (smallest unit) left the pool account ${pool} of ${target.venue.name} in a transaction where no swap, collect or flash event of the pool accounts for any of that token: the reserves fell with nothing behind them.`
-            : `${amount} of token ${tokenId} (smallest unit) left the pool account ${pool}, but the pool's own events in that transaction account for only ${backed}.`,
-          evidence: [
-            mirror.txEvidence(`The transaction that moved the tokens out of ${pool}`, root),
-            { what: `The pool's event logs at that moment`, url: `${mirror.base}/contracts/${pool}/results/logs?timestamp=${root}`, at: tsToIso(root) },
-          ],
-        });
+        for (const target of holders) {
+          out.push({
+            id: idFor(`${name}:${pool}:${root}:${tokenId}`, target),
+            at: tsToIso(root),
+            watcher: name,
+            venueId: target.venue.id,
+            severity: nothing ? 'alarm' : 'unusual',
+            summary: nothing
+              ? `${amount} of token ${tokenId} (smallest unit) left ${poolWords(target)} in a transaction where no swap, collect or flash event of the pool accounts for any of that token: the reserves fell with nothing behind them.`
+              : `${amount} of token ${tokenId} (smallest unit) left ${poolWords(target)}, but the pool's own events in that transaction account for only ${backed}.`,
+            evidence: [
+              mirror.txEvidence(`The transaction that moved the tokens out of ${pool}`, root),
+              { what: `The pool's event logs at that moment`, url: `${mirror.base}/contracts/${pool}/results/logs?timestamp=${root}`, at: tsToIso(root) },
+            ],
+          });
+        }
       }
     }
 
     const lastTx = txs.rows[txs.rows.length - 1];
     if ((txs.truncated && lastTx) || (logs.truncated && lastLog)) {
       const upTo = logs.truncated && lastLog ? lastLog : lastTx!.consensus_timestamp;
-      out.push({
-        id: `${name}:unread:${pool}:${upTo}`,
-        at: tsToIso(upTo),
-        watcher: name,
-        venueId: target.venue.id,
-        severity: 'unusual',
-        summary: `The pool ${pool} had more records in this window than one poll reads; movements after ${tsToIso(upTo)} were not checked this time.`,
-        evidence: [{ what: `Pool account ${pool} on the explorer`, url: mirror.accountUrl(pool) }],
-      });
+      for (const target of holders) {
+        out.push({
+          id: idFor(`${name}:unread:${pool}:${upTo}`, target),
+          at: tsToIso(upTo),
+          watcher: name,
+          venueId: target.venue.id,
+          severity: 'unusual',
+          summary: `The pool ${pool} had more records in this window than one poll reads; movements after ${tsToIso(upTo)} were not checked this time.`,
+          evidence: [{ what: `Pool account ${pool} on the explorer`, url: mirror.accountUrl(pool) }],
+        });
+      }
     }
     return out;
   }
@@ -122,7 +131,7 @@ export function reservesWatcher(mirror: Mirror, targets: WatchTarget[], opts: Re
       const since = isoToTs(w.since);
       const until = isoToTs(w.until);
       const out: Signal[] = [];
-      for (const target of pools) out.push(...(await check(target, since, until)));
+      for (const holders of pools.values()) out.push(...(await check(holders, since, until)));
       return out;
     },
   };

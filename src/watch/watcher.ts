@@ -22,19 +22,36 @@ export interface Watcher {
 /** What the on-chain watchers follow for one venue. */
 export interface WatchTarget {
   venue: VenueRef;
-  poolAccount?: string; // the pool contract, which is also the account that holds its reserves
+  // The pool contract, which is also the account that holds its reserves: the venue's own pool, or for a
+  // held token the pool it trades through.
+  poolAccount?: string;
+  poolTokens?: string[]; // that pool's two tokens, where they are not the venue's own (a held token's pool)
   tokens: string[];
   contracts: string[]; // contracts whose change would matter: the pool's own, and any that hold a token key
 }
 
 export function targetFor(venue: VenueRef, keyHolderContracts: string[] = []): WatchTarget {
-  const pool = venue.kind === 'saucerswap-v2-pool' ? venue.contract : undefined;
+  const trading = venue.kind === 'token-holding' ? venue.tradingPool : undefined;
+  const pool = venue.kind === 'saucerswap-v2-pool' ? venue.contract : trading?.contract;
   return {
     venue,
     ...(pool ? { poolAccount: pool } : {}),
+    ...(trading ? { poolTokens: [...trading.tokens] } : {}),
     tokens: [...venue.tokens],
     contracts: [...new Set([...(pool ? [pool] : []), ...keyHolderContracts])],
   };
+}
+
+/** The two tokens of the pool a target watches, or undefined when it watches no pool. */
+export function poolPairOf(t: WatchTarget): string[] | undefined {
+  if (!t.poolAccount) return undefined;
+  const pair = t.poolTokens ?? t.tokens;
+  return pair.length === 2 ? pair : undefined;
+}
+
+/** How a signal names a target's pool account: the venue's own pool, or the pool a held token trades through. */
+export function poolWords(t: WatchTarget): string {
+  return t.venue.kind === 'token-holding' ? `the pool account ${t.poolAccount} that ${t.venue.name} trades through` : `the pool account ${t.poolAccount} of ${t.venue.name}`;
 }
 
 /**

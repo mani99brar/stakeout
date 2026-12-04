@@ -16,7 +16,7 @@ import { HACKS_URL, hacksFor, networkHacks, PROTOCOLS_URL, protocolsForToken, ty
 import { isOpen, readStatus, STATUS_PAGE, type StatusIncident } from '../watch/status.js';
 import type { TalkTarget } from '../watch/talk.js';
 import { targetFor, type WatchTarget } from '../watch/watcher.js';
-import { KEY_ROLES, type ContractFacts, type HeldInput, type HolderFacts, type KeyRole, type PoolFacts, type TalkFacts, type TokenFacts, type VenueFacts } from './facts.js';
+import { KEY_ROLES, type ContractFacts, type HeldInput, type HolderFacts, type KeyRole, type PoolFacts, type TalkFacts, type TokenFacts, type TradingPoolFacts, type VenueFacts } from './facts.js';
 
 export interface Readers {
   mirror: Mirror;
@@ -439,6 +439,10 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
   if (venue.chain !== 'hedera' || !parsed) throw new Error(`cannot profile ${venue.id}: only SaucerSwap V2 pools and tokens on Hedera are read here; use profileExternal for a protocol on another chain`);
   if (parsed.kind === 'pool' && (venue.contract !== parsed.entity || venue.tokens.length !== 2)) throw new Error(`venue ${venue.id} does not match its contract or does not list two tokens`);
   if (parsed.kind === 'token' && (venue.tokens.length !== 1 || venue.tokens[0] !== parsed.entity)) throw new Error(`venue ${venue.id} does not match its token`);
+  const trading = parsed.kind === 'token' ? venue.tradingPool : undefined;
+  if (trading && (!/^0\.0\.\d+$/.test(trading.contract) || trading.tokens.length !== 2 || !trading.tokens.includes(parsed.entity) || !trading.tokens.every((t) => /^0\.0\.\d+$/.test(t)))) {
+    throw new Error(`venue ${venue.id} names a trading pool that is not a pool of its token`);
+  }
   // The rest of the reference is checked too, because each field steers the read: the network picks
   // the records, the kind picks what is watched, and the exposure picks the price formula.
   if (venue.network !== r.mirror.network || venue.network !== r.saucer.network) throw new Error(`venue ${venue.id} is on ${venue.network}, but these readers read ${r.mirror.network}`);
@@ -480,6 +484,17 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
   const tokens: TokenFacts[] = [];
   for (const id of venue.tokens) tokens.push(await c.token(id, listed.get(id), protocols, !isPool || !isDollarToken(venue.network, id)));
   const pool = isPool ? await c.pool(venue, nowMs) : undefined;
+  // A held token's way out is its trading pool: a freeze or a KYC revocation of that pool account locks the
+  // token in, so its state is read like a pool venue's own. Each token is asked for by id.
+  let tradingPool: TradingPoolFacts | undefined;
+  if (trading) {
+    const rows: TradingPoolFacts['rows'] = [];
+    for (const tokenId of trading.tokens) {
+      const rel = await r.mirror.accountToken(trading.contract, tokenId);
+      rows.push({ tokenId, frozen: rel?.freeze_status === 'FROZEN', kycRevoked: rel?.kyc_status === 'REVOKED', associated: rel !== undefined });
+    }
+    tradingPool = { contractId: trading.contract, url: r.mirror.contractUrl(trading.contract), rows, rowsUrl: r.mirror.accountTokensUrl(trading.contract) };
+  }
 
   const venueProtocols = isPool && venue.network === 'mainnet' ? protocols.filter((p) => (SAUCERSWAP_V2.llamaSlugs as readonly string[]).includes(p.slug)) : [];
   const allProtocols = [...venueProtocols, ...tokens.flatMap((t) => t.protocols)];
@@ -493,6 +508,7 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
     at: new Date(nowMs).toISOString(),
     tokens,
     ...(pool ? { pool } : {}),
+    ...(tradingPool ? { tradingPool } : {}),
     protocols: venueProtocols,
     talk,
     // The newest snapshot of this venue decides: an older open position does not outlive a later close.

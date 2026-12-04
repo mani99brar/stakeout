@@ -263,11 +263,30 @@ function pauseState(f: VenueFacts): Finding {
     }
     if (f.pool.contract.deleted) blocks.push(`The pool contract ${f.pool.contractId} has been deleted.`);
   }
+  if (f.tradingPool) {
+    const tp = f.tradingPool;
+    evidence.push({ what: `The token balances and freeze status of the pool ${tp.contractId} it trades through`, url: tp.rowsUrl });
+    for (const r of tp.rows) {
+      const sym = f.tokens.find((t) => t.id === r.tokenId)?.symbol ?? r.tokenId;
+      if (r.frozen) blocks.push(`The pool ${tp.contractId} this token trades through is frozen for ${sym} (${r.tokenId}): it cannot be sold there.`);
+      if (r.kycRevoked) blocks.push(`The pool ${tp.contractId} this token trades through has had KYC revoked for ${sym} (${r.tokenId}): it cannot be sold there.`);
+      if (!r.associated) blocks.push(`The pool ${tp.contractId} this token trades through holds no ${sym} (${r.tokenId}) relationship at all.`);
+    }
+  }
   if (evidence.length === 0) evidence.push(...f.tokens.map((t) => ({ what: `Mirror-node record of ${t.symbol}`, url: t.apiUrl })));
   if (blocks.length) return { factor: { key: 'pause-state', finding: blocks.join(' '), concern: 'blocking', evidence: dedupe(evidence) }, security: 100 };
   if (cautions.length) return { factor: { key: 'pause-state', finding: cautions.join(' '), concern: 'high', evidence: dedupe(evidence) }, security: 20 };
   return {
-    factor: { key: 'pause-state', finding: f.pool ? 'Nothing is frozen or paused now: no token is paused or deleted, and the pool\'s account is not frozen for either token.' : 'Nothing is paused now: the token is neither paused nor deleted, and new holders do not start frozen.', concern: 'none', evidence: dedupe(evidence) },
+    factor: {
+      key: 'pause-state',
+      finding: f.pool
+        ? 'Nothing is frozen or paused now: no token is paused or deleted, and the pool\'s account is not frozen for either token.'
+        : f.tradingPool
+          ? `Nothing is paused now: the token is neither paused nor deleted, new holders do not start frozen, and the pool ${f.tradingPool.contractId} it trades through is not frozen for either of its tokens.`
+          : 'Nothing is paused now: the token is neither paused nor deleted, and new holders do not start frozen.',
+      concern: 'none',
+      evidence: dedupe(evidence),
+    },
     security: 0,
   };
 }

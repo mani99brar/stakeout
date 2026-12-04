@@ -93,6 +93,11 @@ export const LIMITS = {
   costlyFalseAlarmUsd: 5, // an exit with no public record behind it that cost more than this halves the caps
   marketWindowMs: 60 * 60_000, // how long a market stays open for bets
   twinSaleCostBps: 30, // what the rule-only twin is charged for each sale, as a share of the sale
+  maxWaitingSignals: 50, // signals kept on disk until the model is shown them; beyond this the oldest go first
+  liquidityFallUnusualPct: 20, // what a pool holds, at its price now, fell this much between two looks: worth a look
+  liquidityFallAlarmPct: 50, // ... fell this much: an alarm
+  priceMoveUnusualPct: 5, // a venue's price moved this much, up or down, between two looks: worth a look
+  priceMoveAlarmPct: 15, // ... moved this much: an alarm
 } as const;
 
 /**

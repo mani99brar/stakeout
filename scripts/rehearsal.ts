@@ -316,6 +316,8 @@ const B_PROFILE = {
   venueId,
   grade: 'B',
   scores: { security: 80, price: 70, profit: 60, sentiment: 80 },
+  // No test pool meets the pool-size floor; any other real blocking finding still acts.
+  waive: ['depth'],
   summary: 'For this rehearsal the testnet pool is treated as grade B. On its real record it grades D: it is all but empty.',
   // The real findings would rightly send the agent out at once, so the rehearsal states its own.
   factors: [

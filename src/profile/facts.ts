@@ -98,11 +98,20 @@ export interface HeldInput {
   why: string; // what went wrong with the newer read
 }
 
+/** For a held token: the pool it is bought and sold through, and that pool account's state for its two tokens. */
+export interface TradingPoolFacts {
+  contractId: string;
+  url: string;
+  rows: { tokenId: string; frozen: boolean; kycRevoked: boolean; associated: boolean }[];
+  rowsUrl: string;
+}
+
 export interface VenueFacts {
   venue: VenueRef;
   at: string;
   tokens: TokenFacts[];
   pool?: PoolFacts;
+  tradingPool?: TradingPoolFacts; // held tokens only, when the venue names the pool it trades through
   protocols: LlamaProtocol[]; // the venue protocol's own DefiLlama listings
   talk: TalkFacts;
   hasStake: boolean;

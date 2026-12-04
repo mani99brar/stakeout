@@ -11,7 +11,7 @@
 // the market client's own open, propose and claim to the one configured market contract. And every
 // figure the agent states comes from a read made in this round, never from memory.
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { LIMITS, NETWORKS, type Feature } from '../config.js';
 import { ActionModule, ActionRefused } from '../actions/action-module.js';
 import { FileDoneLedger } from '../actions/done-ledger.js';
@@ -55,13 +55,13 @@ import { SaucerV2Adapter } from '../venues/saucer-v2-adapter.js';
 import { TokenHoldingAdapter } from '../venues/token-holding-adapter.js';
 import type { PoolQuote } from '../rules/sale.js';
 import { TxFailed, VenueRefused } from '../venues/ports.js';
-import { allWatchers, nextWindow, runWatchers, SeenSignals, type WatchTarget } from '../watch/index.js';
+import { allWatchers, nextWindow, runWatchers, SeenSignals, type OwnMove, type PoolLookMemory, type PriceMemory, type SupplyMemory, type WatchTarget } from '../watch/index.js';
 import { isDollarToken } from '../watch/registry.js';
 import { answerNote, answerRecords, answersFile, appendAnswers } from './answers.js';
-import { drillProfile, loadDrill, type Drill } from './drill.js';
+import { drillProfile, loadDrill, unwaivedBlocking, type Drill } from './drill.js';
 import { HeirFlow } from './heir-flow.js';
 import { KeyLock, lockFile } from './lock.js';
-import { emptyState, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState } from './local.js';
+import { emptyState, readBaselinesChecked, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState, type WatchBaselines } from './local.js';
 import { MarketFlow } from './market-flow.js';
 import { movedMoney, type MirrorTxRow } from './money-tx.js';
 import type { Parts } from './parts.js';
@@ -109,6 +109,7 @@ export interface Situation {
   networkHbarUsd: number | undefined;
   profiles: RiskProfile[];
   signals: Signal[]; // new this round
+  waiting: Signal[]; // from earlier rounds, not routine, and not yet shown to a check that answered
   capitalUsd: number;
   idleUsdc: bigint;
   bookHbar: bigint;
@@ -139,7 +140,13 @@ export class Agent {
   private readonly stateFile: string;
   private readonly steadyFile: string;
   private readonly seen = new SeenSignals();
-  private readonly supply = new Map<string, bigint>();
+  private readonly baselinesFile: string;
+  // Why the watchers that compare two looks have no earlier look on record, when they have none; said once, at
+  // the first round, since their first look then only sets the baselines.
+  private baselineGap: string | null = null;
+  // The latest moves this process made, kept beside the log's receipts: a receipt that could not be published
+  // is still the agent's own move, and the watchers must not report it as someone else's.
+  private readonly movedHere: ActionReceipt[] = [];
   private done: FileDoneLedger | Set<string> | null = null;
   private module: ActionModule | null = null;
   private moduleFor = '';
@@ -159,6 +166,15 @@ export class Agent {
     // another show the letter money would follow rather than a cautious first read each time.
     this.steadyFile = join(parts.dataDir, `steady-grades.${parts.network}.json`);
     if (parts.dryRun) this.state.steadyGrades = readSteadyFile(this.steadyFile);
+    // Likewise the watchers' last looks: a dry run compares with the dry run before it, never with a live run's.
+    this.baselinesFile = join(parts.dataDir, `watch-baselines.dry-run.${parts.network}.json`);
+    if (parts.dryRun) {
+      const kept = readBaselinesChecked(this.baselinesFile);
+      this.state.baselines = kept.baselines;
+      if (kept.problem) this.baselineGap = `${basename(this.baselinesFile)} is ${kept.problem}`;
+    } else if (!this.state.baselines) {
+      this.baselineGap = `${basename(this.stateFile)} holds none: it is missing, unreadable or older than the watchers' memory`;
+    }
     for (const id of this.state.seenSignals) this.seen.fresh([{ id, at: '', watcher: '', severity: 'routine', summary: '', evidence: [] }]);
     this.market = new MarketFlow(this);
     this.upkeep = new Upkeep(this);
@@ -176,7 +192,10 @@ export class Agent {
 
   save(): void {
     if (!this.parts.dryRun) writeState(this.stateFile, this.state);
-    else if (this.report) writeSteadyFile(this.steadyFile, this.state.steadyGrades ?? {});
+    else if (this.report) {
+      writeSteadyFile(this.steadyFile, this.state.steadyGrades ?? {});
+      writeState(this.baselinesFile, this.state.baselines ?? {});
+    }
   }
 
   private keyLock: KeyLock | null = null;
@@ -387,6 +406,8 @@ export class Agent {
         let acted: RiskProfile = forMoney(graded, steady);
         // A drill states its letter outright: it is applied after the steady grade and never fed to it.
         const drilled = this.drill?.profiles.find((d) => d.venueId === ref.id);
+        const standing = drilled ? unwaivedBlocking(acted, drilled) : [];
+        if (standing.length > 0) this.note(`the drill's grade for ${ref.id} is not used this round: a real blocking finding stands (${standing.map((f) => f.key).join(', ')})`);
         if (drilled) acted = drillProfile(acted, drilled);
         profiles.push(acted);
       } catch (err) {
@@ -403,8 +424,21 @@ export class Agent {
         targets,
         ...(parts.agentAccount ? { ownAccounts: [parts.agentAccount] } : {}),
         paidSources: leash?.paidSources ?? [],
-        supplyMemory: { get: (id) => this.supply.get(id), set: (id, v) => void this.supply.set(id, v) },
+        supplyMemory: this.supplyMemory(),
+        poolMemory: this.poolMemory(),
+        ownMoves: this.ownMoves(read.refs),
+        // Prices are watched for every venue the leash lists and every one still held; with no leash, for all read.
+        prices: read.refs.flatMap((venue) => {
+          const state = read.states.find((st) => st.venueId === venue.id);
+          const watched = !leash || leash.allowedVenues.includes(venue.id) || this.state.heldVenues.includes(venue.id);
+          return state && watched ? [{ venue, state }] : [];
+        }),
+        priceMemory: this.priceMemory(),
       });
+      if (this.baselineGap) {
+        this.note(`the watchers that compare two looks (supply, pool liquidity, price) have no earlier look on record (${this.baselineGap}): this look only sets their baselines, so a change while the agent was stopped cannot show`);
+        this.baselineGap = null;
+      }
       const window = nextWindow(this.state.watchedUntil, Date.parse(at));
       const run = await runWatchers(watchers, window, this.seen);
       this.state.watchedUntil = window.until;
@@ -413,6 +447,7 @@ export class Agent {
     }
     if (this.drill) signals.push(...this.seen.fresh(this.drill.signals));
     for (const sig of signals) this.state.seenSignals.push(sig.id);
+    const waiting = this.keepWaiting(signals);
 
     void whbar;
     return {
@@ -429,12 +464,119 @@ export class Agent {
       networkHbarUsd,
       profiles,
       signals,
+      waiting,
       capitalUsd,
       idleUsdc,
       bookHbar,
       thresholds: judgement.thresholds,
       incomplete,
     };
+  }
+
+  /**
+   * Keeps every signal of this round that is not routine until a check that answered has been shown it, so an
+   * alarm that lands in a round where a rule speaks, or where the model cannot answer, is not lost. The list
+   * lives in the state on disk and is bounded: past the bound the oldest unusual signals go first, then the
+   * oldest alarms, and the round says so. Returns the ones carried from earlier rounds.
+   */
+  private keepWaiting(fresh: Signal[]): Signal[] {
+    const waiting = [...(this.state.waitingSignals ?? [])];
+    const ids = new Set(waiting.map((s) => s.id));
+    for (const sig of fresh) {
+      if (sig.severity === 'routine' || ids.has(sig.id)) continue;
+      waiting.push(sig);
+      ids.add(sig.id);
+    }
+    const over = waiting.length - LIMITS.maxWaitingSignals;
+    if (over > 0) {
+      const order = [...waiting.filter((s) => s.severity !== 'alarm'), ...waiting.filter((s) => s.severity === 'alarm')];
+      const dropped = new Set(order.slice(0, over).map((s) => s.id));
+      this.note(`${over} waiting signal(s) were dropped, the oldest first, to keep at most ${LIMITS.maxWaitingSignals} for the model: ${[...dropped].join(', ')}`);
+      waiting.splice(0, waiting.length, ...waiting.filter((s) => !dropped.has(s.id)));
+    }
+    this.state.waitingSignals = waiting;
+    const now = new Set(fresh.map((s) => s.id));
+    const carried = waiting.filter((s) => !now.has(s.id));
+    if (carried.length > 0) this.note(`${carried.length} earlier signal(s) wait to be shown to the model`);
+    return carried;
+  }
+
+  /**
+   * One stored look, read back. A stored look that cannot be read (a hand-edited or damaged file) is dropped, so
+   * the watcher sets a fresh baseline for it instead of failing at every poll, and the round says so.
+   */
+  private stored<T>(store: Record<string, unknown>, key: string, what: string, read: () => T): T | undefined {
+    if (store[key] === undefined) return undefined;
+    try {
+      return read();
+    } catch {
+      delete store[key];
+      this.note(`the ${what} watcher's last look at ${key} on record could not be read: this look sets a fresh baseline for it`);
+      return undefined;
+    }
+  }
+
+  /** The supply watcher's memory, kept in the state on disk so that a mint while the agent was stopped is seen. */
+  private supplyMemory(): SupplyMemory {
+    const supply = (): NonNullable<WatchBaselines['supply']> => ((this.state.baselines ??= {}).supply ??= {});
+    return {
+      get: (id) => this.stored(supply(), id, 'supply', () => BigInt(supply()[id]!.amount)),
+      set: (id, v, at) => void (supply()[id] = { amount: v.toString(), at }),
+      since: (id) => supply()[id]?.at,
+    };
+  }
+
+  /** The liquidity watcher's last look at each pool, kept in the state on disk like the supply watcher's. */
+  private poolMemory(): PoolLookMemory {
+    const pools = (): NonNullable<WatchBaselines['pools']> => ((this.state.baselines ??= {}).pools ??= {});
+    return {
+      get: (pool) =>
+        this.stored(pools(), pool, 'pool liquidity', () => {
+          const l = pools()[pool]!;
+          if (typeof l.at !== 'string') throw new Error('no time');
+          return { at: l.at, reserve0: BigInt(l.reserve0), reserve1: BigInt(l.reserve1), liquidity: BigInt(l.liquidity), sqrtPriceX96: BigInt(l.sqrtPriceX96) };
+        }),
+      set: (pool, l) => void (pools()[pool] = { at: l.at, reserve0: String(l.reserve0), reserve1: String(l.reserve1), liquidity: String(l.liquidity), sqrtPriceX96: String(l.sqrtPriceX96) }),
+    };
+  }
+
+  /** The price watcher's last look at each venue, kept in the state on disk like the other baselines. */
+  private priceMemory(): PriceMemory {
+    const prices = (): NonNullable<WatchBaselines['prices']> => ((this.state.baselines ??= {}).prices ??= {});
+    return {
+      get: (venueId) =>
+        this.stored(prices(), venueId, 'price', () => {
+          const p = prices()[venueId]!;
+          if (typeof p.at !== 'string' || typeof p.priceUsd !== 'object' || p.priceUsd === null) throw new Error('no time or prices');
+          return { at: p.at, ...(p.sqrtPriceX96 === undefined ? {} : { sqrtPriceX96: BigInt(p.sqrtPriceX96) }), priceUsd: p.priceUsd };
+        }),
+      set: (venueId, p) => void (prices()[venueId] = { at: p.at, ...(p.sqrtPriceX96 === undefined ? {} : { sqrtPriceX96: String(p.sqrtPriceX96) }), priceUsd: p.priceUsd }),
+    };
+  }
+
+  /**
+   * The agent's own moves, which the watchers leave out: every receipt on the log, every move this process made
+   * (its receipt published or not), the receipts of an exit whose call is still on its way to the log, and a
+   * send whose receipt is not on the log yet (its fate unknown, or held), from the time it went out. Each names the pool account it went through where the
+   * venue is known, so that a buy of a held token counts for the pool it trades through. A fee collection
+   * moves no price and only fees, so it is not one.
+   */
+  private ownMoves(refs: readonly VenueRef[]): OwnMove[] {
+    const move = (venueId: string, at: string): OwnMove => {
+      const ref = refs.find((r) => r.id === venueId);
+      const pool = ref?.kind === 'saucerswap-v2-pool' ? ref.contract : ref?.tradingPool?.contract;
+      return { venueId, at, ...(pool ? { pool } : {}) };
+    };
+    const moves: OwnMove[] = [...this.record.receipts, ...(this.pendingReport?.receipts ?? []), ...this.movedHere].filter((r) => r.action !== 'collect').map((r) => move(r.venueId, r.consensusAt));
+    if (this.state.unsettled) moves.push(move(this.state.unsettled.venueId, this.state.unsettled.since));
+    if (this.state.held) moves.push(move(this.state.held.venueId, this.state.held.since));
+    return moves;
+  }
+
+  /** The signals a check that answered was shown wait no more. */
+  private shown(signals: Signal[]): void {
+    const ids = new Set(signals.map((s) => s.id));
+    this.state.waitingSignals = (this.state.waitingSignals ?? []).filter((s) => !ids.has(s.id));
   }
 
   private async publishGrades(s: Situation): Promise<void> {
@@ -943,7 +1085,7 @@ export class Agent {
    */
   private whyAsk(s: Situation, print: { coarse: string; fine: string }): string | null {
     const { tune } = this.parts;
-    const unusual = s.signals.filter((sig) => sig.severity !== 'routine');
+    const unusual = [...s.waiting, ...s.signals].filter((sig) => sig.severity !== 'routine');
     const lastAsked = this.state.lastModelAt ? Date.parse(this.state.lastModelAt) : 0;
     const since = Date.parse(s.at) - lastAsked;
     if (this.state.ownMove && unusual.length === 0 && this.state.lastModelPrint !== undefined) {
@@ -951,7 +1093,7 @@ export class Agent {
       this.state.lastModelPrint = print.coarse;
     }
     this.state.ownMove = false;
-    if (unusual.length > 0) return `${unusual.length} new signal(s)`;
+    if (unusual.length > 0) return s.waiting.length > 0 ? `${unusual.length} signal(s), ${s.waiting.length} of them from earlier rounds` : `${unusual.length} new signal(s)`;
     if (print.coarse !== this.state.lastModelPrint) return 'the situation changed';
     if (since >= tune.hourlyMs && print.fine !== this.state.lastModelFine) return 'the hourly check is due and the scores or the money moved';
     if (since >= QUIET_RECHECK_HOURS * tune.hourlyMs) return `nothing changed for ${QUIET_RECHECK_HOURS} hours`;
@@ -1056,7 +1198,7 @@ export class Agent {
       profiles: s.profiles,
       positions: s.positions,
       venues: s.states,
-      signals: s.signals,
+      signals: [...s.waiting, ...s.signals],
       lastCalls: this.record.lastCalls(12),
       openQuestions: this.market.openForBrain(),
       placements,
@@ -1107,6 +1249,8 @@ export class Agent {
     this.state.lastModelAt = s.at;
     this.state.lastModelPrint = print.coarse;
     this.state.lastModelFine = print.fine;
+    // A check that gave the model's own word was shown these signals; one that fell back to the rules was not.
+    if (wordsOf(decision).some((d) => d.decidedBy.by === 'model')) this.shown(input.signals);
     if (this.has('heir')) await this.heir.saw(input, decision, mode);
 
     const answers = (decision.perVenue ?? [decision]).filter((d) => {
@@ -1714,6 +1858,8 @@ export class Agent {
 
   private async afterMove(s: Situation, receipt: ActionReceipt, publishNow = true, under?: Call): Promise<void> {
     this.report.moved.push(receipt);
+    this.movedHere.push(receipt);
+    this.movedHere.splice(0, Math.max(0, this.movedHere.length - 50));
     this.state.ownMove = true;
     // HBAR that came out of a position belongs to the book; HBAR that went into one leaves it.
     const venueFee = (receipt as { venueFee?: TokenAmount }).venueFee;
