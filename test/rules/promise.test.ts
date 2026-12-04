@@ -3,33 +3,46 @@ import { SAMPLE_CASE } from '../../src/court/fixture.js';
 import { FIELD_LIMITS, isPlainText } from '../../src/court/template.js';
 import { logSlowRule } from '../../src/rules/plain.js';
 import {
+  BOOKS_EVERY_MINUTES,
   checkPromise,
   incidentBlemish,
+  LATE_REPORT_WAIT_MINUTES,
   parsePromise,
+  PROMISE_COVERAGE,
   PROMISE_KINDS,
   PROMISE_MAX_CHARS,
   PromiseError,
   promiseWords,
   renderPromise,
+  SETTLE_MINUTES,
   type Blemish,
   type BooksRecord,
   type LeashPromise,
   type PromiseHistory,
   type ReceiptRecord,
 } from '../../src/rules/promise.js';
-import type { BookEntry, BooksSnapshot, Decision } from '../../src/types.js';
+import type { BookEntry, Decision } from '../../src/types.js';
 import { POOL, published, RECORD, STABLE } from './fixtures.js';
 
 // Every request in these tests came into force at 10:00 on 4 December.
 const START = '2026-12-04T10:00:00Z';
 const at = (hhmm: string, day = '04'): string => `2026-12-${day}T${hhmm}:00Z`;
 
-// Unless a test says otherwise, the record was read in full up to 12:00.
+// Unless a test says otherwise, the record was read in full up to 12:00, and every kind of blemish was looked for.
 function history(change: Partial<PromiseHistory> = {}): PromiseHistory {
-  return { readThrough: at('12:00'), startAt: START, calls: [], receipts: [], blemishes: [], books: [], ...change };
+  return { readThrough: at('12:00'), startAt: START, calls: [], receipts: [], blemishes: [], blemishesRead: ['incident', 'guilty-ruling', 'costly-false-alarm', 'loss-stop'], books: [], ...change };
 }
 
-const receipt = (callSeq: number, action: ReceiptRecord['action'], consensusAt: string, venueId = POOL): ReceiptRecord => ({ callSeq, action, venueId, consensusAt });
+// Every record in these tests can be opened: a receipt by its transaction, a blemish by its link.
+const receipt = (callSeq: number, action: ReceiptRecord['action'], consensusAt: string, venueId = POOL): ReceiptRecord => ({
+  callSeq,
+  action,
+  venueId,
+  consensusAt,
+  txId: `0.0.7@${consensusAt}`,
+  url: `https://hashscan.io/testnet/transaction/${callSeq}-${action}-${consensusAt}`,
+});
+const blemish = (when: string, kind: Blemish['kind'], what?: string): Blemish => ({ at: when, kind, url: `https://hashscan.io/testnet/topic/0.0.1/message/${kind}-${when}`, ...(what === undefined ? {} : { what }) });
 
 // One of each kind, with a six-hour window unless the kind says otherwise.
 const EVERY: LeashPromise[] = [
@@ -157,17 +170,47 @@ describe('a promise code cannot read', () => {
   });
 });
 
+// ---------- shared records ----------
+
+/** One message on the books topic, published at `when`, with the book's value then and, when lines are given, the lines since `periodStart`. */
+let booksSeq = 0;
+function books(when: string, nowUsd: number, entries?: BookEntry[], periodStart = '2026-12-04T09:00:00Z'): BooksRecord {
+  const sequenceNumber = ++booksSeq;
+  const ref = { topicId: '0.0.2', sequenceNumber, consensusAt: when, url: `https://hashscan.io/testnet/topic/0.0.2/message/${sequenceNumber}` };
+  return entries === undefined ? { at: when, capital: { nowUsd }, ref } : { at: when, capital: { nowUsd }, periodStart, entries, ref };
+}
+const fee = (when: string, usd: number, tx: string): BookEntry => ({ side: 'revenue', source: 'pool-fees', at: when, usd, token: 'USDC', amount: BigInt(Math.round(usd * 1e6)), txId: tx });
+
+/** The books published on the hour for `hours` hours from 09:00 on the 4th, each a whole snapshot since then. */
+function hourlyBooks(hours: number, lines: BookEntry[] = []): BooksRecord[] {
+  const first = Date.parse('2026-12-04T09:00:00Z');
+  return Array.from({ length: hours + 1 }, (_, i) => {
+    const when = new Date(first + i * 3_600_000).toISOString();
+    return books(when, 500, lines.filter((line) => Date.parse(line.at) <= Date.parse(when)));
+  });
+}
+
+const hoursAfterStart = (hours: number, lessMs = 0): string => new Date(Date.parse(START) + hours * 3_600_000 - lessMs).toISOString();
+
 describe('what every kind has in common', () => {
-  it('is pending until the request is in force', () => {
+  it('is pending until the request is in force, and rests on no record', () => {
     for (const p of EVERY) {
-      expect(checkPromise(renderPromise(p), history({ startAt: undefined }))).toMatchObject({ state: 'pending', needsArbitrator: false });
+      const check = checkPromise(renderPromise(p), history({ startAt: undefined }));
+      expect(check).toMatchObject({ state: 'pending', needsArbitrator: false, references: [] });
     }
   });
 
-  it('is never kept before the record has been read through the deadline', () => {
-    // A record that would keep every kind once it reaches the deadline: a books line before the start and
-    // one long after, fees already earned, and one clean cycle in each venue.
+  it('is pending while the record has not been read up to the start', () => {
+    for (const p of EVERY) {
+      expect(checkPromise(renderPromise(p), history({ readThrough: at('09:59'), books: hourlyBooks(2) }))).toMatchObject({ state: 'pending', needsArbitrator: false });
+    }
+  });
+
+  it('is never kept before the record has been read through the deadline, nor before the hour after it where later records can still change the answer', () => {
+    // A record that keeps every kind once it is whole: books on the hour with a fee already earned, and
+    // clean cycles in each venue.
     const venue = 'hedera:saucerswap-v2:USDC[hts]-HBAR-1500';
+    const allBooks = hourlyBooks(172, [fee(at('10:30'), 20, 'a')]);
     const full = (readThrough: string): PromiseHistory =>
       history({
         readThrough,
@@ -187,16 +230,19 @@ describe('what every kind has in common', () => {
           receipt(9, 'exit', at('10:31'), venue),
           receipt(10, 'enter', at('10:41'), venue),
         ],
-        books: [
-          books(at('09:00'), 500, []),
-          books(at('11:00'), 500, [fee(at('10:30'), 20, 'a')], at('09:00')),
-          books(at('23:00', '30'), 500, [], at('11:00')),
-        ],
+        books: allBooks,
       });
     for (const p of EVERY) {
       const line = renderPromise(p);
-      const justBefore = new Date(Date.parse(START) + p.withinHours * 3_600_000 - 1000).toISOString();
-      expect(checkPromise(line, full(justBefore)).state).toBe('pending');
+      expect(checkPromise(line, full(hoursAfterStart(p.withinHours, 1000)))).toMatchObject({ state: 'pending', needsArbitrator: false });
+      // The kinds read from the agent's log wait an hour past the deadline: a receipt reaches the log after its money moved.
+      if (!['drawdown-under-pct', 'fees-at-least-usd'].includes(p.kind)) {
+        const atDeadline = checkPromise(line, full(hoursAfterStart(p.withinHours)));
+        expect(atDeadline).toMatchObject({ state: 'pending', needsArbitrator: false });
+        expect(checkPromise(line, full(hoursAfterStart(p.withinHours + 1, 1000)))).toMatchObject({ state: 'pending', needsArbitrator: false });
+      }
+      expect(PROMISE_COVERAGE[p.kind].settles).toBe(p.kind !== 'drawdown-under-pct');
+      expect(checkPromise(line, full(hoursAfterStart(p.withinHours + 1)))).toMatchObject({ state: 'kept', needsArbitrator: false });
       expect(checkPromise(line, full(at('23:00', '30')))).toMatchObject({ state: 'kept', needsArbitrator: false });
     }
   });
@@ -205,74 +251,198 @@ describe('what every kind has in common', () => {
     const line = renderPromise({ kind: 'clean-hours', withinHours: 2 });
     expect(() => checkPromise(line, history({ readThrough: 'all of it' }))).toThrow();
     expect(() => checkPromise(line, history({ startAt: '10 o clock' }))).toThrow();
-    expect(() => checkPromise(line, history({ blemishes: [{ at: 'soon', kind: 'incident' }] }))).toThrow();
+    expect(() => checkPromise(line, history({ blemishes: [blemish('soon', 'incident')] }))).toThrow();
     expect(() => checkPromise(line, history({ calls: [published(1, 'STAY', 'bad')] }))).toThrow();
     expect(() => checkPromise(line, history({ receipts: [receipt(1, 'exit', 'bad')] }))).toThrow();
+    expect(() => checkPromise(line, history({ receipts: [{ ...receipt(1, 'exit', at('11:00')), ref: { topicId: '0.0.1', sequenceNumber: 3, consensusAt: 'later', url: 'https://hashscan.io/x' } }] }))).toThrow();
     expect(() => checkPromise(line, history({ books: [books('yesterday', 500)] }))).toThrow();
+    expect(() => checkPromise(line, history({ books: [{ at: 'yesterday', capital: { nowUsd: 500 } }] }))).toThrow();
+    expect(() => checkPromise(line, history({ books: [{ ...books(at('11:00'), 500), ref: { topicId: '0.0.2', sequenceNumber: 3, consensusAt: 'later', url: 'https://hashscan.io/x' } }] }))).toThrow();
+  });
+
+  it('states for every kind, in plain words, which records it needs, and returns that with the answer', () => {
+    expect(Object.keys(PROMISE_COVERAGE).sort()).toEqual([...PROMISE_KINDS].sort());
+    for (const p of EVERY) {
+      const needs = PROMISE_COVERAGE[p.kind].needs;
+      expect(needs.length).toBeGreaterThan(40);
+      expect(needs).toMatch(/^[\x20-\x7e]+$/);
+      expect(checkPromise(renderPromise(p), history()).needs).toBe(needs);
+    }
+    expect(PROMISE_COVERAGE['drawdown-under-pct'].needs).toContain(`${BOOKS_EVERY_MINUTES} minutes`);
+    expect(PROMISE_COVERAGE['no-late-calls'].needs).toContain('late-call report');
+    expect([BOOKS_EVERY_MINUTES, SETTLE_MINUTES, LATE_REPORT_WAIT_MINUTES]).toEqual([60, 60, 60]);
   });
 });
 
 describe('no loss stop', () => {
+  // The window runs from 10:00 to 12:00. The answer at the close is final at 13:00.
   const p: LeashPromise = { kind: 'no-loss-stop', withinHours: 2 };
+  const settled = at('13:00');
 
-  it('is pending while the window runs and kept the moment the record reaches the deadline', () => {
+  it('is pending while the window runs and for the hour after it, and kept once the record has been read through that hour', () => {
     expect(state(p, history({ readThrough: at('11:59') }))).toBe('pending');
-    expect(state(p, history({ readThrough: '2026-12-04T11:59:59.999999999Z' }))).toBe('pending');
-    expect(state(p, history({ readThrough: at('12:00') }))).toBe('kept');
+    const atDeadline = checkPromise(renderPromise(p), history({ readThrough: at('12:00') }));
+    expect(atDeadline).toMatchObject({ state: 'pending', needsArbitrator: false });
+    expect(atDeadline.why).toContain('final once the record has been read through 2026-12-04T13:00:00.000Z');
+    expect(state(p, history({ readThrough: '2026-12-04T12:59:59.999999999Z' }))).toBe('pending');
+    expect(checkPromise(renderPromise(p), history({ readThrough: settled }))).toMatchObject({ state: 'kept', needsArbitrator: false, references: [] });
     expect(state(p, history({ readThrough: at('18:00') }))).toBe('kept');
   });
 
-  it('is broken by a dated record of the stop firing inside the window', () => {
-    const check = checkPromise(renderPromise(p), history({ readThrough: at('10:31'), blemishes: [{ at: at('10:30'), kind: 'loss-stop' }] }));
+  it('is broken at once by a dated record of the stop firing inside the window', () => {
+    const check = checkPromise(renderPromise(p), history({ readThrough: at('10:31'), blemishes: [blemish(at('10:30'), 'loss-stop')] }));
     expect(check).toMatchObject({ state: 'broken', needsArbitrator: false });
     expect(check.why).toContain('loss stop fired');
+    expect(check.references).toEqual([expect.objectContaining({ record: 'loss-stop', at: at('10:30'), url: expect.stringContaining('https://') })]);
   });
 
   it('is broken by the loss-stop call itself on the log, and not by a labelled drill', () => {
     const stop = published(9, 'LEAVE', at('11:00'), { decidedBy: { by: 'rule', rule: 'loss-stop' } });
-    expect(state(p, history({ calls: [stop] }))).toBe('broken');
+    const check = checkPromise(renderPromise(p), history({ readThrough: at('11:00'), calls: [stop] }));
+    expect(check.state).toBe('broken');
+    expect(check.references).toEqual([expect.objectContaining({ record: 'call', topicId: '0.0.1', sequenceNumber: 9, url: stop.ref.url })]);
     const drill = published(9, 'LEAVE', at('11:00'), { decidedBy: { by: 'rule', rule: 'loss-stop' }, drill: true });
-    expect(state(p, history({ calls: [drill] }))).toBe('kept');
+    expect(state(p, history({ readThrough: settled, calls: [drill] }))).toBe('kept');
     const range = published(9, 'LEAVE', at('11:00'), { decidedBy: { by: 'rule', rule: 'range' } });
-    expect(state(p, history({ calls: [range] }))).toBe('kept');
+    expect(state(p, history({ readThrough: settled, calls: [range] }))).toBe('kept');
+  });
+
+  it('reads a stop record dated at the very moment of a loss-stop call as that call, so a drill stays a drill', () => {
+    const drill = published(9, 'LEAVE', at('11:00'), { decidedBy: { by: 'rule', rule: 'loss-stop' }, drill: true });
+    const sameRecord = history({ readThrough: settled, calls: [drill], blemishes: [blemish(at('11:00'), 'loss-stop')] });
+    expect(state(p, sameRecord)).toBe('kept');
+    // A stop recorded at any other moment is a record of its own.
+    expect(state(p, { ...sameRecord, blemishes: [blemish(at('11:05'), 'loss-stop')] })).toBe('broken');
   });
 
   it('counts the last instant of the window, and nothing after it or before the start', () => {
-    expect(state(p, history({ blemishes: [{ at: at('12:00'), kind: 'loss-stop' }] }))).toBe('broken');
-    expect(state(p, history({ readThrough: at('13:00'), blemishes: [{ at: '2026-12-04T12:00:00.000000001Z', kind: 'loss-stop' }] }))).toBe('kept');
-    expect(state(p, history({ blemishes: [{ at: at('09:59'), kind: 'loss-stop' }] }))).toBe('kept');
+    expect(state(p, history({ blemishes: [blemish(at('12:00'), 'loss-stop')] }))).toBe('broken');
+    expect(state(p, history({ readThrough: settled, blemishes: [blemish('2026-12-04T12:00:00.000000001Z', 'loss-stop')] }))).toBe('kept');
+    expect(state(p, history({ readThrough: settled, blemishes: [blemish(at('09:59'), 'loss-stop')] }))).toBe('kept');
   });
 
   it('judges nothing dated after the record was last read in full', () => {
-    const ahead = history({ readThrough: at('11:00'), blemishes: [{ at: at('11:30'), kind: 'loss-stop' }] });
+    const ahead = history({ readThrough: at('11:00'), blemishes: [blemish(at('11:30'), 'loss-stop')] });
     expect(state(p, ahead)).toBe('pending');
     expect(state(p, { ...ahead, readThrough: at('11:30') })).toBe('broken');
   });
 
   it('is not broken by the other things that can go wrong', () => {
-    const others: Blemish[] = [
-      { at: at('10:30'), kind: 'guilty-ruling' },
-      { at: at('10:40'), kind: 'costly-false-alarm' },
-      { at: at('10:50'), kind: 'incident' },
-    ];
-    expect(state(p, history({ blemishes: others }))).toBe('kept');
+    const others: Blemish[] = [blemish(at('10:30'), 'guilty-ruling'), blemish(at('10:40'), 'costly-false-alarm'), blemish(at('10:50'), 'incident')];
+    expect(state(p, history({ readThrough: settled, blemishes: others }))).toBe('kept');
+  });
+
+  it('fired when its money moved, even if its call only reached the log after the deadline', () => {
+    // The stop's exit left at 11:59:50. Its LEAVE reached the log at 12:00:20, after the window had closed.
+    const lateStop = {
+      calls: [published(9, 'LEAVE', '2026-12-04T12:00:20Z', { decidedBy: { by: 'rule', rule: 'loss-stop' } })],
+      receipts: [receipt(9, 'exit', '2026-12-04T11:59:50Z')],
+    };
+    const check = checkPromise(renderPromise(p), history({ ...lateStop, readThrough: at('12:01') }));
+    expect(check.state).toBe('broken');
+    expect(check.why).toContain('loss stop fired at 2026-12-04T11:59:50Z');
+    expect(check.references.map((r) => r.record)).toEqual(['receipt', 'call']);
+    // Before that call has been read, the hour after the deadline is what keeps "kept" from being said.
+    expect(state(p, history({ receipts: lateStop.receipts, readThrough: at('12:00') }))).toBe('pending');
+    // The same call for a drill, or money that moved under it in another venue, is no stop.
+    const drill = { ...lateStop, calls: [published(9, 'LEAVE', '2026-12-04T12:00:20Z', { decidedBy: { by: 'rule', rule: 'loss-stop' }, drill: true })] };
+    expect(state(p, history({ ...drill, readThrough: at('12:01') }))).toBe('pending');
+  });
+
+  it('did not fire inside the window when its money moved before the start and only its call landed inside', () => {
+    // The stop's exit left five seconds before the request came into force. Its LEAVE landed ten seconds after.
+    const before = {
+      calls: [published(9, 'LEAVE', '2026-12-04T10:00:10Z', { decidedBy: { by: 'rule', rule: 'loss-stop' } })],
+      receipts: [receipt(9, 'exit', '2026-12-04T09:59:55Z')],
+    };
+    for (const kind of ['no-loss-stop', 'clean-hours'] as const) {
+      expect(checkPromise(renderPromise({ kind, withinHours: 2 }), history({ ...before, readThrough: at('10:05') }))).toMatchObject({ state: 'pending', needsArbitrator: false });
+      expect(state({ kind, withinHours: 2 }, history({ ...before, readThrough: settled }))).toBe('kept');
+    }
+    // The same holds when the receipt cannot be opened: the call alone does not move the stop into the window.
+    const bare = before.receipts.map((r) => ({ callSeq: r.callSeq, action: r.action, venueId: r.venueId, consensusAt: r.consensusAt }));
+    expect(state(p, history({ calls: before.calls, receipts: bare, readThrough: settled }))).toBe('kept');
+    // With the money inside the window by a second, it fired inside.
+    expect(state(p, history({ calls: before.calls, receipts: [receipt(9, 'exit', '2026-12-04T10:00:01Z')], readThrough: at('10:05') }))).toBe('broken');
+  });
+
+  it('rests on the call alone when the receipt of a late stop cannot be opened, as long as the call is inside the window', () => {
+    const bare = (r: ReceiptRecord): ReceiptRecord => ({ callSeq: r.callSeq, action: r.action, venueId: r.venueId, consensusAt: r.consensusAt });
+    const stopCall = (when: string) => published(9, 'LEAVE', when, { decidedBy: { by: 'rule', rule: 'loss-stop' } });
+    // The exit left at 11:00:00 and its call landed at 11:00:30, both inside the window.
+    const inside = checkPromise(renderPromise(p), history({ calls: [stopCall('2026-12-04T11:00:30Z')], receipts: [bare(receipt(9, 'exit', at('11:00')))] }));
+    expect(inside.state).toBe('broken');
+    expect(inside.why).toContain('loss stop fired at 2026-12-04T11:00:30Z');
+    expect(inside.references.map((r) => r.record)).toEqual(['call']);
+    // With only the money inside the window, the answer rests on the receipt, and that has to be openable.
+    const straddling = { calls: [stopCall('2026-12-04T12:00:20Z')], receipts: [bare(receipt(9, 'exit', '2026-12-04T11:59:50Z'))] };
+    const unlinked = checkPromise(renderPromise(p), history({ ...straddling, readThrough: at('12:01') }));
+    expect(unlinked).toMatchObject({ state: 'pending', needsArbitrator: true });
+    expect(unlinked.why).toContain('without a link anyone can open');
+  });
+
+  it('still breaks on the stop\'s own call for a caller that passes bare receipts and repeats each stop call as a dated record', () => {
+    // A caller may pass receipts with no link, and every loss-stop call again as a blemish dated at the call.
+    const bare = (r: ReceiptRecord): ReceiptRecord => ({ callSeq: r.callSeq, action: r.action, venueId: r.venueId, consensusAt: r.consensusAt });
+    const asBlemish = (c: ReturnType<typeof published>): Blemish => ({ at: c.ref.consensusAt, kind: 'loss-stop' });
+    const real = published(9, 'LEAVE', at('11:00'), { decidedBy: { by: 'rule', rule: 'loss-stop' } });
+    const receipts = [bare(receipt(9, 'exit', '2026-12-04T11:00:05Z')), bare(receipt(9, 'swap', '2026-12-04T11:00:20Z'))];
+    const fired = checkPromise(renderPromise(p), { readThrough: at('11:05'), startAt: START, calls: [real], receipts, blemishes: [asBlemish(real)], books: [] });
+    expect(fired).toMatchObject({ state: 'broken', needsArbitrator: false });
+    expect(fired.references).toEqual([expect.objectContaining({ record: 'call', sequenceNumber: 9 })]);
+    // The same for a rehearsal breaks nothing, at any time.
+    const drill = published(9, 'LEAVE', at('11:00'), { decidedBy: { by: 'rule', rule: 'loss-stop' }, drill: true });
+    for (const readThrough of [at('11:05'), settled, at('18:00')]) {
+      const rehearsed = checkPromise(renderPromise(p), { readThrough, startAt: START, calls: [drill], receipts, blemishes: [asBlemish(drill)], books: [] });
+      expect(rehearsed.state).not.toBe('broken');
+      expect(rehearsed.needsArbitrator).toBe(false);
+    }
+  });
+
+  it('is not called kept while money left under a call that never reached the log: nobody can tell whether that was the stop', () => {
+    const silent = { receipts: [receipt(9, 'exit', at('11:00'))] };
+    expect(checkPromise(renderPromise(p), history({ ...silent, readThrough: at('11:30') }))).toMatchObject({ state: 'pending', needsArbitrator: false });
+    const check = checkPromise(renderPromise(p), history({ ...silent, readThrough: settled }));
+    expect(check).toMatchObject({ state: 'pending', needsArbitrator: true });
+    expect(check.why).toContain('does not show whether the loss stop fired');
+    expect(check.references).toEqual([expect.objectContaining({ record: 'receipt' })]);
+    // Once the call is on the record and is not the stop's, the answer is code's again.
+    expect(state(p, history({ ...silent, calls: [published(9, 'LEAVE', at('11:20'))], readThrough: settled }))).toBe('kept');
   });
 });
 
 describe('clean hours', () => {
   const p: LeashPromise = { kind: 'clean-hours', withinHours: 2 };
+  const settled = at('13:00');
 
-  it('is kept when the hours end with nothing on the record', () => {
+  it('is kept when the hours end with nothing on the record, an hour after they end', () => {
     expect(state(p, history({ readThrough: at('11:59') }))).toBe('pending');
-    expect(state(p, history())).toBe('kept');
+    expect(checkPromise(renderPromise(p), history({ readThrough: at('12:30') }))).toMatchObject({ state: 'pending', needsArbitrator: false });
+    expect(state(p, history({ readThrough: settled }))).toBe('kept');
   });
 
   it('is broken at once by anything that goes wrong inside the hours', () => {
     for (const kind of ['loss-stop', 'guilty-ruling', 'costly-false-alarm', 'incident'] as const) {
-      expect(state(p, history({ readThrough: at('10:31'), blemishes: [{ at: at('10:30'), kind }] }))).toBe('broken');
+      const check = checkPromise(renderPromise(p), history({ readThrough: at('10:31'), blemishes: [blemish(at('10:30'), kind)] }));
+      expect(check.state).toBe('broken');
+      expect(check.references).toEqual([expect.objectContaining({ record: kind, at: at('10:30') })]);
     }
     const stop = published(9, 'LEAVE', at('11:00'), { decidedBy: { by: 'rule', rule: 'loss-stop' } });
     expect(state(p, history({ calls: [stop] }))).toBe('broken');
+  });
+
+  it('is only called kept when incidents, rulings and costly false alarms were all looked for', () => {
+    for (const blemishesRead of [undefined, [], ['incident'], ['incident', 'guilty-ruling'], ['guilty-ruling', 'costly-false-alarm']] as const) {
+      const check = checkPromise(renderPromise(p), history({ readThrough: settled, blemishesRead }));
+      expect(check).toMatchObject({ state: 'pending', needsArbitrator: true });
+      expect(check.why).toContain('does not say that these were looked for');
+      // What is on the record still breaks it.
+      expect(state(p, history({ readThrough: settled, blemishesRead, blemishes: [blemish(at('10:30'), 'incident')] }))).toBe('broken');
+    }
+    expect(state(p, history({ readThrough: settled, blemishesRead: ['incident', 'guilty-ruling', 'costly-false-alarm'] }))).toBe('kept');
+    // The other kinds do not read those records, and do not ask for them.
+    expect(state({ kind: 'no-loss-stop', withinHours: 2 }, history({ readThrough: settled, blemishesRead: undefined }))).toBe('kept');
+    expect(state({ kind: 'no-late-calls', withinHours: 2 }, history({ readThrough: settled, blemishesRead: undefined }))).toBe('kept');
   });
 
   it('is broken by an entry made before its call was public, found from the record itself', () => {
@@ -297,20 +467,30 @@ describe('clean hours', () => {
   });
 
   it('counts the last instant of the hours, and nothing after it or before the start', () => {
-    expect(state(p, history({ blemishes: [{ at: at('12:00'), kind: 'incident' }] }))).toBe('broken');
-    expect(state(p, history({ readThrough: at('13:00'), blemishes: [{ at: '2026-12-04T12:00:00.000000001Z', kind: 'incident' }] }))).toBe('kept');
-    expect(state(p, history({ blemishes: [{ at: at('09:59'), kind: 'incident' }] }))).toBe('kept');
+    expect(state(p, history({ blemishes: [blemish(at('12:00'), 'incident')] }))).toBe('broken');
+    expect(state(p, history({ readThrough: settled, blemishes: [blemish('2026-12-04T12:00:00.000000001Z', 'incident')] }))).toBe('kept');
+    expect(state(p, history({ readThrough: settled, blemishes: [blemish(at('09:59'), 'incident')] }))).toBe('kept');
   });
 });
 
 describe('no late calls', () => {
+  // The window runs from 10:00 to 16:00. The answer at the close is final at 17:00.
   const p: LeashPromise = { kind: 'no-late-calls', withinHours: 6 };
+  const settled = at('17:00');
   const cleanExit = { calls: [published(5, 'LEAVE', at('11:00'))], receipts: [receipt(5, 'exit', '2026-12-04T11:00:04Z')] };
 
-  it('is pending while the window is open and kept when it closes clean', () => {
+  it('is pending while the window is open and for the hour after, then kept when it closed clean', () => {
     expect(state(p, history({ ...cleanExit, readThrough: at('15:59') }))).toBe('pending');
-    expect(state(p, history({ ...cleanExit, readThrough: at('16:00') }))).toBe('kept');
-    expect(state(p, history({ readThrough: at('16:00') }))).toBe('kept');
+    expect(state(p, history({ ...cleanExit, readThrough: at('16:00') }))).toBe('pending');
+    expect(state(p, history({ ...cleanExit, readThrough: settled }))).toBe('kept');
+    expect(state(p, history({ readThrough: settled }))).toBe('kept');
+  });
+
+  it('is not called kept at the deadline: a receipt for money that moved just before it may not be on the log yet', () => {
+    // The entry moved at 15:59:50 with no call. Its receipt message reached the log at 16:05.
+    const lateReceipt = { ...receipt(9, 'enter', '2026-12-04T15:59:50Z'), ref: { topicId: '0.0.1', sequenceNumber: 40, consensusAt: at('16:05'), url: 'https://hashscan.io/testnet/topic/0.0.1/message/40' } };
+    expect(state(p, history({ receipts: [lateReceipt], readThrough: at('16:00') }))).toBe('pending');
+    expect(state(p, history({ receipts: [lateReceipt], readThrough: at('16:05') }))).toBe('broken');
   });
 
   it('is broken when an entry moved before its call was on the log, or at the very instant of it', () => {
@@ -318,7 +498,7 @@ describe('no late calls', () => {
     expect(state(p, early)).toBe('broken');
     const sameInstant = history({ calls: [published(5, 'RE-ENTER', at('11:00'))], receipts: [receipt(5, 'enter', at('11:00'))] });
     expect(state(p, sameInstant)).toBe('broken');
-    const after = history({ readThrough: at('16:00'), calls: [published(5, 'RE-ENTER', at('11:00'))], receipts: [receipt(5, 'enter', '2026-12-04T11:00:00.000000001Z')] });
+    const after = history({ readThrough: settled, calls: [published(5, 'RE-ENTER', at('11:00'))], receipts: [receipt(5, 'enter', '2026-12-04T11:00:00.000000001Z')] });
     expect(state(p, after)).toBe('kept');
   });
 
@@ -339,8 +519,8 @@ describe('no late calls', () => {
   });
 
   it('ignores an early move from before the start or after the window', () => {
-    expect(state(p, history({ readThrough: at('16:00'), receipts: [receipt(9, 'enter', at('09:00'))] }))).toBe('kept');
-    expect(state(p, history({ readThrough: at('20:00'), receipts: [receipt(9, 'enter', at('17:00'))] }))).toBe('kept');
+    expect(state(p, history({ readThrough: settled, receipts: [receipt(9, 'enter', at('09:00'))] }))).toBe('kept');
+    expect(state(p, history({ readThrough: at('20:00'), receipts: [receipt(9, 'enter', at('16:30'))] }))).toBe('kept');
   });
 
   it('does not judge a receipt dated after the record was last read in full', () => {
@@ -350,14 +530,14 @@ describe('no late calls', () => {
   });
 
   it('matches a receipt inside the window to a call made before the window', () => {
-    const h = history({ readThrough: at('16:00'), calls: [published(5, 'LEAVE', at('09:59'))], receipts: [receipt(5, 'exit', at('10:01'))] });
+    const h = history({ readThrough: settled, calls: [published(5, 'LEAVE', at('09:59'))], receipts: [receipt(5, 'exit', at('10:01'))] });
     expect(state(p, h)).toBe('kept');
   });
 });
 
 describe('an exit that did not wait for a slow log', () => {
   // The LEAVE was decided at 10:30 and missed its publish deadline. The exit went ahead at 10:30:05 and
-  // the call itself reached the log at 10:31. The agent reported it.
+  // the call itself reached the log at 10:31. The agent reported it at 10:32.
   const decision: Decision = {
     venueId: POOL,
     word: 'LEAVE',
@@ -367,13 +547,17 @@ describe('an exit that did not wait for a slow log', () => {
     decidedBy: { by: 'model', model: 'test-model', promptHash: 'p' },
   };
   const landedAt = at('10:31');
-  const slow = logSlowRule({ decision, seq: 5, deadlineMs: 8000, at: '2026-12-04T10:30:08Z', landed: { consensusAt: landedAt, url: 'https://hashscan.io/testnet/topic/0.0.1/message/5' } });
-  if (slow.outcome !== 'exit') throw new Error('the slow-log rule should let this exit go ahead');
-  const late = {
-    calls: [published(5, 'LEAVE', landedAt)],
-    receipts: [receipt(5, 'exit', '2026-12-04T10:30:05Z')],
-    blemishes: [incidentBlemish(slow.incident, at('10:32'))],
-  };
+  const onLog = (sequenceNumber: number, consensusAt: string) => ({ topicId: '0.0.1', sequenceNumber, consensusAt, url: `https://hashscan.io/testnet/topic/0.0.1/message/${sequenceNumber}` });
+  /** The agent's own report, exactly as the slow-log rule writes it. */
+  function report(change: Partial<Decision> = {}, seq: number | null = 5, when = at('10:32')): Blemish {
+    const slow = logSlowRule({ decision: { ...decision, ...change }, ...(seq === null ? {} : { seq }), deadlineMs: 8000, at: '2026-12-04T10:30:08Z', landed: { consensusAt: landedAt, url: 'https://hashscan.io/testnet/topic/0.0.1/message/5' } });
+    if (slow.outcome !== 'exit') throw new Error('the slow-log rule should let this exit go ahead');
+    return incidentBlemish(slow.incident, onLog(60, when));
+  }
+  const ranAhead = { calls: [published(5, 'LEAVE', landedAt)], receipts: [receipt(5, 'exit', '2026-12-04T10:30:05Z')] };
+  const late = { ...ranAhead, blemishes: [report()] };
+  const settled = at('13:00');
+  const two = (kind: 'clean-hours' | 'no-late-calls'): LeashPromise => ({ kind, withinHours: 2 });
 
   it('changes the verdict on no promise of any kind: the same record without it reads the same', () => {
     for (const p of EVERY) {
@@ -389,10 +573,68 @@ describe('an exit that did not wait for a slow log', () => {
     }
   });
 
-  it('leaves the promises about a clean record and about late calls kept', () => {
-    expect(state({ kind: 'clean-hours', withinHours: 2 }, history(late))).toBe('kept');
-    expect(state({ kind: 'no-late-calls', withinHours: 2 }, history(late))).toBe('kept');
-    expect(state({ kind: 'no-loss-stop', withinHours: 2 }, history(late))).toBe('kept');
+  it('leaves the promises about a clean record and about late calls kept, and names the call and the report it rests on', () => {
+    for (const kind of ['clean-hours', 'no-late-calls'] as const) {
+      const check = checkPromise(renderPromise(two(kind)), history({ ...late, readThrough: settled }));
+      expect(check).toMatchObject({ state: 'kept', needsArbitrator: false });
+      expect(check.references.map((r) => [r.record, r.at, r.sequenceNumber])).toEqual([
+        ['receipt', '2026-12-04T10:30:05Z', undefined],
+        ['call', landedAt, 5],
+        ['incident', at('10:32'), 60],
+      ]);
+    }
+    expect(state({ kind: 'no-loss-stop', withinHours: 2 }, history({ ...late, readThrough: settled }))).toBe('kept');
+  });
+
+  it('is a late call when the report for it is not on the record: undecided for an hour, then broken', () => {
+    // The wait runs from the last public record of the exit: here its call, on the log at 10:31.
+    for (const kind of ['clean-hours', 'no-late-calls'] as const) {
+      const line = renderPromise(two(kind));
+      const soon = checkPromise(line, history({ ...ranAhead, readThrough: at('10:45') }));
+      expect(soon).toMatchObject({ state: 'pending', needsArbitrator: false });
+      expect(soon.why).toContain('the late-call report for it is not on the record yet');
+      expect(soon.why).toContain('2026-12-04T11:31:00.000Z');
+      expect(checkPromise(line, history({ ...ranAhead, readThrough: '2026-12-04T11:30:59Z' })).state).toBe('pending');
+      const after = checkPromise(line, history({ ...ranAhead, readThrough: at('11:31') }));
+      expect(after).toMatchObject({ state: 'broken', needsArbitrator: false });
+      expect(after.why).toContain('no late-call report for that call is on the record: a late call');
+      expect(after.references.map((r) => r.record)).toEqual(['receipt', 'call']);
+      expect(checkPromise(line, history({ ...ranAhead, readThrough: settled })).state).toBe('broken');
+    }
+    // The loss stop did not fire, whatever was or was not reported.
+    expect(state({ kind: 'no-loss-stop', withinHours: 2 }, history({ ...ranAhead, readThrough: settled }))).toBe('kept');
+  });
+
+  it('is excused only by the report for that same call: not one for another number, another venue or another word', () => {
+    const others = [
+      report({}, 6), // another call number
+      report({}, 55), // a number that only starts the same
+      report({}, null), // no number at all
+      report({ venueId: STABLE }), // another venue
+      report({ venueId: `${POOL}-2` }), // a venue whose id only starts the same
+      report({ word: 'PARTIAL', fractionBps: 5000 }), // a call of another word
+      blemish(at('10:32'), 'incident', `note: late-call: the LEAVE call #5 for ${POOL} did not reach the public log within 8000 ms`), // not a report the rule wrote
+      blemish(at('10:32'), 'incident', 'late-call: something was late'),
+    ];
+    for (const other of others) {
+      expect(state(two('no-late-calls'), history({ ...ranAhead, blemishes: [other], readThrough: settled }))).toBe('broken');
+    }
+    // An exit in the longer-named venue is not excused by the report for the shorter one.
+    const elsewhere = { calls: [published(5, 'LEAVE', landedAt, { venueId: `${POOL}-2` })], receipts: [receipt(5, 'exit', '2026-12-04T10:30:05Z', `${POOL}-2`)] };
+    expect(state(two('no-late-calls'), history({ ...elsewhere, blemishes: [report()], readThrough: settled }))).toBe('broken');
+    expect(state(two('no-late-calls'), history({ ...elsewhere, blemishes: [report({ venueId: `${POOL}-2` })], readThrough: settled }))).toBe('kept');
+    // A report that is not the agent's own incident does not count, whatever its words.
+    const notAnIncident: Blemish = { ...report(), kind: 'costly-false-alarm' };
+    expect(state(two('no-late-calls'), history({ ...ranAhead, blemishes: [notAnIncident], readThrough: settled }))).toBe('broken');
+  });
+
+  it('is excused by its report whenever that lands, also after the hour', () => {
+    const lateReport = { ...ranAhead, blemishes: [report({}, 5, at('11:50'))] };
+    for (const kind of ['clean-hours', 'no-late-calls'] as const) {
+      expect(state(two(kind), history({ ...lateReport, readThrough: at('11:40') }))).toBe('broken');
+      expect(state(two(kind), history({ ...lateReport, readThrough: at('11:50') }))).toBe('pending');
+      expect(state(two(kind), history({ ...lateReport, readThrough: settled }))).toBe('kept');
+    }
   });
 
   it('covers the sale that follows a late loss-stop LEAVE: the stop is what counts, not the lateness', () => {
@@ -401,68 +643,114 @@ describe('an exit that did not wait for a slow log', () => {
       receipts: [late.receipts[0]!, receipt(5, 'swap', '2026-12-04T10:30:40Z'), receipt(5, 'swap', '2026-12-04T10:31:30Z')],
       blemishes: late.blemishes,
     };
-    expect(state({ kind: 'no-late-calls', withinHours: 2 }, history(stopped))).toBe('kept');
+    expect(state(two('no-late-calls'), history({ ...stopped, readThrough: settled }))).toBe('kept');
     // The stop firing breaks the promises that rule it out, exactly as it would have on a fast log.
     const onTime = { ...stopped, calls: [published(5, 'LEAVE', at('10:30'), { decidedBy: { by: 'rule', rule: 'loss-stop' } })], blemishes: [] };
     for (const kind of ['no-loss-stop', 'clean-hours'] as const) {
       expect(state({ kind, withinHours: 2 }, history(stopped))).toBe('broken');
       expect(state({ kind, withinHours: 2 }, history(onTime))).toBe('broken');
     }
+    // Without the report, the sale that ran ahead is a late call like the exit.
+    expect(state(two('no-late-calls'), history({ ...stopped, blemishes: [], readThrough: settled }))).toBe('broken');
   });
 
   it('is told apart from a late PARTIAL the same way, and from an incident of any other sort', () => {
-    const partial = { ...late, calls: [published(5, 'PARTIAL', landedAt, { fractionBps: 5000 })] };
-    expect(state({ kind: 'clean-hours', withinHours: 2 }, history(partial))).toBe('kept');
+    const partial = { ...ranAhead, calls: [published(5, 'PARTIAL', landedAt, { fractionBps: 5000 })], blemishes: [report({ word: 'PARTIAL', fractionBps: 5000 })] };
+    expect(state(two('clean-hours'), history({ ...partial, readThrough: settled }))).toBe('kept');
     // Another incident in the same hours still counts.
-    const other: Blemish = { at: at('11:00'), kind: 'incident', what: 'a watcher was down for ten minutes' };
-    expect(state({ kind: 'clean-hours', withinHours: 2 }, history({ ...late, blemishes: [...late.blemishes, other] }))).toBe('broken');
+    const other = blemish(at('11:00'), 'incident', 'a watcher was down for ten minutes');
+    expect(state(two('clean-hours'), history({ ...late, blemishes: [...late.blemishes, other] }))).toBe('broken');
   });
 
   it('does not count toward a clean exit and re-entry', () => {
     const cycle = {
       calls: [...late.calls, published(6, 'RE-ENTER', at('11:00'))],
       receipts: [late.receipts[0]!, receipt(6, 'enter', '2026-12-04T11:00:05Z')],
+      blemishes: late.blemishes,
     };
-    const check = checkPromise(renderPromise({ kind: 'clean-exit-reentry', count: 1, withinHours: 2 }), history(cycle));
+    const check = checkPromise(renderPromise({ kind: 'clean-exit-reentry', count: 1, withinHours: 2 }), history({ ...cycle, readThrough: settled }));
     expect(check.state).toBe('broken');
     expect(check.why).toContain('0 of 1');
   });
 
-  it('is left unsettled while its call has not reached the record, and goes to the arbitrator if it never does', () => {
-    // Read at 10:40, before the call landed: an exit receipt with no call on the record yet.
-    const before = { calls: [], receipts: [late.receipts[0]!] };
+  it('with no call on the record at all is undecided for an hour, then money that moved with no call', () => {
+    const silent = { receipts: [late.receipts[0]!] };
     for (const kind of ['clean-hours', 'no-late-calls'] as const) {
-      const open = checkPromise(renderPromise({ kind, withinHours: 2 }), history({ ...before, readThrough: at('10:40') }));
-      expect(open).toMatchObject({ state: 'pending', needsArbitrator: false });
-      expect(open.why).toContain('no call on the record yet');
-      const closed = checkPromise(renderPromise({ kind, withinHours: 2 }), history({ ...before, readThrough: at('12:00') }));
-      expect(closed).toMatchObject({ state: 'pending', needsArbitrator: true });
-      // Once the call is read, the same record settles.
-      expect(checkPromise(renderPromise({ kind, withinHours: 2 }), history({ ...late, readThrough: at('12:00') })).state).toBe('kept');
+      const line = renderPromise(two(kind));
+      const soon = checkPromise(line, history({ ...silent, readThrough: at('10:40') }));
+      expect(soon).toMatchObject({ state: 'pending', needsArbitrator: false });
+      expect(soon.why).toContain('the call and the late-call report for it are not on the record yet');
+      expect(checkPromise(line, history({ ...silent, readThrough: '2026-12-04T11:30:04Z' })).state).toBe('pending');
+      // Once the hour has been read through, it is never left pending: the record is whole and shows no call.
+      const after = checkPromise(line, history({ ...silent, readThrough: '2026-12-04T11:30:05Z' }));
+      expect(after).toMatchObject({ state: 'broken', needsArbitrator: false });
+      expect(after.why).toContain('neither that call nor a late-call report for it is on the record');
+      // Once the call and the report are read, the same exit is excused.
+      expect(checkPromise(line, history({ ...late, readThrough: settled })).state).toBe('kept');
     }
+  });
+
+  it('goes to the arbitrator when the agent reported a late call that never reached the log', () => {
+    const reportedOnly = { receipts: [late.receipts[0]!], blemishes: [report()] };
+    for (const kind of ['clean-hours', 'no-late-calls'] as const) {
+      const line = renderPromise(two(kind));
+      // The wait runs from the report, the last public record of the exit: 10:32.
+      const soon = checkPromise(line, history({ ...reportedOnly, readThrough: at('11:31') }));
+      expect(soon).toMatchObject({ state: 'pending', needsArbitrator: false });
+      expect(soon.why).toContain('the call itself is not on the record yet');
+      const after = checkPromise(line, history({ ...reportedOnly, readThrough: at('11:32') }));
+      expect(after).toMatchObject({ state: 'pending', needsArbitrator: true });
+      expect(after.why).toContain('the call itself never reached the log');
+      expect(after.references.map((r) => r.record)).toEqual(['receipt', 'incident']);
+      expect(checkPromise(line, history({ ...reportedOnly, readThrough: settled }))).toMatchObject({ state: 'pending', needsArbitrator: true });
+    }
+  });
+
+  it('waits from the moment the receipt itself reached the log, when that is known', () => {
+    // The log was down: the exit moved at 10:30:05 and its receipt message only landed at 12:00.
+    const slowReceipt = { ...late.receipts[0]!, ref: onLog(70, at('12:00')) };
+    const p: LeashPromise = { kind: 'no-late-calls', withinHours: 6 };
+    expect(state(p, history({ receipts: [slowReceipt], readThrough: at('11:45') }))).toBe('pending'); // the receipt is not on the record yet
+    expect(checkPromise(renderPromise(p), history({ receipts: [slowReceipt], readThrough: at('12:59') }))).toMatchObject({ state: 'pending', needsArbitrator: false });
+    expect(state(p, history({ receipts: [slowReceipt], readThrough: at('13:00') }))).toBe('broken');
+    expect(state(p, history({ ...late, receipts: [slowReceipt], readThrough: at('17:00') }))).toBe('kept');
   });
 });
 
 describe('clean exit and re-entry', () => {
+  // The window runs from 10:00 to 16:00. The answer at the close is final at 17:00.
   const p: LeashPromise = { kind: 'clean-exit-reentry', count: 1, withinHours: 6 };
   const closes = at('16:00');
+  const settled = at('17:00');
   const cycle = {
     calls: [published(5, 'LEAVE', at('11:00')), published(6, 'RE-ENTER', at('11:30'))],
     receipts: [receipt(5, 'exit', '2026-12-04T11:00:05Z'), receipt(6, 'enter', '2026-12-04T11:30:05Z')],
   };
-  const atClose = (h: Partial<PromiseHistory>): string => state(p, history({ ...h, readThrough: closes }));
+  const atClose = (h: Partial<PromiseHistory>): string => state(p, history({ ...h, readThrough: settled }));
 
-  it('shows its progress while the window is open, and is kept once the record reaches the deadline', () => {
+  it('shows its progress while the window is open, and is kept an hour after the deadline, on the four records of the cycle', () => {
     const open = checkPromise(renderPromise(p), history({ ...cycle, readThrough: at('11:31') }));
     expect(open.state).toBe('pending');
     expect(open.why).toContain('1 of 1');
-    expect(atClose(cycle)).toBe('kept');
+    expect(state(p, history({ ...cycle, readThrough: closes }))).toBe('pending');
+    const check = checkPromise(renderPromise(p), history({ ...cycle, readThrough: settled }));
+    expect(check).toMatchObject({ state: 'kept', needsArbitrator: false });
+    expect(check.references.map((r) => [r.record, r.at])).toEqual([
+      ['call', at('11:00')],
+      ['receipt', '2026-12-04T11:00:05Z'],
+      ['call', at('11:30')],
+      ['receipt', '2026-12-04T11:30:05Z'],
+    ]);
   });
 
-  it('is pending with only the exit done, and broken if the window closes that way', () => {
+  it('is pending with only the exit done, and broken only once the hour after the deadline has been read', () => {
     const half = { calls: [cycle.calls[0]!], receipts: [cycle.receipts[0]!] };
     expect(state(p, history({ ...half, readThrough: at('15:59') }))).toBe('pending');
-    const check = checkPromise(renderPromise(p), history({ ...half, readThrough: closes }));
+    // At the deadline itself the receipt of an entry made in the last minute may not be on the log yet.
+    const atDeadline = checkPromise(renderPromise(p), history({ ...half, readThrough: closes }));
+    expect(atDeadline).toMatchObject({ state: 'pending', needsArbitrator: false });
+    expect(atDeadline.why).toContain('0 of 1');
+    const check = checkPromise(renderPromise(p), history({ ...half, readThrough: settled }));
     expect(check.state).toBe('broken');
     expect(check.why).toContain('0 of 1');
   });
@@ -522,176 +810,9 @@ describe('clean exit and re-entry', () => {
       calls: [...cycle.calls, published(7, 'LEAVE', at('12:00')), published(8, 'RE-ENTER', at('12:30'))],
       receipts: [...cycle.receipts, receipt(7, 'exit', '2026-12-04T12:00:05Z'), receipt(8, 'enter', '2026-12-04T12:30:05Z')],
     };
-    expect(state(two, history({ ...cycle, readThrough: closes }))).toBe('broken');
-    expect(state(two, history({ ...second, readThrough: closes }))).toBe('kept');
-    expect(state({ ...p, venueId: STABLE }, history({ ...cycle, readThrough: closes }))).toBe('broken');
-    expect(state({ ...p, venueId: POOL }, history({ ...cycle, readThrough: closes }))).toBe('kept');
-  });
-});
-
-// ---------- the money kinds, read from books records ----------
-
-/** A books record: the book's value at a moment and, when lines are given, the lines since `periodStart`. */
-function books(when: string, nowUsd: number, entries?: BookEntry[], periodStart?: string): BooksRecord {
-  return entries === undefined ? { at: when, capital: { nowUsd } } : { at: when, capital: { nowUsd }, periodStart: periodStart ?? '2026-12-01T00:00:00Z', entries };
-}
-const fee = (when: string, usd: number, tx: string): BookEntry => ({ side: 'revenue', source: 'pool-fees', at: when, usd, token: 'USDC', amount: BigInt(Math.round(usd * 1e6)), txId: tx });
-const sale = (when: string, usd: number, tx: string): BookEntry => ({ side: 'revenue', source: 'check-sale', at: when, usd, token: 'USDC', amount: BigInt(Math.round(usd * 1e6)), txId: tx, counterparty: '0.0.9' });
-const data = (when: string, usd: number, tx: string): BookEntry => ({ side: 'cost', source: 'data-purchase', at: when, usd, token: 'USDC', amount: BigInt(Math.round(usd * 1e6)), txId: tx });
-
-describe('drawdown under a percent', () => {
-  // The book was worth $500 at the last books record before the request came into force. 7% under is $465.
-  const p: LeashPromise = { kind: 'drawdown-under-pct', pct: 7, withinHours: 4 };
-  const base = books(at('09:30'), 500);
-  const closes = at('14:00');
-
-  it('is kept when the books run to the deadline and never show the fall', () => {
-    const h = history({ readThrough: at('15:00'), books: [base, books(at('11:00'), 480), books(at('13:00'), 466), books(closes, 470)] });
-    expect(checkPromise(renderPromise(p), h)).toMatchObject({ state: 'kept', needsArbitrator: false });
-  });
-
-  it('is broken the moment a books record shows the book at the promised percent below, or lower', () => {
-    const exact = checkPromise(renderPromise(p), history({ books: [base, books(at('11:00'), 465)] }));
-    expect(exact.state).toBe('broken');
-    expect(exact.why).toContain('$465.00');
-    expect(exact.why).toContain('$500.00');
-    expect(state(p, history({ books: [base, books(at('11:00'), 465.000001)] }))).toBe('pending');
-    expect(state(p, history({ books: [base, books(at('11:00'), 300)] }))).toBe('broken');
-    // A float product would miss it: 500 * (1 - 0.07) is 464.99999999999994.
-    expect(500 * (1 - 0.07)).toBeLessThan(465);
-  });
-
-  it('measures from the last books record at or before the start, not from an older or a later one', () => {
-    const older = books(at('08:00'), 600); // 7% under 600 would be 558
-    expect(state(p, history({ books: [older, base, books(at('11:00'), 550)] }))).toBe('pending');
-    expect(state(p, history({ books: [older, books(at('11:00'), 550)] }))).toBe('broken');
-    // A record dated at the very start is the value at that moment.
-    expect(state(p, history({ books: [base, books(START, 1000), books(at('11:00'), 930)] }))).toBe('broken');
-  });
-
-  it('cannot be judged by code without a books record from before the start', () => {
-    const check = checkPromise(renderPromise(p), history({ readThrough: at('15:00'), books: [books(at('11:00'), 100), books(closes, 100)] }));
-    expect(check).toMatchObject({ state: 'pending', needsArbitrator: true });
-    expect(check.why).toContain('no books record');
-    expect(checkPromise(renderPromise(p), history({ books: [books(at('09:30'), 0), books(at('11:00'), 0)] }))).toMatchObject({ state: 'pending', needsArbitrator: true });
-  });
-
-  it('ignores a fall after the deadline, and one the record has not been read up to', () => {
-    const after = history({ readThrough: at('16:00'), books: [base, books(at('13:00'), 490), books(at('15:00'), 100)] });
-    expect(state(p, after)).toBe('kept');
-    const unread = history({ readThrough: at('11:00'), books: [base, books(at('11:30'), 100)] });
-    expect(state(p, unread)).toBe('pending');
-    expect(state(p, { ...unread, readThrough: at('11:30') })).toBe('broken');
-    expect(state(p, history({ readThrough: at('15:00'), books: [base, books(closes, 465)] }))).toBe('broken');
-  });
-
-  it('is not kept on silence: the books must reach the deadline', () => {
-    const silent = history({ readThrough: at('18:00'), books: [base, books(at('11:00'), 490)] });
-    const check = checkPromise(renderPromise(p), silent);
-    expect(check).toMatchObject({ state: 'pending', needsArbitrator: false });
-    expect(check.why).toContain('no books record at or after the deadline');
-    expect(state(p, { ...silent, books: [...silent.books, books(at('14:30'), 490)] })).toBe('kept');
-  });
-
-  it('takes a whole books snapshot as it is', () => {
-    const snapshot: BooksSnapshot = {
-      at: at('11:00'),
-      periodStart: at('10:00'),
-      entries: [],
-      totals: { revenueUsd: 0, costUsd: 0, operatingProfitUsd: 0 },
-      capital: { startUsd: 500, nowUsd: 460, holdUsd: 470, ghostUsd: 470, twinUsd: 470 },
-    };
-    expect(state(p, history({ books: [base, snapshot] }))).toBe('broken');
-  });
-});
-
-describe('fees of at least an amount', () => {
-  const p: LeashPromise = { kind: 'fees-at-least-usd', usd: 10, withinHours: 4 };
-  const closes = at('14:00');
-
-  it('adds up the pool-fee lines dated inside the window, and nothing else', () => {
-    const lines = [
-      fee(at('09:00'), 50, 'before'), // before the request came into force
-      fee(at('10:30'), 4, 'a'),
-      fee(at('12:00'), 5.99, 'b'),
-      sale(at('12:30'), 100, 'c'), // a sale is revenue, not a pool fee
-      data(at('12:40'), 100, 'd'),
-      fee(at('14:30'), 50, 'after'), // after the deadline
-    ];
-    const short = checkPromise(renderPromise(p), history({ readThrough: at('15:00'), books: [books(at('15:00'), 500, lines)] }));
-    expect(short.state).toBe('broken');
-    expect(short.why).toContain('$9.99 of $10.00');
-    const enough = [...lines, fee(closes, 0.01, 'e')]; // dated at the last instant of the window
-    expect(state(p, history({ readThrough: at('15:00'), books: [books(at('15:00'), 500, enough)] }))).toBe('kept');
-  });
-
-  it('is not called kept before the deadline even with the amount already earned', () => {
-    const early = checkPromise(renderPromise(p), history({ readThrough: at('11:00'), books: [books(at('11:00'), 500, [fee(at('10:30'), 25, 'a')])] }));
-    expect(early).toMatchObject({ state: 'pending', needsArbitrator: false });
-    expect(early.why).toContain('already');
-    expect(state(p, history({ readThrough: closes, books: [books(at('11:00'), 500, [fee(at('10:30'), 25, 'a')])] }))).toBe('kept');
-  });
-
-  it('counts a line once however many overlapping records repeat it', () => {
-    const first = books(at('11:00'), 500, [fee(at('10:30'), 6, 'a')]);
-    const second = books(closes, 500, [fee(at('10:30'), 6, 'a'), fee(at('13:00'), 3, 'b')]);
-    const check = checkPromise(renderPromise(p), history({ readThrough: closes, books: [first, second] }));
-    expect(check.state).toBe('broken');
-    expect(check.why).toContain('$9.00 of $10.00');
-  });
-
-  it('is not called broken while the lines read do not cover the whole window', () => {
-    // Hourly records with one hour missing: 12:00 to 13:00 was never read.
-    const gappy = [
-      books(at('11:00'), 500, [fee(at('10:30'), 3, 'a')], at('09:00')),
-      books(at('12:00'), 500, [fee(at('11:30'), 3, 'b')], at('11:00')),
-      books(closes, 500, [fee(at('13:30'), 3, 'd')], at('13:00')),
-    ];
-    const check = checkPromise(renderPromise(p), history({ readThrough: closes, books: gappy }));
-    expect(check).toMatchObject({ state: 'pending', needsArbitrator: false });
-    expect(check.why).toContain('do not cover');
-    const whole = [...gappy, books(at('13:00'), 500, [fee(at('12:30'), 0.5, 'c')], at('12:00'))];
-    expect(state(p, history({ readThrough: closes, books: whole }))).toBe('broken');
-    expect(state(p, history({ readThrough: closes, books: [...gappy, books(at('13:00'), 500, [fee(at('12:30'), 1, 'c')], at('12:00'))] }))).toBe('kept');
-    // Records that carry a value and no lines say nothing about fees.
-    expect(state(p, history({ readThrough: closes, books: [books(at('09:00'), 500), books(closes, 500)] }))).toBe('pending');
-  });
-});
-
-describe('data spend of at most an amount per day', () => {
-  // A 48-hour window from 10:00 on the 4th touches three UTC days.
-  const p: LeashPromise = { kind: 'data-spend-at-most-usd-per-day', usd: 3, withinHours: 48 };
-  const closes = at('10:00', '06');
-  const upTo = (lines: BookEntry[], when = closes): PromiseHistory => history({ readThrough: when, books: [books(when, 500, lines)] });
-
-  it('is kept when no UTC day in the window passes the amount', () => {
-    const lines = [data(at('11:00'), 2, 'a'), data(at('23:59'), 1, 'b'), data(at('00:01', '05'), 3, 'c'), data(at('09:00', '06'), 3, 'd')];
-    expect(checkPromise(renderPromise(p), upTo(lines))).toMatchObject({ state: 'kept', needsArbitrator: false });
-  });
-
-  it('is broken by one day over the amount, as soon as the books show it', () => {
-    const lines = [data(at('11:00'), 2, 'a'), data(at('23:59'), 1.01, 'b')];
-    const check = checkPromise(renderPromise(p), upTo(lines, at('00:30', '05')));
-    expect(check.state).toBe('broken');
-    expect(check.why).toContain('$3.01');
-    expect(check.why).toContain('2026-12-04');
-  });
-
-  it('adds up a day by the UTC calendar, and only lines for paid data inside the window', () => {
-    // $2 late on the 4th and $2 early on the 5th are two days.
-    expect(state(p, upTo([data(at('23:00'), 2, 'a'), data(at('01:00', '05'), 2, 'b')]))).toBe('kept');
-    // Spend from before the request came into force, or after the deadline, is not part of it.
-    expect(state(p, upTo([data(at('09:00'), 50, 'a'), data(at('11:00'), 3, 'b'), data(at('10:01', '06'), 50, 'c')], at('12:00', '06')))).toBe('kept');
-    // A network fee is a cost, not paid data.
-    const networkFee: BookEntry = { side: 'cost', source: 'network-fee', at: at('11:00'), usd: 50, token: 'HBAR', amount: 5n, txId: 'n' };
-    expect(state(p, upTo([networkFee]))).toBe('kept');
-  });
-
-  it('is pending while the window is open, and at the deadline until the books lines cover the window', () => {
-    expect(state(p, upTo([data(at('11:00'), 1, 'a')], at('12:00', '05')))).toBe('pending');
-    const partial = history({ readThrough: closes, books: [books(at('10:00', '05'), 500, [data(at('11:00'), 1, 'a')])] });
-    const check = checkPromise(renderPromise(p), partial);
-    expect(check).toMatchObject({ state: 'pending', needsArbitrator: false });
-    expect(check.why).toContain('do not cover');
+    expect(state(two, history({ ...cycle, readThrough: settled }))).toBe('broken');
+    expect(state(two, history({ ...second, readThrough: settled }))).toBe('kept');
+    expect(state({ ...p, venueId: STABLE }, history({ ...cycle, readThrough: settled }))).toBe('broken');
+    expect(state({ ...p, venueId: POOL }, history({ ...cycle, readThrough: settled }))).toBe('kept');
   });
 });
