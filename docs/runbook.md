@@ -24,7 +24,7 @@ STAKEOUT_NETWORK=mainnet npx tsx src/run.ts --dry-run
 ```
 
 With no topics set up yet it tries the starting leash of the design record ($500 in all) and assumes the
-agent holds $500 of USDC. To try your own numbers, write them to a file and pass it:
+agent holds $500 of USDC and 25 HBAR for fees. To try your own numbers, write them to a file and pass it:
 
 ```
 STAKEOUT_NETWORK=mainnet npx tsx src/run.ts --dry-run --leash my-leash.json
