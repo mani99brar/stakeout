@@ -236,10 +236,13 @@ class Collector {
       const until = then ? await mirror.slotAt(contractId, slot, to) : undefined;
       if (!stored || !answered || !then || !until) return undefined;
       const [storedNow, counterNow, a, b] = [BigInt(stored.value), word(answered, 0), BigInt(then.value), BigInt(until.value)];
-      // The slot is the counter if it equals what the function answers (a swap may land between
-      // the two reads, hence the small allowance) and it only ever grew.
-      const drift = counterNow - storedNow;
-      if (drift < 0n || drift * 100n > counterNow - a || a > b || b > counterNow) return undefined;
+      // The slot is the counter if it holds what the function answers and it never ran backwards.
+      // The slot and the function are read moments apart and each answer may be reused for
+      // hours, so either may be the newer one, and both may be older than the last midnight:
+      // they may differ by up to a quarter of the 30 days' growth, in either direction. A slot
+      // that holds something else differs by far more than that.
+      const apart = counterNow > storedNow ? counterNow - storedNow : storedNow - counterNow;
+      if (a > b || storedNow < a || apart * 4n > b - a) return undefined;
       grown.push(b - a);
     }
     return {

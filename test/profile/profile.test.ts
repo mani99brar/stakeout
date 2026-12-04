@@ -371,6 +371,18 @@ describe('fee counters of a pool', () => {
     expect(evening.profile.scores.profit).toBe(morning.profile.scores.profit);
   });
 
+  it('does not drop the measure because one of the two reads of "now" is older than the other', async () => {
+    const want = (await graded(counters(...good))).facts.pool!.feeGrowth;
+    // The slot was read after the function's answer was stored: the slot is ahead.
+    const slotAhead = await graded(counters({ ...good[0], answered: good[0].now - Q / 100n }, good[1]));
+    expect(slotAhead.facts.pool!.feeGrowth).toEqual(want);
+    // Both answers were stored before midnight and are reused after it: "now" is behind the midnight value.
+    const before: Counter = { ...good[0], now: good[0].until - Q / 20n };
+    const reused = await graded(counters(before, good[1]));
+    expect(reused.facts.pool!.feeGrowth).toEqual(want);
+    expect(reused.profile.estimates.feeAprFrom).toBe('fee counters');
+  });
+
   it('falls back to the volume estimate when the slots are not the counters, or the pool is too young', async () => {
     // The function answers something else than the slot holds: the layout is not the one assumed.
     const wrong = await graded(counters({ ...good[0], answered: 3n * Q }, good[1]));
