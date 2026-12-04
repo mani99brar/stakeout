@@ -9,7 +9,11 @@ import {MockArbitrator, MockTemplateRegistry, MockEvidenceModule} from "./Mocks.
 /// A challenger that refuses every payment.
 contract RefusesMoney {
     function file(LeashDispute target, string calldata id) external payable returns (uint256) {
-        return target.challenge{value: msg.value}(id, "https://example.org/r", "a promise", "{}");
+        return target.challenge{value: msg.value}(
+            LeashDispute.Filing(
+                id, "7", "1796342279.373162104", "a promise", "2026-12-05T08:00:00.000000000Z", "2026-12-06T08:00:00.000000000Z", "{}"
+            )
+        );
     }
 
     function collect(LeashDispute target) external {
@@ -24,7 +28,11 @@ contract Reenters {
 
     function file(LeashDispute _target, string calldata id) external payable returns (uint256) {
         target = _target;
-        return _target.challenge{value: msg.value}(id, "https://example.org/r", "a promise", "{}");
+        return _target.challenge{value: msg.value}(
+            LeashDispute.Filing(
+                id, "7", "1796342279.373162104", "a promise", "2026-12-05T08:00:00.000000000Z", "2026-12-06T08:00:00.000000000Z", "{}"
+            )
+        );
     }
 
     function collect() external {
@@ -45,7 +53,10 @@ contract LeashDisputeTest is Test {
     uint256 constant DELAY = 1 days;
 
     string constant ID = "leash-2026-12-05-01";
-    string constant URL = "https://hashscan.io/mainnet/topic/0.0.1234/message/7";
+    string constant NUMBER = "7";
+    string constant TIME = "1796342279.373162104";
+    string constant IN_FORCE = "2026-12-05T08:00:00.000000000Z";
+    string constant DEADLINE = "2026-12-06T08:00:00.000000000Z";
     string constant PROMISE = "For 24 hours I will hold no more than $100 in any venue graded C.";
     string constant EVIDENCE = '{"name":"Challenge","description":"See https://hashscan.io/mainnet/transaction/1"}';
 
@@ -82,11 +93,32 @@ contract LeashDisputeTest is Test {
         ld.postBond{value: BOND}();
     }
 
-    function _parts() internal pure returns (string[4] memory p) {
+    function _parts() internal pure returns (string[7] memory p) {
         p[0] = "<id:";
-        p[1] = "|url:";
-        p[2] = "|promise:";
-        p[3] = ">";
+        p[1] = "|number:";
+        p[2] = "|time:";
+        p[3] = "|promise:";
+        p[4] = "|in-force:";
+        p[5] = "|deadline:";
+        p[6] = ">";
+    }
+
+    /// A well-formed filing about request `id`.
+    function _filing(string memory id) internal pure returns (LeashDispute.Filing memory) {
+        return LeashDispute.Filing(id, NUMBER, TIME, PROMISE, IN_FORCE, DEADLINE, EVIDENCE);
+    }
+
+    /// The well-formed filing about ID with one field replaced: 1 request id, 2 message number, 3 promise,
+    /// 4 evidence, 5 message time, 6 in-force time, 7 deadline. The numbers are the contract's BadField numbers.
+    function _with(uint8 field, string memory value) internal pure returns (LeashDispute.Filing memory f) {
+        f = _filing(ID);
+        if (field == 1) f.requestId = value;
+        else if (field == 2) f.messageNumber = value;
+        else if (field == 3) f.promiseText = value;
+        else if (field == 4) f.evidence = value;
+        else if (field == 5) f.messageTime = value;
+        else if (field == 6) f.inForceAt = value;
+        else f.deadline = value;
     }
 
     function _deploy(bytes memory _extraData) internal returns (LeashDispute) {
@@ -106,7 +138,7 @@ contract LeashDisputeTest is Test {
 
     function _file(string memory id) internal returns (uint256) {
         vm.prank(challenger);
-        return ld.challenge{value: FEE + DEPOSIT}(id, URL, PROMISE, EVIDENCE);
+        return ld.challenge{value: FEE + DEPOSIT}(_filing(id));
     }
 
     /// Every wei the contract holds is accounted for under exactly one heading.
@@ -235,8 +267,11 @@ contract LeashDisputeTest is Test {
         assertEq(registry.lastTag(), "LeashDispute");
         assertEq(
             registry.lastData(),
-            string.concat("<id:", ID, "|url:", URL, "|promise:", PROMISE, ">"),
-            "template is the four parts around the three fields, in order"
+            string.concat(
+                string.concat("<id:", ID, "|number:", NUMBER, "|time:", TIME, "|promise:", PROMISE),
+                string.concat("|in-force:", IN_FORCE, "|deadline:", DEADLINE, ">")
+            ),
+            "template is the seven parts around the six fields, in order"
         );
         assertEq(registry.lastMappings(), "[]");
         assertEq(evidence.lastGroup(), externalId);
@@ -296,12 +331,12 @@ contract LeashDisputeTest is Test {
     function test_challenge_rejectsUnderpayment() public {
         vm.prank(challenger);
         vm.expectRevert(abi.encodeWithSelector(LeashDispute.Underpaid.selector, FEE + DEPOSIT - 1, FEE + DEPOSIT));
-        ld.challenge{value: FEE + DEPOSIT - 1}(ID, URL, PROMISE, EVIDENCE);
+        ld.challenge{value: FEE + DEPOSIT - 1}(_filing(ID));
     }
 
     function test_challenge_creditsOverpaymentAndForwardsOnlyTheFee() public {
         vm.prank(challenger);
-        ld.challenge{value: FEE + DEPOSIT + 0.01 ether}(ID, URL, PROMISE, EVIDENCE);
+        ld.challenge{value: FEE + DEPOSIT + 0.01 ether}(_filing(ID));
         assertEq(address(arb).balance, FEE, "the court never gets the extra");
         assertEq(ld.owed(challenger), 0.01 ether);
         _books();
@@ -319,7 +354,7 @@ contract LeashDisputeTest is Test {
         arb.setCost(FEE + 1);
         vm.prank(challenger);
         vm.expectRevert(abi.encodeWithSelector(LeashDispute.Underpaid.selector, FEE + DEPOSIT, FEE + 1 + DEPOSIT));
-        ld.challenge{value: FEE + DEPOSIT}(ID, URL, PROMISE, EVIDENCE);
+        ld.challenge{value: FEE + DEPOSIT}(_filing(ID));
 
         // The fee falls: the lower fee is forwarded and the difference comes back.
         arb.setCost(FEE - 100);
@@ -336,7 +371,7 @@ contract LeashDisputeTest is Test {
         _file(ID);
         vm.prank(challenger);
         vm.expectRevert(abi.encodeWithSelector(LeashDispute.BondTooLow.selector, 0, BOND));
-        ld.challenge{value: FEE + DEPOSIT}("another-request", URL, PROMISE, EVIDENCE);
+        ld.challenge{value: FEE + DEPOSIT}(_filing("another-request"));
     }
 
     function test_challenge_oneCaseAtATimePerRequest() public {
@@ -345,67 +380,90 @@ contract LeashDisputeTest is Test {
         _file(ID);
         vm.prank(stranger);
         vm.expectRevert(LeashDispute.RequestInCourt.selector);
-        ld.challenge{value: FEE + DEPOSIT}(ID, URL, PROMISE, EVIDENCE);
+        ld.challenge{value: FEE + DEPOSIT}(_filing(ID));
+    }
+
+    function _expectBad(uint8 field, string memory value) internal {
+        vm.expectRevert(abi.encodeWithSelector(LeashDispute.BadField.selector, field));
+        ld.challenge{value: FEE + DEPOSIT}(_with(field, value));
     }
 
     function test_challenge_rejectsUnsafeFields() public {
         vm.startPrank(challenger);
-        uint256 v = FEE + DEPOSIT;
-        bytes memory badId = abi.encodeWithSelector(LeashDispute.BadField.selector, uint8(1));
-        bytes memory badUrl = abi.encodeWithSelector(LeashDispute.BadField.selector, uint8(2));
-        bytes memory badPromise = abi.encodeWithSelector(LeashDispute.BadField.selector, uint8(3));
-        bytes memory badEvidence = abi.encodeWithSelector(LeashDispute.BadField.selector, uint8(4));
 
-        vm.expectRevert(badId);
-        ld.challenge{value: v}("", URL, PROMISE, EVIDENCE);
-        vm.expectRevert(badId);
-        ld.challenge{value: v}("has space", URL, PROMISE, EVIDENCE);
-        vm.expectRevert(badId);
-        ld.challenge{value: v}('quote"', URL, PROMISE, EVIDENCE);
-        vm.expectRevert(badId);
-        ld.challenge{value: v}(string(new bytes(65)), URL, PROMISE, EVIDENCE);
-        vm.expectRevert(badId);
-        ld.challenge{value: v}(_repeat("a", 65), URL, PROMISE, EVIDENCE);
+        _expectBad(1, "");
+        _expectBad(1, "has space");
+        _expectBad(1, 'quote"');
+        _expectBad(1, string(new bytes(65)));
+        _expectBad(1, _repeat("a", 65));
 
-        vm.expectRevert(badUrl);
-        ld.challenge{value: v}(ID, "http://plain.example/r", PROMISE, EVIDENCE);
-        vm.expectRevert(badUrl);
-        ld.challenge{value: v}(ID, "javascript:alert(1)", PROMISE, EVIDENCE);
-        vm.expectRevert(badUrl);
-        ld.challenge{value: v}(ID, "https://", PROMISE, EVIDENCE);
-        vm.expectRevert(badUrl);
-        ld.challenge{value: v}(ID, "https://a.example/a b", PROMISE, EVIDENCE);
-        vm.expectRevert(badUrl);
-        ld.challenge{value: v}(ID, string.concat("https://a.example/", _repeat("a", 256)), PROMISE, EVIDENCE);
+        _expectBad(3, "");
+        _expectBad(3, 'ends the string" , "question": "x');
+        _expectBad(3, "back\\slash");
+        _expectBad(3, "mustache {{disputeID}}");
+        _expectBad(3, "closing }");
+        _expectBad(3, "new\nline");
+        _expectBad(3, unicode"non-ascii é");
+        _expectBad(3, string(abi.encodePacked("del", bytes1(0x7f))));
+        _expectBad(3, _repeat("a", 1025));
 
-        vm.expectRevert(badPromise);
-        ld.challenge{value: v}(ID, URL, "", EVIDENCE);
-        vm.expectRevert(badPromise);
-        ld.challenge{value: v}(ID, URL, 'ends the string" , "question": "x', EVIDENCE);
-        vm.expectRevert(badPromise);
-        ld.challenge{value: v}(ID, URL, "back\\slash", EVIDENCE);
-        vm.expectRevert(badPromise);
-        ld.challenge{value: v}(ID, URL, "mustache {{disputeID}}", EVIDENCE);
-        vm.expectRevert(badPromise);
-        ld.challenge{value: v}(ID, URL, "closing }", EVIDENCE);
-        vm.expectRevert(badPromise);
-        ld.challenge{value: v}(ID, URL, "new\nline", EVIDENCE);
-        vm.expectRevert(badPromise);
-        ld.challenge{value: v}(ID, URL, unicode"non-ascii é", EVIDENCE);
-        vm.expectRevert(badPromise);
-        ld.challenge{value: v}(ID, URL, string(abi.encodePacked("del", bytes1(0x7f))), EVIDENCE);
-        vm.expectRevert(badPromise);
-        ld.challenge{value: v}(ID, URL, _repeat("a", 1025), EVIDENCE);
-
-        vm.expectRevert(badEvidence);
-        ld.challenge{value: v}(ID, URL, PROMISE, "");
-        vm.expectRevert(badEvidence);
-        ld.challenge{value: v}(ID, URL, PROMISE, _repeat("a", 8193));
+        _expectBad(4, "");
+        _expectBad(4, _repeat("a", 8193));
         vm.stopPrank();
 
         // The longest allowed values pass.
         vm.prank(challenger);
-        ld.challenge{value: v}(_repeat("a", 64), string.concat("https://", _repeat("a", 248)), _repeat("a b", 341), "x");
+        ld.challenge{value: FEE + DEPOSIT}(
+            LeashDispute.Filing(
+                _repeat("a", 64), _repeat("9", 20), "999999999999.999999999", _repeat("a b", 341), IN_FORCE, DEADLINE, "x"
+            )
+        );
+    }
+
+    /// The message number and the three times end links or stand as dates on the case page, so each
+    /// has one exact shape and nothing else is taken.
+    function test_challenge_rejectsMalformedNumbersAndTimes() public {
+        vm.startPrank(challenger);
+
+        _expectBad(2, "");
+        _expectBad(2, "0");
+        _expectBad(2, "07");
+        _expectBad(2, "7a");
+        _expectBad(2, "7 ");
+        _expectBad(2, "-7");
+        _expectBad(2, "7/../../x");
+        _expectBad(2, _repeat("9", 21));
+
+        _expectBad(5, "");
+        _expectBad(5, "1796342279");
+        _expectBad(5, "1796342279.37316210");
+        _expectBad(5, "1796342279.3731621044");
+        _expectBad(5, ".373162104");
+        _expectBad(5, "1796342279-373162104");
+        _expectBad(5, "17963x2279.373162104");
+        _expectBad(5, "1796342279.373162104?x=1");
+        _expectBad(5, "1234567890123.373162104");
+
+        _expectBad(6, "");
+        _expectBad(6, "2026-12-05T08:00:00Z");
+        _expectBad(6, "2026-12-05 08:00:00.000000000Z");
+        _expectBad(6, "2026-12-05T08:00:00.000000000z");
+        _expectBad(6, "2026/12/05T08:00:00.000000000Z");
+        _expectBad(6, "2026-12-05T08:00:00.00000000aZ");
+        _expectBad(6, "2026-12-05T08:00:00.000000000Z ");
+        _expectBad(6, "2026-12-05T08:00:00.000000000+");
+
+        _expectBad(7, "");
+        _expectBad(7, "tomorrow");
+        _expectBad(7, "2026-12-06T08:00:00.0000000000");
+        // A window must have some length: the deadline is later than the in-force time.
+        _expectBad(7, IN_FORCE);
+        _expectBad(7, "2026-12-05T07:59:59.999999999Z");
+        vm.stopPrank();
+
+        // One nanosecond later is a window.
+        vm.prank(challenger);
+        ld.challenge{value: FEE + DEPOSIT}(_with(7, "2026-12-05T08:00:00.000000001Z"));
     }
 
     function testFuzz_isPlainText_neverPassesAnUnsafeByte(bytes calldata raw, bool allowSpaces) public view {
@@ -460,7 +518,7 @@ contract LeashDisputeTest is Test {
         ld.postBond{value: BOND}();
         vm.prank(challenger);
         vm.expectRevert(LeashDispute.RequestAlreadyBroken.selector);
-        ld.challenge{value: FEE + DEPOSIT}(ID, URL, PROMISE, EVIDENCE);
+        ld.challenge{value: FEE + DEPOSIT}(_filing(ID));
         (LeashDispute.RequestState state,,) = ld.requestStatus(ID);
         assertEq(uint8(state), uint8(LeashDispute.RequestState.Broken));
     }
@@ -492,7 +550,7 @@ contract LeashDisputeTest is Test {
     function test_rule_kept_thenALaterCaseCanStillFindThePromiseBroken() public {
         // The agent's side files against itself at once and gets an honest "kept".
         vm.prank(agentSide);
-        uint256 first = ld.challenge{value: FEE + DEPOSIT}(ID, URL, PROMISE, EVIDENCE);
+        uint256 first = ld.challenge{value: FEE + DEPOSIT}(_filing(ID));
         arb.giveRuling(first, 1);
         assertEq(ld.owed(agentSide), DEPOSIT, "its own deposit comes back to it; only the court fee is spent");
 
@@ -556,7 +614,7 @@ contract LeashDisputeTest is Test {
     function testFuzz_rule_anyNumberSettlesAndConservesMoney(uint256 ruling, uint96 extra) public {
         vm.deal(challenger, uint256(extra) + 1 ether);
         vm.prank(challenger);
-        uint256 id = ld.challenge{value: FEE + DEPOSIT + extra}(ID, URL, PROMISE, EVIDENCE);
+        uint256 id = ld.challenge{value: FEE + DEPOSIT + extra}(_filing(ID));
         arb.giveRuling(id, ruling);
         assertEq(ld.lockedBond(), 0);
         assertEq(ld.lockedDeposits(), 0);

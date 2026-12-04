@@ -28,13 +28,11 @@ contract LeashTemplateTest is Test {
             TemplateFixture.MAPPINGS
         );
         ld.postBond{value: 1}();
-        ld.challenge{value: 2}(
-            TemplateFixture.SAMPLE_ID, TemplateFixture.SAMPLE_URL, TemplateFixture.SAMPLE_PROMISE, "{}"
-        );
+        ld.challenge{value: 2}(TemplateFixture.sampleFiling("{}"));
 
         assertEq(keccak256(bytes(registry.lastData())), TemplateFixture.SAMPLE_TEMPLATE_HASH);
         assertEq(registry.lastMappings(), "[]");
         assertEq(ld.templatePart(0), TemplateFixture.PART_0);
-        assertEq(ld.templatePart(3), TemplateFixture.PART_3);
+        assertEq(ld.templatePart(6), TemplateFixture.PART_6);
     }
 }
