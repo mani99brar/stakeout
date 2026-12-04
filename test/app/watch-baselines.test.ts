@@ -1,6 +1,10 @@
 // The watchers that compare two looks keep their last look on disk, so a change that happens while the agent
 // is stopped is seen at the first look after it starts again.
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { readBaselinesChecked } from '../../src/app/local.js';
 import { KEYS, tokenRecord, when, type Route } from '../watch/fake.js';
 import { ENTER, makeHarness, type Harness } from './harness.js';
 
@@ -18,6 +22,44 @@ describe('the supply watcher across a restart', () => {
     const supply = after.signals.filter((s) => s.watcher === 'token-supply');
     expect(supply.map((s) => [s.severity, s.venueId])).toEqual([['alarm', h.venueId]]);
     expect(supply[0]!.summary).toContain('1000000000000 -> 1300000000000');
+  });
+});
+
+describe('a record of the last looks that is missing or damaged', () => {
+  it('says at the first round that the watchers have nothing to compare with, and not after a restart', async () => {
+    const h = makeHarness({ leash: null });
+    h.drill('B');
+    const first = await h.round();
+    expect(first.notes.join('\n')).toContain('have no earlier look on record (agent-state.testnet.json holds none');
+    expect((await h.round()).notes.join('\n')).not.toContain('no earlier look');
+    h.restart();
+    expect((await h.round()).notes.join('\n')).not.toContain('no earlier look');
+  });
+
+  it('drops one stored look that cannot be read, says so, and sets a fresh baseline in its place', async () => {
+    const h = makeHarness({ leash: null });
+    h.drill('B');
+    await h.round();
+    h.agent.state.baselines!.supply![h.usdc] = { amount: 'not a number', at: 'then' };
+    h.agent.save();
+    h.restart();
+    const after = await h.round();
+    const notes = after.notes.join('\n');
+    expect(notes).toContain(`the supply watcher's last look at ${h.usdc} on record could not be read`);
+    expect(notes).not.toContain('watcher token-supply could not read');
+    expect(h.agent.state.baselines?.supply?.[h.usdc]?.amount).toBe('1000000000000');
+  });
+
+  it('tells a dry run whether its file of last looks is missing or unreadable', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'baselines-'));
+    const file = join(dir, 'watch-baselines.dry-run.testnet.json');
+    expect(readBaselinesChecked(file)).toEqual({ baselines: {}, problem: 'missing' });
+    for (const text of ['{ not json', '[]', 'null']) {
+      writeFileSync(file, text);
+      expect(readBaselinesChecked(file)).toEqual({ baselines: {}, problem: 'unreadable' });
+    }
+    writeFileSync(file, JSON.stringify({ supply: { '0.0.5449': { amount: '7', at: 'then' } } }));
+    expect(readBaselinesChecked(file)).toEqual({ baselines: { supply: { '0.0.5449': { amount: '7', at: 'then' } } } });
   });
 });
 

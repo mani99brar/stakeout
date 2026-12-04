@@ -11,7 +11,7 @@
 // the market client's own open, propose and claim to the one configured market contract. And every
 // figure the agent states comes from a read made in this round, never from memory.
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { LIMITS, NETWORKS, type Feature } from '../config.js';
 import { ActionModule, ActionRefused } from '../actions/action-module.js';
 import { FileDoneLedger } from '../actions/done-ledger.js';
@@ -61,7 +61,7 @@ import { answerNote, answerRecords, answersFile, appendAnswers } from './answers
 import { drillProfile, loadDrill, unwaivedBlocking, type Drill } from './drill.js';
 import { HeirFlow } from './heir-flow.js';
 import { KeyLock, lockFile } from './lock.js';
-import { emptyState, readBaselinesFile, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState, type WatchBaselines } from './local.js';
+import { emptyState, readBaselinesChecked, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState, type WatchBaselines } from './local.js';
 import { MarketFlow } from './market-flow.js';
 import { movedMoney, type MirrorTxRow } from './money-tx.js';
 import type { Parts } from './parts.js';
@@ -141,6 +141,9 @@ export class Agent {
   private readonly steadyFile: string;
   private readonly seen = new SeenSignals();
   private readonly baselinesFile: string;
+  // Why the watchers that compare two looks have no earlier look on record, when they have none; said once, at
+  // the first round, since their first look then only sets the baselines.
+  private baselineGap: string | null = null;
   private done: FileDoneLedger | Set<string> | null = null;
   private module: ActionModule | null = null;
   private moduleFor = '';
@@ -162,7 +165,13 @@ export class Agent {
     if (parts.dryRun) this.state.steadyGrades = readSteadyFile(this.steadyFile);
     // Likewise the watchers' last looks: a dry run compares with the dry run before it, never with a live run's.
     this.baselinesFile = join(parts.dataDir, `watch-baselines.dry-run.${parts.network}.json`);
-    if (parts.dryRun) this.state.baselines = readBaselinesFile(this.baselinesFile);
+    if (parts.dryRun) {
+      const kept = readBaselinesChecked(this.baselinesFile);
+      this.state.baselines = kept.baselines;
+      if (kept.problem) this.baselineGap = `${basename(this.baselinesFile)} is ${kept.problem}`;
+    } else if (!this.state.baselines) {
+      this.baselineGap = `${basename(this.stateFile)} holds none: it is missing, unreadable or older than the watchers' memory`;
+    }
     for (const id of this.state.seenSignals) this.seen.fresh([{ id, at: '', watcher: '', severity: 'routine', summary: '', evidence: [] }]);
     this.market = new MarketFlow(this);
     this.upkeep = new Upkeep(this);
@@ -423,6 +432,10 @@ export class Agent {
         }),
         priceMemory: this.priceMemory(),
       });
+      if (this.baselineGap) {
+        this.note(`the watchers that compare two looks (supply, pool liquidity, price) have no earlier look on record (${this.baselineGap}): this look only sets their baselines, so a change while the agent was stopped cannot show`);
+        this.baselineGap = null;
+      }
       const window = nextWindow(this.state.watchedUntil, Date.parse(at));
       const run = await runWatchers(watchers, window, this.seen);
       this.state.watchedUntil = window.until;
@@ -485,11 +498,26 @@ export class Agent {
     return carried;
   }
 
+  /**
+   * One stored look, read back. A stored look that cannot be read (a hand-edited or damaged file) is dropped, so
+   * the watcher sets a fresh baseline for it instead of failing at every poll, and the round says so.
+   */
+  private stored<T>(store: Record<string, unknown>, key: string, what: string, read: () => T): T | undefined {
+    if (store[key] === undefined) return undefined;
+    try {
+      return read();
+    } catch {
+      delete store[key];
+      this.note(`the ${what} watcher's last look at ${key} on record could not be read: this look sets a fresh baseline for it`);
+      return undefined;
+    }
+  }
+
   /** The supply watcher's memory, kept in the state on disk so that a mint while the agent was stopped is seen. */
   private supplyMemory(): SupplyMemory {
     const supply = (): NonNullable<WatchBaselines['supply']> => ((this.state.baselines ??= {}).supply ??= {});
     return {
-      get: (id) => (supply()[id] === undefined ? undefined : BigInt(supply()[id]!.amount)),
+      get: (id) => this.stored(supply(), id, 'supply', () => BigInt(supply()[id]!.amount)),
       set: (id, v, at) => void (supply()[id] = { amount: v.toString(), at }),
       since: (id) => supply()[id]?.at,
     };
@@ -499,10 +527,12 @@ export class Agent {
   private poolMemory(): PoolLookMemory {
     const pools = (): NonNullable<WatchBaselines['pools']> => ((this.state.baselines ??= {}).pools ??= {});
     return {
-      get: (pool) => {
-        const l = pools()[pool];
-        return l && { at: l.at, reserve0: BigInt(l.reserve0), reserve1: BigInt(l.reserve1), liquidity: BigInt(l.liquidity), sqrtPriceX96: BigInt(l.sqrtPriceX96) };
-      },
+      get: (pool) =>
+        this.stored(pools(), pool, 'pool liquidity', () => {
+          const l = pools()[pool]!;
+          if (typeof l.at !== 'string') throw new Error('no time');
+          return { at: l.at, reserve0: BigInt(l.reserve0), reserve1: BigInt(l.reserve1), liquidity: BigInt(l.liquidity), sqrtPriceX96: BigInt(l.sqrtPriceX96) };
+        }),
       set: (pool, l) => void (pools()[pool] = { at: l.at, reserve0: String(l.reserve0), reserve1: String(l.reserve1), liquidity: String(l.liquidity), sqrtPriceX96: String(l.sqrtPriceX96) }),
     };
   }
@@ -511,10 +541,12 @@ export class Agent {
   private priceMemory(): PriceMemory {
     const prices = (): NonNullable<WatchBaselines['prices']> => ((this.state.baselines ??= {}).prices ??= {});
     return {
-      get: (venueId) => {
-        const p = prices()[venueId];
-        return p && { at: p.at, ...(p.sqrtPriceX96 === undefined ? {} : { sqrtPriceX96: BigInt(p.sqrtPriceX96) }), priceUsd: p.priceUsd };
-      },
+      get: (venueId) =>
+        this.stored(prices(), venueId, 'price', () => {
+          const p = prices()[venueId]!;
+          if (typeof p.at !== 'string' || typeof p.priceUsd !== 'object' || p.priceUsd === null) throw new Error('no time or prices');
+          return { at: p.at, ...(p.sqrtPriceX96 === undefined ? {} : { sqrtPriceX96: BigInt(p.sqrtPriceX96) }), priceUsd: p.priceUsd };
+        }),
       set: (venueId, p) => void (prices()[venueId] = { at: p.at, ...(p.sqrtPriceX96 === undefined ? {} : { sqrtPriceX96: String(p.sqrtPriceX96) }), priceUsd: p.priceUsd }),
     };
   }

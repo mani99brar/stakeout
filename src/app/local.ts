@@ -63,10 +63,21 @@ export interface WatchBaselines {
 
 /** The baselines a dry run keeps between runs, in a file of their own. A file that cannot be read starts afresh. */
 export function readBaselinesFile(file: string): WatchBaselines {
+  return readBaselinesChecked(file).baselines;
+}
+
+/**
+ * As readBaselinesFile, and says why it started afresh: the file is missing, or it could not be read as
+ * baselines. The caller tells the round, so a first look that only sets the baselines is not taken for a quiet one.
+ */
+export function readBaselinesChecked(file: string): { baselines: WatchBaselines; problem?: 'missing' | 'unreadable' } {
+  if (!existsSync(file)) return { baselines: {}, problem: 'missing' };
   try {
-    return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as WatchBaselines) : {};
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { baselines: {}, problem: 'unreadable' };
+    return { baselines: parsed as WatchBaselines };
   } catch {
-    return {};
+    return { baselines: {}, problem: 'unreadable' };
   }
 }
 
