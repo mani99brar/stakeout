@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { LIMITS, NETWORKS } from '../config.js';
 import type { Allocation } from '../allocator/allocate.js';
 import type { BrainTrace } from '../brain/claude-brain.js';
+import { hbarSpent, leaveSteps } from '../actions/fees.js';
+import type { ClaudeAnswer } from '../heir/claude.js';
+import type { KeptBook } from '../heir/record.js';
 import { buildLeashRequest } from '../leash/request.js';
 import { bookPrices, failedActionLine, inferenceEstimateLine, networkFeeLine, ownerFundingLine, pricedFields, readChargedFee, receiptLines, type BookPricing, type LedgerEntry } from '../log/book-lines.js';
 import { booksMessage, statementLine, summaryOf } from '../log/books.js';
@@ -97,6 +100,16 @@ export class Upkeep {
           .map((l) => fromBigJson<SeriesPoint>(l))
       : [];
     return this.series;
+  }
+
+  /** The price series kept so far, oldest first. */
+  seriesSoFar(): readonly SeriesPoint[] {
+    return this.loadSeries();
+  }
+
+  /** The decimals of every token the series and the books may hold. */
+  tokenTable(s: Situation): TokenTable {
+    return this.tokens(s);
   }
 
   /** One more point of the price series, each round. */
@@ -367,9 +380,68 @@ export class Upkeep {
       const costUsd = receipt.networkFee.token === NATIVE ? (Number(receipt.networkFee.amount) / TINYBAR) * usdPerHbar : 0;
       this.agent.state.exits.push({ seq: receipt.callSeq, at: s.at, before: bigJson(before), after: bigJson(after), costUsd });
       this.agent.state.exits = this.agent.state.exits.slice(-50);
+      if (this.agent.has('heir')) this.keepHeirBook({ seq: receipt.callSeq, at: s.at, venueId: receipt.venueId, kind: 'exit', before: bigJson(before), after: bigJson(after), costUsd });
     } catch (err) {
       this.agent.note(`exit under call #${receipt.callSeq} will not be scored: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  // ---------- the heir's record ----------
+
+  private keepHeirBook(book: NonNullable<Agent['state']['heirBooks']>[number]): void {
+    const state = this.agent.state;
+    state.heirBooks = [...(state.heirBooks ?? []), book].slice(-400);
+  }
+
+  /**
+   * Keeps the book at each STAY the model said this round on money that is placed, so the heir's record can
+   * weigh it, an hour on, against the exit it did not make. A round that could not read every venue keeps none.
+   */
+  rememberStays(s: Situation): void {
+    if (this.agent.parts.dryRun || s.incomplete.length > 0) return;
+    for (const msg of this.agent.report.said) {
+      if (msg.type !== 'call' || msg.call.word !== 'STAY' || msg.call.decidedBy.by !== 'model') continue;
+      const { call } = msg;
+      if (!s.positions.some((p) => p.venueId === call.venueId && p.open)) continue;
+      try {
+        this.keepHeirBook({ seq: call.seq, at: s.at, venueId: call.venueId, kind: 'stay', before: bigJson(this.book(s)), costUsd: this.leaveCostUsd(s, call.venueId) });
+      } catch (err) {
+        this.agent.note(`call #${call.seq} will not be in the heir's record: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  /** What leaving a placement would cost, as an estimate: the network fees of the exit, and a held token's sale fee. */
+  private leaveCostUsd(s: Situation, venueId: string): number {
+    const token = s.refs.find((r) => r.id === venueId)?.kind === 'token-holding';
+    const rate = { hbarUsd: s.hbarUsd, ...(s.networkHbarUsd !== undefined ? { networkHbarUsd: s.networkHbarUsd } : {}) };
+    const feesUsd = (Number(hbarSpent(leaveSteps(token ? 'token' : 'pool', false), rate)) / TINYBAR) * (s.networkHbarUsd ?? s.hbarUsd);
+    const valueUsd = s.positions.find((p) => p.venueId === venueId)?.valueUsd ?? 0;
+    return feesUsd + (token ? valueUsd * 0.003 : 0); // a held token is sold through a pool, at the common 0.3%
+  }
+
+  /** The kept books, read back. */
+  heirBooks(): KeptBook[] {
+    return (this.agent.state.heirBooks ?? []).map((b) => ({
+      seq: b.seq,
+      at: b.at,
+      venueId: b.venueId,
+      kind: b.kind,
+      before: fromBigJson<Book>(b.before),
+      ...(b.after !== undefined ? { after: fromBigJson<Book>(b.after) } : {}),
+      costUsd: b.costUsd,
+    }));
+  }
+
+  /** The heir's writer ran on the owner's plan: shown in the books as an estimate, outside the totals. */
+  async bookWriterCall(s: Situation, answer: ClaudeAnswer, what: string): Promise<void> {
+    await this.add(
+      inferenceEstimateLine({
+        at: s.at,
+        usd: answer.costUsd,
+        basis: `the heir's writer by ${answer.models.join(', ') || 'the model'} (${(answer.durationMs / 1000).toFixed(0)} s, ${what}); the figure is what the CLI itself reported for the call`,
+      }),
+    );
   }
 
   /** Hourly: an exit with no public record behind it that cost more than the set amount halves the caps. */
@@ -574,7 +646,10 @@ export class Upkeep {
       await this.promises(s);
       await this.falseAlarms(s);
     }
-    if (this.agent.has('heir')) await this.agent.heir.startNext(s);
+    if (this.agent.has('heir')) {
+      await this.agent.heir.draftNext(s);
+      await this.agent.heir.startNext(s);
+    }
     this.agent.save();
   }
 }

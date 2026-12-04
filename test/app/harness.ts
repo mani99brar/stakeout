@@ -50,6 +50,7 @@ export interface HarnessOptions {
   usdc?: bigint; // idle USDC the agent starts with
   submitDelayMs?: () => number; // how slow the consensus service is, asked per message
   policy?: false; // false: the owner never puts the policy's fingerprint on the log
+  heirAsk?: Parts['heirAsk']; // the heir's writer; by default any writer call fails the test
 }
 
 export type ModelAnswer = Record<string, unknown>;
@@ -242,6 +243,11 @@ export function makeHarness(opts: HarnessOptions = {}) {
     logTxIds: [],
     drillFile,
     tune,
+    heirAsk:
+      opts.heirAsk ??
+      (async () => {
+        throw new Error('the test did not expect a call to the heir writer here');
+      }),
     now: clock,
     say: (line) => lines.push(line),
   });

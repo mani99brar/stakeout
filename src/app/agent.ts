@@ -301,6 +301,8 @@ export class Agent {
         const closed = ruled ? false : await this.market.closeDue(s);
         if (!ruled && !closed) {
           await this.judge(s, this.report.allocation);
+          // The book at each STAY the model said, for the heir's record to score an hour on.
+          if (this.has('heir')) this.upkeep.rememberStays(s);
         }
         // A send of this round whose fate is unknown holds the market's own sends too.
         if (this.state.unsettled) this.note('a send of this round may or may not have gone through: the market waits for the next round');
