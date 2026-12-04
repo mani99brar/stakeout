@@ -15,8 +15,8 @@ decision: staying earns fees and carries the risk, leaving earns nothing and car
    speaks, the model is not asked. Otherwise the model is asked at once on an unusual signal or when
    something it weighs changes, at most hourly if only scores or the money placed moved, and every six hours
    when nothing changed (details in [docs/runbook.md](docs/runbook.md), section 5). A quick check runs on the
-   `STAKEOUT_SCREEN_MODEL` model; a deep review, when the quick check asks for one, on the active version's
-   model. In one call the model answers every venue the leash allows with one of four words: STAY, PARTIAL,
+   `STAKEOUT_SCREEN_MODEL` model; a deep review, when the quick check asks for one or says RE-ENTER for any
+   venue, on the active version's model. Money goes in only on the deep review's RE-ENTER. In one call the model answers every venue the leash allows with one of four words: STAY, PARTIAL,
    LEAVE, RE-ENTER. It follows the owner's written policy.
 4. **Say it.** The call goes on a Hedera Consensus Service topic in plain words, with evidence links.
 5. **Move.** Seconds later a fixed action module builds the transactions that call allows. The model never
@@ -92,7 +92,8 @@ These rules hold wherever two parts meet. Each part is tested against them.
    tokens for USDC. RE-ENTER, said only by the model, is the only way in, the first entry too: an entry and
    the swaps inside that venue's own pool needed for the entry's ratio, or for a held token, buying it
    through its trading pool. Entries go ahead only when the model gave a usable word for every venue it was
-   shown. Nothing else moves money.
+   shown. A held token earns no fees: the model may buy it on its own judgement, and code sizes it under the
+   leash's caps. Nothing else moves money.
 5. **A slow log.** Every call is published with a deadline. When an exit's call misses it, the exit goes
    ahead and the agent reports the late call. When any other call misses it, nothing moves and the round is
    tried again. A slow log alone never causes an exit. An exit whose late call and report are both on the

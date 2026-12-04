@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { type BrainVersion, fillSlots } from '../heir/version.js';
 import { latestPositions } from '../leash/value.js';
-import type { DecisionInput, Question } from '../types.js';
+import type { Call, DecisionInput, Leash, Question } from '../types.js';
 
 export type Mode = 'screen' | 'review';
 
@@ -117,8 +117,9 @@ function answerRules(venues: string[], open: string[]): string {
     'whole answer. Where money goes is your judgement: RE-ENTER puts money into a venue, a first entry too, and',
     'code then places the room the records show for it (`placements[].roomUsd`) and nothing more. STAY keeps a',
     'venue as it is, and for a venue with nothing in it, keeps it empty. An entry costs money to make and to undo',
-    '(`moveCostUsd`), so put money in only where the fees it should earn (`feesPerDayUsd`) pay for that within',
-    "days and the grade and the records support it. Where `entryBlockedBy` is set, code will refuse an entry: answer STAY.",
+    '(`moveCostUsd`). In a pool, put money in only where the fees it should earn (`feesPerDayUsd`) pay for that',
+    'within days and the grade and the records support it. A held token earns no fees: weigh it on its grade, its',
+    "price, its record and what you have read. Where `entryBlockedBy` is set, code will refuse an entry: answer STAY.",
     '',
     `- \`venueId\`: one of these ids, exactly as written, each at most once: ${venues.length ? ids(venues) : '(none)'}`,
     '- `word`: exactly one of STAY, PARTIAL, LEAVE, RE-ENTER, used as the policy defines them.',
@@ -151,6 +152,35 @@ function answerRules(venues: string[], open: string[]): string {
   return lines.join('\n');
 }
 
+/**
+ * The leash in force, said once in plain words by code, so that no earlier leash, order or call in the
+ * records can be read as the one that stands.
+ */
+function leashInForce(leash: Leash | undefined): string {
+  if (!leash || typeof leash.version !== 'number') return 'No leash is in force: nothing may enter.';
+  const state = leash.exitOnly ? 'exit-only: every placement comes out and nothing may enter' : 'armed, not exit-only: an entry may go where it lists the venue';
+  return (
+    `In force now: the owner's leash version ${leash.version}, ${state}. It replaces every earlier leash and every ` +
+    "earlier owner's order. A call in `lastCalls` marked `replaced` is history: a later leash or a later call for " +
+    'the same venue replaced it, so it is neither an order in force nor the grade now; the grades now are in ' +
+    '`profiles` and `placements`.'
+  );
+}
+
+/** The agent's last calls, each one that a later leash or a later call for its venue replaced marked as such. */
+function markReplaced(calls: Call[] | undefined, leash: Leash | undefined): (Call & { replaced?: string })[] {
+  if (!Array.isArray(calls)) return [];
+  return calls.map((c) => {
+    const why: string[] = [];
+    if (typeof leash?.version === 'number' && typeof c?.leashVersion === 'number' && c.leashVersion < leash.version) {
+      why.push(`made under leash version ${c.leashVersion}; version ${leash.version} is in force`);
+    }
+    const later = calls.filter((o) => o?.venueId === c?.venueId && typeof o.seq === 'number' && o.seq > c.seq).map((o) => o.seq);
+    if (later.length > 0) why.push(`call #${Math.max(...later)} for this venue came after it`);
+    return why.length > 0 ? { ...c, replaced: why.join('; ') } : c;
+  });
+}
+
 export interface RenderedPrompt {
   text: string;
   fence: string; // the per-call code on the fence lines
@@ -171,12 +201,17 @@ export function renderPrompt(
   const { policy, now, ...records } = input;
   const venues = venuesInPlay(input);
   const open = [...venuesWithOpenQuestion(input)];
-  const data = toJson({ ...records, openQuestions: Array.isArray(input.openQuestions) ? input.openQuestions : [], linksYouMayCite: [...linksInInput(input).keys()] });
+  const data = toJson({
+    ...records,
+    lastCalls: markReplaced(input.lastCalls, input.leash),
+    openQuestions: Array.isArray(input.openQuestions) ? input.openQuestions : [],
+    linksYouMayCite: [...linksInInput(input).keys()],
+  });
   const text = fillSlots(version.promptTemplate, {
     mode: MODE_WORDS[mode],
     policy: `<<<POLICY ${fence}>>>\n${policy}\n<<<END POLICY ${fence}>>>`,
     thresholds: JSON.stringify(version.thresholds, null, 2),
-    situation: `The time now is ${now}.\n\n${DATA_NOTICE}\n\n<<<DATA ${fence}>>>\n${data}\n<<<END DATA ${fence}>>>`,
+    situation: `The time now is ${now}.\n\n${leashInForce(input.leash)}\n\n${DATA_NOTICE}\n\n<<<DATA ${fence}>>>\n${data}\n<<<END DATA ${fence}>>>`,
     answer: answerRules(venues, open),
   });
   return { text, fence };

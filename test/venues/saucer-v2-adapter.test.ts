@@ -241,6 +241,32 @@ describe('enter', () => {
     expect(receipt.txId).toBe(receipt.steps[1]!.txId); // the mint, not the clean-up
   });
 
+  it('returns the receipt of a mint that went through even when taking back its unused allowance fails', async () => {
+    const { world, agent, usdc, poolId } = await setup({ simulate: false });
+    const action = await (await SaucerV2Adapter.open({ chain: world, poolId, sender: world.sender(agent), pause: noPause, now: () => world.nowSeconds * 1000 }))
+      .planEnter({ give: [{ token: usdc, amount: 1_000_000n }, { token: HBAR, amount: 38_000_000n }], rangePct: 10, slippageBps: 300 });
+    const sender = world.sender(agent);
+    const failingCleanUp: TxSender = {
+      network: sender.network,
+      accountId: sender.accountId,
+      evmAddress: sender.evmAddress,
+      approveToken: async (req) => {
+        // The price moves after the allowance, so the mint leaves some of it; the take-back is then refused.
+        if (req.amount === 0n) throw new TxFailed('INSUFFICIENT_PAYER_BALANCE', 'refused by the node before it ran', null, true);
+        const outcome = await sender.approveToken(req);
+        world.setTick(poolId, 37524 + 30);
+        return outcome;
+      },
+      contractCall: (req) => sender.contractCall(req),
+      associateTokens: (ids) => sender.associateTokens(ids),
+    };
+    const adapter = await SaucerV2Adapter.open({ chain: world, poolId, sender: failingCleanUp, pause: noPause, now: () => world.nowSeconds * 1000, simulate: false });
+    // Money moved: the caller gets the receipt, never an error it would read as nothing having happened.
+    const receipt = await adapter.execute({ ...action, venueId: adapter.ref.id }, 1);
+    expect(receipt.action).toBe('enter');
+    expect((await adapter.readPosition(agent.id)).open).toBe(true);
+  });
+
   it.each([
     ['a token that is not in the pool', (a: Extract<Action, { kind: 'enter' }>) => ({ ...a, give: [{ token: '0.0.999', amount: 1n }] }), 'bad-amounts'],
     ['nothing to put in', (a: Extract<Action, { kind: 'enter' }>) => ({ ...a, give: [] }), 'bad-amounts'],

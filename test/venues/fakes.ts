@@ -73,6 +73,15 @@ export class FakeWorld implements ChainReader {
   mintFeeTinycents = 500_000_000n;
   rate = { cent_equivalent: 150_000, hbar_equivalent: 30_000 }; // 5 cents per HBAR
   nowSeconds = 1_800_000_000;
+  /**
+   * What the network charges, per kind of transaction, in tinybars. Flat by default; tests of the fee checks set
+   * the figures measured on testnet.
+   */
+  fees: { call: bigint; approve: bigint; associate: bigint } = { call: NETWORK_FEE, approve: NETWORK_FEE, associate: NETWORK_FEE };
+  /** The gas price in tinybars. A node refuses a contract call at precheck unless the payer holds gas limit x price + value. */
+  gasPriceTinybar = 173n;
+  /** Transactions the mirror node lists beside the ones sent here, such as the SDK's payments for queries. */
+  readonly extraTransactions: { transaction_id: string; consensus_timestamp: string; [field: string]: unknown }[] = [];
   /** How many dry runs still see no allowances, standing in for a mirror node that is a few seconds behind. */
   staleDryRuns = 0;
   private state: State = {
@@ -124,6 +133,11 @@ export class FakeWorld implements ChainReader {
   give(account: FakeAccount, tokenId: string, amount: bigint): void {
     this.state.associated.add(`${account.evm}|${tokenId}`);
     this.credit(tokenId, account.evm, amount);
+  }
+
+  /** Sets an account's HBAR, as a transfer by its owner would. */
+  setHbar(account: FakeAccount, tinybar: bigint): void {
+    this.state.hbar.set(account.evm, tinybar);
   }
 
   /** Moves a pool's price, as trading by others would between a plan and its execution. */
@@ -192,7 +206,8 @@ export class FakeWorld implements ChainReader {
           const [sec, nanos] = time.split('.') as [string, string];
           return { transaction_id: `${payer}-${sec}-${nanos}`, name: name[r.kind], result: r.failed ? 'CONTRACT_REVERT_EXECUTED' : 'SUCCESS', consensus_timestamp: `${sec}.${nanos}` };
         });
-      return { transactions, links: { next: null } } as T;
+      const extra = this.extraTransactions.filter((r) => r.transaction_id.startsWith(`${account}-`) && Number(r.consensus_timestamp.split('.')[0]) >= since);
+      return { transactions: [...transactions, ...extra], links: { next: null } } as T;
     }
     if (parts[0] === 'network' && parts[1] === 'exchangerate') return { current_rate: this.rate, next_rate: this.rate } as T;
     if (parts[0] === 'accounts' && parts[1]) {
@@ -243,29 +258,45 @@ export class FakeWorld implements ChainReader {
   execute(account: FakeAccount, req: { contractId: string; data: string; gas: number; payableTinybar?: bigint }): TxOutcome {
     const record: SentRecord = { from: account.id, kind: 'call', contractId: req.contractId, data: req.data, value: req.payableTinybar ?? 0n };
     this.sent.push(record);
-    return this.transact(account, record, () => this.run(account.evm, lower(longZero(req.contractId)), req.data, req.payableTinybar ?? 0n, false));
+    // The node's precheck: the payer must hold what the gas limit could cost, and the value it sends. A refused
+    // transaction never reaches consensus: no id, no fee, nothing moves.
+    const need = BigInt(req.gas) * this.gasPriceTinybar + (req.payableTinybar ?? 0n);
+    if (this.hbarOf(account.evm) < need) {
+      record.failed = 'INSUFFICIENT_PAYER_BALANCE';
+      throw new TxFailed('INSUFFICIENT_PAYER_BALANCE', 'refused by the node before it ran', null, true);
+    }
+    return this.transact(account, record, () => this.run(account.evm, lower(longZero(req.contractId)), req.data, req.payableTinybar ?? 0n, false), this.fees.call);
+  }
+
+  /** The precheck of a transaction with no gas: the payer must hold its fee. */
+  private precheckFee(account: FakeAccount, record: SentRecord, fee: bigint): void {
+    if (this.hbarOf(account.evm) >= fee) return;
+    record.failed = 'INSUFFICIENT_PAYER_BALANCE';
+    throw new TxFailed('INSUFFICIENT_PAYER_BALANCE', 'refused by the node before it ran', null, true);
   }
 
   approve(account: FakeAccount, req: { tokenId: string; spenderId: string; amount: bigint }): TxOutcome {
     const record: SentRecord = { from: account.id, kind: 'approve', ...req };
     this.sent.push(record);
+    this.precheckFee(account, record, this.fees.approve);
     return this.transact(account, record, () => {
       if (!this.state.associated.has(`${account.evm}|${req.tokenId}`)) throw new Revert('TOKEN_NOT_ASSOCIATED_TO_ACCOUNT');
       this.state.allowances.set(`${req.tokenId}|${account.evm}|${lower(longZero(req.spenderId))}`, req.amount);
       return null;
-    });
+    }, this.fees.approve);
   }
 
   associate(account: FakeAccount, tokenIds: string[]): TxOutcome {
     const record: SentRecord = { from: account.id, kind: 'associate', tokenId: tokenIds.join(',') };
     this.sent.push(record);
+    this.precheckFee(account, record, this.fees.associate);
     return this.transact(account, record, () => {
       for (const tokenId of tokenIds) this.state.associated.add(`${account.evm}|${tokenId}`);
       return null;
-    });
+    }, this.fees.associate);
   }
 
-  private transact(account: FakeAccount, record: SentRecord, body: () => string | null): TxOutcome {
+  private transact(account: FakeAccount, record: SentRecord, body: () => string | null, fee: bigint = NETWORK_FEE): TxOutcome {
     const txId = `${account.id}@${this.nowSeconds}.${String(++this.txCounter).padStart(9, '0')}`;
     record.txId = txId;
     const before = this.state;
@@ -276,14 +307,14 @@ export class FakeWorld implements ChainReader {
       callResult = body();
     } catch (err) {
       this.state = before;
-      this.debit(account.evm, NETWORK_FEE); // a failed transaction still pays its fee
+      this.debit(account.evm, fee); // a failed transaction still pays its fee
       if (err instanceof Revert) {
         record.failed = err.message;
         throw new TxFailed('CONTRACT_REVERT_EXECUTED', err.message, txId);
       }
       throw err;
     }
-    this.debit(account.evm, NETWORK_FEE);
+    this.debit(account.evm, fee);
     const tokenDeltas: Record<string, bigint> = {};
     for (const tokenId of this.tokenInfo.keys()) {
       const delta = this.tokenOf(tokenId, account.evm) - (snapshot.tokens.get(`${tokenId}|${account.evm}`) ?? 0n);
@@ -299,7 +330,7 @@ export class FakeWorld implements ChainReader {
       txId,
       consensusAt: new Date(this.nowSeconds * 1000).toISOString(),
       url: `${this.cfg.hashscan}/transaction/${txId}`,
-      feeTinybar: NETWORK_FEE,
+      feeTinybar: fee,
       hbarDelta: this.hbarOf(account.evm) - (snapshot.hbar.get(account.evm) ?? 0n),
       tokenDeltas,
       nfts,

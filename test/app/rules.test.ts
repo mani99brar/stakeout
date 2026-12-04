@@ -27,7 +27,7 @@ describe('the loss stop', () => {
     expect(stop.kind).toBe('price'); // a price exit is never labelled a security exit
     expect(stop.decidedBy).toEqual({ by: 'rule', rule: 'loss-stop' });
     expect(report.modelCalls).toBe(0);
-    expect(h.asked.length).toBe(1); // only the quick check of the first round
+    expect(h.asked.length).toBe(2); // only the quick check of the first round and the deep review its RE-ENTER asked for
     expect(report.moved.map((r) => r.action)).toEqual(expect.arrayContaining(['exit', 'swap']));
     expect(h.position().open).toBe(false);
     expect(h.world.tokenOf(h.usdc, h.account.evm)).toBeGreaterThan(usdcBefore);

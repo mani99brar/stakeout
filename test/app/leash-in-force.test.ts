@@ -18,7 +18,7 @@ describe('a leash that changes during a round', () => {
       return inner(req);
     };
     const report = await h.round();
-    expect(h.asked.length).toBe(1);
+    expect(h.asked.length).toBe(2); // the quick check, and the deep review its RE-ENTER asked for
     expect(report.moved).toEqual([]);
     expect(h.world.sent).toEqual([]);
     expect(h.position().open).toBe(false);

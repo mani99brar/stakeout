@@ -24,7 +24,7 @@ STAKEOUT_NETWORK=mainnet npx tsx src/run.ts --dry-run
 ```
 
 With no topics set up yet it tries the starting leash of the design record ($500 in all) and assumes the
-agent holds $500 of USDC. To try your own numbers, write them to a file and pass it:
+agent holds $500 of USDC and 25 HBAR for fees. To try your own numbers, write them to a file and pass it:
 
 ```
 STAKEOUT_NETWORK=mainnet npx tsx src/run.ts --dry-run --leash my-leash.json
@@ -110,7 +110,10 @@ never sign its own leash.
 From your own wallet, send to the address of step 1:
 
 - HBAR for fees. The agent keeps 5 HBAR aside that it never places (`STAKEOUT_FEE_RESERVE_HBAR`). Send
-  at least 25 HBAR: one entry costs about 3.5 HBAR and one exit about 1.6.
+  at least 25 HBAR: one entry into a pool costs about 6 HBAR and one exit about 1.7. A move of several
+  transactions starts only when the HBAR held pays for every step at the most the network may ask (a swap
+  must find about 3 HBAR in the account before it is sent), and an entry only when leaving every placement
+  afterwards stays paid for.
 - The USDC it is to place, up to the total of your leash.
 
 Send the HBAR first, then the USDC. An account made by a first transfer should accept tokens without a
@@ -194,7 +197,8 @@ publishes grades; it moves nothing.
 included) is worth 6% less than when the leash was last armed, the agent leaves every placement, sells
 every moving token for USDC in slices, keeps the fee reserve, and goes exit-only until you re-arm.
 
-**Holding a token.** A token is a placement like a pool. Add its id to `allowedVenues` as
+**Holding a token.** A token is a placement like a pool, except that it earns no fees: the model may buy
+it on its own judgement of its grade, price, record and what it has read. Add its id to `allowedVenues` as
 `hedera:token:<token id>`, for example `"hedera:token:0.0.731861"` for SAUCE. It is graded and capped
 like a pool, counts as moving money under `maxMovingUsd`, and is bought on the model's RE-ENTER with the
 one money its trading pool pairs it with: the HBAR the book already holds (from an earlier exit) or idle
@@ -241,12 +245,14 @@ To keep it running, use the example unit in `ops/stakeout.service.example`.
 What it costs to run:
 
 - A message on the log: under $0.01. A quiet round writes none.
-- An entry into a pool: about 3.5 HBAR (about $0.18): a swap, an allowance, the position and the pool's
-  own fee for a new position. An exit: about 1.6 HBAR (about $0.08). Collecting fees: about 1.5 HBAR.
+- An entry into a pool: about 6 HBAR (about $0.30): a swap and its allowance, an allowance for the
+  position, the position, and the pool's own charge for a new position (about 1 HBAR). An exit: about 1.7
+  HBAR (about $0.08). Collecting fees: about 1.5 HBAR. Buying a held token with HBAR: about 0.4 HBAR;
+  selling it: about 2.7 HBAR with its allowance.
 - A market: about 0.3 HBAR to open and settle, plus the reward the agent puts in, which is never more
   than `STAKEOUT_MAX_REWARD_USD`.
 - The model: a quiet round asks nothing. Otherwise one quick check, and a deep review only when the
-  quick check asks for one. How often it is asked is in section 5.
+  quick check asks for one or says RE-ENTER. How often it is asked is in section 5.
 
 On mainnet every extra part is off unless you name it in `STAKEOUT_FEATURES`: `market`, `heir`, `shop`,
 `leash-requests`.

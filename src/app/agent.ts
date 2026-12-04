@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { LIMITS, NETWORKS, type Feature } from '../config.js';
 import { ActionModule, ActionRefused } from '../actions/action-module.js';
 import { FileDoneLedger } from '../actions/done-ledger.js';
+import { callSteps, hbarNeeded, hbarSpent, hbarText, leaveSteps, roundTripUsd, type FeeStep } from '../actions/fees.js';
 import { PlanRefused, planEnter, planEntry, planExit, planFullExit, planStopSales, usdcAmount } from '../actions/plan.js';
 import { allocate, type Allocation } from '../allocator/allocate.js';
 import { brainFromVersion, type BrainDecision, type BrainTrace } from '../brain/claude-brain.js';
@@ -62,6 +63,7 @@ import { HeirFlow } from './heir-flow.js';
 import { KeyLock, lockFile } from './lock.js';
 import { emptyState, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState } from './local.js';
 import { MarketFlow } from './market-flow.js';
+import { movedMoney, type MirrorTxRow } from './money-tx.js';
 import type { Parts } from './parts.js';
 import { LogRecord } from './record.js';
 import { Upkeep } from './upkeep.js';
@@ -70,6 +72,8 @@ import { hbarUsd, idleDollarsUsd, priceOf, Venues, type AgentAdapter } from './v
 const NATIVE = 'HBAR';
 const FULL = 10_000;
 const TINYBAR = 100_000_000;
+/** A dry run with no account assumes this much HBAR for fees: the least the runbook tells the owner to send. */
+const ASSUMED_HBAR_TINYBAR = 25n * 100_000_000n;
 
 /** What one round saw, said and did. A dry run fills `wouldDo` instead of `moved`. */
 export interface RoundReport {
@@ -349,10 +353,11 @@ export class Agent {
     } else {
       // No account to look at: the capital is assumed, and said to be.
       wallet = [
-        { token: NATIVE, amount: parts.tune.feeReserveTinybar * 2n },
+        // The least HBAR the runbook tells the owner to send for fees.
+        { token: NATIVE, amount: ASSUMED_HBAR_TINYBAR },
         { token: usdc, amount: usdcAmount(parts.network, parts.tune.assumeCapitalUsd).amount },
       ];
-      this.note(`no agent account is set: assuming it holds $${parts.tune.assumeCapitalUsd} of USDC and no position`);
+      this.note(`no agent account is set: assuming it holds $${parts.tune.assumeCapitalUsd} of USDC, ${hbarText(ASSUMED_HBAR_TINYBAR)} HBAR for fees and no position`);
     }
     const idleUsdc = wallet.find((w) => w.token === usdc)?.amount ?? 0n;
     const usdcPrice = priceOf(usdc, read.states, true) ?? 1;
@@ -679,6 +684,14 @@ export class Agent {
       const planned = planStopSales({ network: this.parts.network, wallet: s.wallet, sell, pools, feeReserveTinybar: this.parts.tune.feeReserveTinybar, slices: Math.max(1, pending.slicesLeft) });
       for (const n of planned.notes) this.note(n);
       const next = planned.actions[0];
+      // Every slice still to sell is paid for before the first of this round is sent.
+      if (next && round === 0) {
+        const short = this.feeShortfall(s, "the loss stop's sale", this.callSteps(s, planned.actions));
+        if (short) {
+          this.note(short);
+          return sold;
+        }
+      }
       if (!next) {
         if (planned.unsold.length > 0) this.note(`the loss stop could not sell ${planned.unsold.map((u) => `${u.amount} of ${u.token}`).join(', ')}: no pool read this round sells it for USDC, or it is too little`);
         if (stillOpen.length > 0) return sold;
@@ -803,7 +816,7 @@ export class Agent {
     const account = this.parts.agentAccount;
     // A minute early: the local clock and consensus time need not agree to the second.
     const sinceSec = Math.floor(Date.parse(u.since) / 1000) - 60;
-    let rows: { transaction_id?: string; name?: string; result?: string }[];
+    let rows: MirrorTxRow[];
     try {
       if (!account) throw new Error('no agent account is set');
       rows = [];
@@ -821,7 +834,7 @@ export class Agent {
     }
     const bookedIds = new Set(this.record.receipts.map((r) => txKey(r.txId)));
     const moved = rows.filter(
-      (r) => typeof r.transaction_id === 'string' && r.transaction_id.startsWith(`${account}-`) && MONEY_TX.has(r.name ?? '') && r.result === 'SUCCESS' && !bookedIds.has(txKey(r.transaction_id)),
+      (r) => typeof r.transaction_id === 'string' && r.transaction_id.startsWith(`${account}-`) && movedMoney(r, account!) && !bookedIds.has(txKey(r.transaction_id)),
     );
     if (moved.length > 0) {
       return this.hold(u, `the ${u.action} in ${u.venueId} under call #${u.callSeq} was being sent when the process stopped, and ${moved.length} transaction(s) of the agent went through after it with no receipt on the log: ${moved.map((r) => r.transaction_id).join(', ')}`.slice(0, 1200), moved.map((r) => r.transaction_id!));
@@ -969,7 +982,7 @@ export class Agent {
         placedUsd: round2(placedUsd),
         roomUsd: round2(roomUsd),
         feesPerDayUsd: round4(feesPerDayUsd),
-        moveCostUsd: round4(moveCostUsd(s, profile.venue.kind, placedUsd > 0 ? placedUsd : roomUsd, s.states.find((v) => v.venueId === venueId)?.pool?.feePips)),
+        moveCostUsd: round4(moveCostUsd(s, venueId, profile.venue.kind, placedUsd > 0 ? placedUsd : roomUsd, s.states.find((v) => v.venueId === venueId)?.pool?.feePips)),
         ...(blocked ? { entryBlockedBy: blocked } : {}),
       });
     }
@@ -1014,6 +1027,12 @@ export class Agent {
     // The smallest move is measured on what would really go in, not on the room the leash leaves.
     const giveUsd = this.giveUsd(s, give);
     if (giveUsd < this.parts.tune.minMoveUsd) return `what the agent holds to pay for it ($${giveUsd.toFixed(2)}) is less than the smallest move ($${this.parts.tune.minMoveUsd})`;
+    // The entry's fees, and leaving every placement afterwards, must both be paid for from the HBAR held.
+    const steps = this.entrySteps(s, venueId, give);
+    const unpaid = this.unpaid(s, steps);
+    if (unpaid) return `the HBAR held does not pay for it: ${unpaid}`;
+    const after = this.afterEntryShort(s, venueId, steps);
+    if (after > 0n) return `after the entry the account would be ${hbarText(after)} HBAR short of what leaving every placement and selling every holding costs`;
     return null;
   }
 
@@ -1055,8 +1074,18 @@ export class Agent {
     let mode: 'screen' | 'review' = 'screen';
     let decision: BrainDecision = await brain.screen(input);
     if (decision.needsDeepReview) {
+      this.note('the quick check asked for the deep review');
       mode = 'review';
-      decision = await brain.review(input);
+      const deep = await brain.review(input);
+      // A deep review that gave no word of the model's enters nothing, and the quick check's LEAVE and
+      // PARTIAL still act, as when code asked for the review.
+      decision = wordsOf(deep).some((d) => d.decidedBy.by === 'model') ? deep : this.withDeepReview(decision, deep, placements.map((p) => p.venueId));
+    } else if (wordsOf(decision).some((d) => d.word === 'RE-ENTER' && d.decidedBy.by === 'model')) {
+      // Money goes in only on the deep review's word: a quick check's RE-ENTER always asks for it.
+      const enters = wordsOf(decision).filter((d) => d.word === 'RE-ENTER' && d.decidedBy.by === 'model').map((d) => d.venueId);
+      this.note(`the quick check said RE-ENTER for ${enters.join(', ')}: the deep review decides every entry`);
+      mode = 'review';
+      decision = this.withDeepReview(decision, await brain.review(input), placements.map((p) => p.venueId));
     }
     // Every start of the model's CLI counts, a second try inside one check included; a check that never
     // reached the model counts nothing.
@@ -1226,6 +1255,12 @@ export class Agent {
         this.note(`no plan for call #${call.seq}: ${err instanceof Error ? err.message : String(err)}`);
         return [] as Action[];
       });
+      const short = this.feeShortfall(s, `the ${actions.map((a) => a.kind).join(' and ')} under call #${call.seq}`, this.callSteps(s, actions));
+      if (short) {
+        this.note(short);
+        this.report.wouldDo.push({ call, actions: [] });
+        return [];
+      }
       this.report.wouldDo.push({ call, actions });
       return [];
     }
@@ -1331,6 +1366,100 @@ export class Agent {
     this.state.lastModelPrint = undefined;
   }
 
+  /**
+   * The answer to act on when a quick check said RE-ENTER and the deep review was asked, or when the quick
+   * check asked for the deep review and it gave no word of the model's. A RE-ENTER stands
+   * only where the deep review said it, and only on a deep review that gave a word for every venue shown. A
+   * LEAVE or PARTIAL of the quick check stands as it would have without the review; for every other venue
+   * the deep review's word decides. When the deep review gave no word, nothing is entered.
+   */
+  private withDeepReview(quick: BrainDecision, deep: BrainDecision, shown: string[]): BrainDecision {
+    const deepWords = new Map(wordsOf(deep).filter((d) => d.decidedBy.by === 'model').map((d) => [d.venueId, d]));
+    const whole = shown.every((id) => deepWords.has(id));
+    if (deepWords.size === 0) this.note('the deep review gave no word: nothing is entered, and the quick check\'s other words stand');
+    else if (!whole) this.note(`the deep review gave no word for ${shown.filter((id) => !deepWords.has(id)).join(', ')}: nothing is entered this round`);
+    const merged = wordsOf(quick).map((q): BrainDecision => {
+      if (q.decidedBy.by === 'model' && (q.word === 'LEAVE' || q.word === 'PARTIAL')) return q;
+      const d = deepWords.get(q.venueId);
+      const word = d ?? q;
+      if (word.word !== 'RE-ENTER') return word;
+      if (d && whole) return d;
+      const { fractionBps: _drop, ...rest } = word;
+      return { ...rest, word: 'STAY', reason: `${word.reason} (no entry: the deep review did not say RE-ENTER here)` };
+    });
+    // Venues the deep review answered that the quick check did not.
+    for (const [id, d] of deepWords) if (!merged.some((m) => m.venueId === id)) merged.push(d.word === 'RE-ENTER' && !whole ? { ...d, word: 'STAY' } : d);
+    return { ...(deepWords.size > 0 ? deep : quick), perVenue: merged };
+  }
+
+  // ---------- paying for a move before it starts ----------
+
+  private callSteps(s: Situation, actions: Action[]): FeeStep[] {
+    return callSteps(actions.map((action) => ({ action, kind: this.kindOf(s, action.venueId) })));
+  }
+
+  private kindOf(s: Situation, venueId: string): 'pool' | 'token' {
+    return s.refs.find((r) => r.id === venueId)?.kind === 'token-holding' ? 'token' : 'pool';
+  }
+
+  private walletHbar(s: Situation): bigint {
+    return s.wallet.find((w) => w.token === NATIVE)?.amount ?? 0n;
+  }
+
+  /**
+   * Why a move of more than one transaction is not started, or null when the account holds enough HBAR for
+   * every step at the most it may need, and for the HBAR the move sends. A move of one transaction is not
+   * checked: a refusal of it moves nothing and leaves nothing half done.
+   */
+  private feeShortfall(s: Situation, what: string, steps: FeeStep[]): string | null {
+    const why = this.unpaid(s, steps);
+    return why ? `${what} is not started: ${why}; nothing is sent` : null;
+  }
+
+  /** The reason behind feeShortfall, in words that follow "because". */
+  private unpaid(s: Situation, steps: FeeStep[]): string | null {
+    const sends = steps.filter((st) => !st.onLog && !st.onlyIfFails).length;
+    if (sends < 2) return null;
+    const need = hbarNeeded(steps, s);
+    const held = this.walletHbar(s);
+    if (held >= need) return null;
+    return `its ${sends} transactions need about ${hbarText(need)} HBAR held before the first (their fees at the most the network may ask, and the HBAR they send), and the account holds ${hbarText(held)} HBAR`;
+  }
+
+  /** The steps of leaving every placement the agent would hold after entering `venueId`. */
+  private leaveAllSteps(s: Situation, venueId: string): FeeStep[] {
+    const ids = new Set([...s.positions.filter((p) => p.open).map((p) => p.venueId), ...this.enteredThisRound.map((e) => e.venueId), venueId]);
+    return [...ids].flatMap((id) => {
+      const adapter = s.adapters.find((a) => a.ref.id === id);
+      return leaveSteps(this.kindOf(s, id), adapter instanceof TokenHoldingAdapter ? adapter.money.isHbar : false);
+    });
+  }
+
+  /** The steps an entry of `give` into a venue may take, before it is planned: a balancing swap at most, then the entry. */
+  private entrySteps(s: Situation, venueId: string, give: TokenAmount[]): FeeStep[] {
+    const kind = this.kindOf(s, venueId);
+    if (kind === 'token') return callSteps([{ action: { kind: 'enter', venueId, give, min: [] }, kind }]);
+    const { whbar } = NETWORKS[this.parts.network].tokens;
+    const tokens = (s.refs.find((r) => r.id === venueId)?.tokens ?? []).map((t) => (t === whbar ? NATIVE : t));
+    const hbar = give.filter((g) => g.token === NATIVE).reduce((sum, g) => sum + g.amount, 0n);
+    const swapGive = give.find((g) => g.token !== NATIVE) ?? { token: NATIVE, amount: 0n };
+    const takes = tokens.find((t) => t !== swapGive.token) ?? NATIVE;
+    return callSteps([
+      { action: { kind: 'swap', venueId, give: swapGive, min: { token: takes, amount: 1n } }, kind },
+      { action: { kind: 'enter', venueId, give: [...tokens.filter((t) => t !== NATIVE).map((token) => ({ token, amount: 1n })), ...(hbar > 0n ? [{ token: NATIVE, amount: hbar }] : [])], min: [] }, kind },
+    ]);
+  }
+
+  /**
+   * HBAR an entry leaves short of what leaving every placement afterwards needs, or 0n. After an entry the
+   * agent must still be able to pay to leave every placement and sell every holding it would then have.
+   */
+  private afterEntryShort(s: Situation, venueId: string, entry: FeeStep[]): bigint {
+    const left = this.walletHbar(s) - hbarSpent(entry, s);
+    const need = hbarNeeded(this.leaveAllSteps(s, venueId), s);
+    return left >= need ? 0n : need - left;
+  }
+
   private moduleNow(s: Situation): ActionModule {
     const key = s.adapters.map((a) => a.ref.id).sort().join(',');
     if (!this.module || this.moduleFor !== key) {
@@ -1397,8 +1526,23 @@ export class Agent {
     return give.reduce((sum, g) => sum + (g.token === usdc ? Number(g.amount) / 1e6 : g.token === NATIVE ? (Number(g.amount) / TINYBAR) * s.hbarUsd : 0), 0);
   }
 
-  /** What an entry into a venue places: the allocator's gap, paid from idle USDC first and then from the book's own HBAR. */
+  /**
+   * What an entry into a venue places: the allocator's gap, paid from idle USDC first and then from the book's
+   * own HBAR. HBAR it would place is cut so that, after the entry and its fees, the account can still pay to
+   * leave every placement.
+   */
   private entryGive(s: Situation, venueId: string): TokenAmount[] {
+    const give = this.gapGive(s, venueId);
+    const hbar = give.find((g) => g.token === NATIVE);
+    if (!hbar) return give;
+    const short = this.afterEntryShort(s, venueId, this.entrySteps(s, venueId, give));
+    if (short === 0n) return give;
+    const others = give.filter((g) => g !== hbar);
+    return hbar.amount > short ? [...others, { token: NATIVE, amount: hbar.amount - short }] : others;
+  }
+
+  /** The allocator's gap for a venue, paid from idle USDC first and then from the book's own HBAR. */
+  private gapGive(s: Situation, venueId: string): TokenAmount[] {
     const ref = s.refs.find((r) => r.id === venueId);
     const gap = this.roomUsd(s, venueId);
     if (!ref || !(gap > 0)) return [];
@@ -1473,7 +1617,14 @@ export class Agent {
         await this.enter(s, published, run);
       } else {
         // A loss stop's sale is not part of its exit: it runs after every exit of the round (see stopSale).
-        for (const action of await this.plan(s, call)) await run(action);
+        const actions = await this.plan(s, call);
+        if (actions.length > 0 && this.report.moved.length > 0) await this.refreshWallet(s);
+        const short = this.feeShortfall(s, `the ${actions.map((a) => a.kind).join(' and ')} under call #${call.seq}`, this.callSteps(s, actions));
+        if (short) {
+          this.note(short);
+          return receipts;
+        }
+        for (const action of actions) await run(action);
       }
     } catch (err) {
       const refused = err instanceof PlanRefused || err instanceof ActionRefused;
@@ -1487,8 +1638,13 @@ export class Agent {
     const module = this.moduleNow(s);
     const receipts: ActionReceipt[] = [];
     try {
-      for (const action of await this.plan(s, call)) {
-        if (action.kind !== 'exit') continue;
+      const exits = (await this.plan(s, call)).filter((a) => a.kind === 'exit');
+      const short = this.feeShortfall(s, `the exit under call #${call.seq}`, this.callSteps(s, exits));
+      if (short) {
+        this.note(short);
+        return receipts;
+      }
+      for (const action of exits) {
         const sending = module.executeLateExit(call, { topicId: this.parts.log!.topics.calls }, action, this.guard, this.guardCtx(s));
         this.inFlight = sending.catch(() => undefined);
         const receipt = await sending;
@@ -1522,6 +1678,18 @@ export class Agent {
         this.note(`the leash check refuses the ${action.kind} under call #${call.seq}: ${verdict.why ?? 'no reason given'}; nothing is sent`);
         return;
       }
+    }
+    // Every step is paid for before the first is sent, and leaving afterwards stays paid for.
+    const steps = this.callSteps(s, plan.actions);
+    const short = this.feeShortfall(s, `the entry under call #${call.seq}`, steps);
+    if (short) {
+      this.note(short);
+      return;
+    }
+    const after = this.afterEntryShort(s, call.venueId, steps);
+    if (after > 0n) {
+      this.note(`the entry under call #${call.seq} is not started: after it the account would be ${hbarText(after)} HBAR short of what leaving every placement and selling every holding costs; nothing is sent`);
+      return;
     }
     if (!plan.swap || !(adapter instanceof SaucerV2Adapter)) {
       await run(plan.enter);
@@ -1630,24 +1798,28 @@ function poolQuotes(s: Situation): PoolQuote[] {
   return out;
 }
 
+/** The words of an answer, one per venue. */
+function wordsOf(decision: BrainDecision): BrainDecision[] {
+  return decision.perVenue ?? [decision];
+}
+
 /** When nothing at all changed, the model is still asked this often, in hours. */
 export const QUIET_RECHECK_HOURS = 6;
 
-// Fees of going into a venue and coming out again, as measured on Hedera testnet in December 2026, in HBAR.
-// A pool: a swap, an allowance, the position and SaucerSwap's fee for a new position, then the exit. A held
-// token: a swap in and a swap out, each with its allowance.
-const POOL_ROUND_TRIP_HBAR = 3.5 + 1.6;
-const TOKEN_ROUND_TRIP_HBAR = 1.3 + 1.3;
-
-/** What going into a venue with `usd` and out again costs: network and venue fees, and the pool's swap fee on what is swapped. */
-function moveCostUsd(s: Situation, kind: string, usd: number, feePips?: number): number {
-  const rate = s.networkHbarUsd ?? s.hbarUsd;
-  const feeHbar = kind === 'token-holding' ? TOKEN_ROUND_TRIP_HBAR : POOL_ROUND_TRIP_HBAR;
+/**
+ * What going into a venue with `usd` and out again costs: network and venue fees as measured on testnet
+ * (set in dollars, see src/actions/fees.ts), and the pool's swap fee on what is swapped. A pool: a swap and
+ * its allowance, an allowance for the position, the position, the venue's charge for it, and leaving. A held
+ * token: a buy and a sale with its allowance.
+ */
+function moveCostUsd(s: Situation, venueId: string, kind: string, usd: number, feePips?: number): number {
+  const adapter = s.adapters.find((a) => a.ref.id === venueId);
+  const feesUsd = roundTripUsd(kind === 'token-holding' ? 'token' : 'pool', adapter instanceof TokenHoldingAdapter ? adapter.money.isHbar : false);
   // A pool entry swaps about half, at the pool's own fee; a held token is swapped whole, in and out, through
   // a pool whose fee is not read here, so at the common 0.3%.
   const swapped = kind === 'token-holding' ? 2 * usd : usd / 2;
   const fee = typeof feePips === 'number' && feePips > 0 ? feePips / 1_000_000 : 0.003;
-  return feeHbar * rate + swapped * fee;
+  return feesUsd + swapped * fee;
 }
 
 /** The dollars that sit idle and free to place: the account's USDC and the book's own HBAR. */
@@ -1706,15 +1878,18 @@ export function describe(msg: LogMessage): string {
   }
 }
 
-/** Transactions that can move money; allowances, associations and log messages cannot. */
-const MONEY_TX = new Set(['CONTRACTCALL', 'CRYPTOTRANSFER', 'ETHEREUMTRANSACTION']);
 /** How long after a send its transaction may still reach consensus: the longest valid window, three minutes, and a minute for the mirror node. */
 const TX_SETTLE_MS = 4 * 60_000;
 /** One form for a transaction id: the mirror node writes 0.0.N-secs-nanos, the SDK 0.0.N@secs.nanos. */
 const txKey = (id: string): string => id.replace('@', '-').replace(/\.(\d+)$/, '-$1');
 
-/** True when the error says for certain what the send did: refused before sending, or failed on the chain. */
-function outcomeKnown(err: unknown): boolean {
+/**
+ * True when the error says for certain what the send did: refused by code before sending, refused by the
+ * network at precheck (it never ran), or failed on the chain. A send with no answer stays unknown.
+ */
+export function outcomeKnown(err: unknown): boolean {
   if (err instanceof ActionRefused || err instanceof PlanRefused || err instanceof VenueRefused) return true;
-  return err instanceof TxFailed && err.txId !== null && err.reason !== 'no receipt';
+  if (!(err instanceof TxFailed)) return false;
+  if (err.refusedAtPrecheck) return true;
+  return err.txId !== null && err.reason !== 'no receipt';
 }
