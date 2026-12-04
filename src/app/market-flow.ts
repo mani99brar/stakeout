@@ -142,14 +142,17 @@ export class MarketFlow {
     const a = this.agent;
     const tag = questionTag(q.question.id);
     const halves = a.record.calls.filter((c) => c.call.word === 'PARTIAL' && c.call.reason.includes(tag) && c.ref.consensusAt >= q.ref.consensusAt);
-    if (halves.length === 0 || halves.some((c) => this.exited(c.call.seq))) return;
+    if (halves.some((c) => this.exited(c.call.seq))) return;
     if (!s.positions.some((p) => p.venueId === q.question.venueId && p.open)) return;
-    const last = halves.at(-1)!;
+    // No half-exit said at all: the process stopped between opening the market and saying it.
+    const last = halves.at(-1);
     await a.sayAndAct(s, {
       venueId: q.question.venueId,
       word: 'PARTIAL',
       fractionBps: 5000,
-      reason: `Plain rule (market, half out) ${tag}: the half-exit under call #${last.call.seq} did not go through. A market runs on this venue, and half is out while it runs: trying again.`,
+      reason: last
+        ? `Plain rule (market, half out) ${tag}: the half-exit under call #${last.call.seq} did not go through. A market runs on this venue, and half is out while it runs: trying again.`
+        : `Plain rule (market, half out) ${tag}: a market runs on this venue and its half-exit was never said. Half is out while it runs: taking it out now.`,
       kind: 'security',
       evidence: [{ what: 'The question and its rule on the public log', url: q.ref.url }],
       decidedBy: { by: 'rule', rule: 'market' },
@@ -183,6 +186,22 @@ export class MarketFlow {
     return spoke;
   }
 
+  /**
+   * While a market runs, the public records its answer will rest on: every alarm of the round about its venue
+   * or the whole network. Run every round, before any rule, so a round that a rule takes over misses none.
+   */
+  keepAlarms(s: Situation): void {
+    const a = this.agent;
+    if (!a.parts.market || a.parts.dryRun) return;
+    for (const q of this.running()) {
+      const question = q.question;
+      const kept = (a.state.markets[question.id] ??= { alarms: [] });
+      for (const sig of s.signals) {
+        if (sig.severity === 'alarm' && (sig.venueId === undefined || sig.venueId === question.venueId)) kept.alarms.push(...sig.evidence);
+      }
+    }
+  }
+
   /** At the close: the rule stated beforehand, applied to the pots as they stood when betting ended. */
   async closeDue(s: Situation): Promise<boolean> {
     const a = this.agent;
@@ -193,11 +212,6 @@ export class MarketFlow {
     for (const q of this.running()) {
       const question = q.question;
       await this.keepHalfOut(s, q);
-      // While it runs, keep the public records an answer will rest on.
-      const kept = (a.state.markets[question.id] ??= { alarms: [] });
-      for (const sig of s.signals) {
-        if (sig.severity === 'alarm' && (sig.venueId === undefined || sig.venueId === question.venueId)) kept.alarms.push(...sig.evidence);
-      }
       if (Date.parse(s.at) < Date.parse(question.closesAt)) continue;
       let pots;
       try {
@@ -245,7 +259,18 @@ export class MarketFlow {
     const client = parts.market.client;
     for (const q of a.record.openQuestions()) {
       const question = q.question;
-      if (!a.record.closingCall(question.id)) continue;
+      const closing = a.record.closingCall(question.id);
+      if (!closing) continue;
+      // A result that forced a LEAVE: the question stays open (and its LEAVE is said again each round) until
+      // that exit went through, so the answer waits for it.
+      if (closing.call.word === 'LEAVE' && s.positions.some((p) => p.venueId === question.venueId && p.open)) {
+        const tag = questionTag(question.id);
+        const out = a.record.calls.some((c) => c.call.word === 'LEAVE' && c.call.reason.includes(tag) && c.call.seq >= closing.call.seq && this.exited(c.call.seq));
+        if (!out) {
+          a.note(`question ${question.id}: the LEAVE its result forced has not gone through yet; its answer waits`);
+          continue;
+        }
+      }
       if (q.drill) a.report.drill = true;
       let onChain;
       try {
