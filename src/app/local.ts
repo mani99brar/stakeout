@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SteadyGrade } from '../profile/steady.js';
+import type { LogRef } from '../types.js';
 
 export interface LocalState {
   // The loss stop's measure: the book's dollar value when the leash now in force was armed.
@@ -32,6 +33,12 @@ export interface LocalState {
   unsettled?: { callSeq: number; venueId: string; action: string; since: string };
   // Money moves held after a send whose fate is unknown, until the owner marks it resolved on the log.
   held?: { since: string; why: string; txIds: string[]; reported: boolean; venueId: string };
+  // The leash cuts published for costly false alarms: the public record a clean-record promise reads.
+  falseAlarmCuts?: { seq: number; ref: LogRef }[];
+  // Grants whose promise code could not settle, already put to the arbitrator on the log.
+  arbitratorAsked?: string[];
+  // When the books last reached the books topic.
+  lastBooksAt?: string;
   // The loss stop fired and its sale is not finished: the arming it fired under, and the slices still to go.
   stopSale?: { since: string; slicesLeft: number };
   // The grade money follows, venue by venue, with the memory it is worked out from (plain JSON).

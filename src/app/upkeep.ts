@@ -1,7 +1,7 @@
 // What the agent does beside deciding: it keeps score against the ghost, the hold line and the
 // rule-only twin, keeps the books, checks its own promises, shortens its own leash the moment a
 // snap-back condition holds, and asks for more leash when it has earned the right to.
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LIMITS, NETWORKS } from '../config.js';
 import type { Allocation } from '../allocator/allocate.js';
@@ -9,10 +9,13 @@ import type { BrainTrace } from '../brain/claude-brain.js';
 import { buildLeashRequest } from '../leash/request.js';
 import { bookPrices, failedActionLine, inferenceEstimateLine, networkFeeLine, ownerFundingLine, pricedFields, readChargedFee, receiptLines, type BookPricing, type LedgerEntry } from '../log/book-lines.js';
 import { booksMessage, statementLine, summaryOf } from '../log/books.js';
-import { checkPromise, incidentBlemish, type Blemish, type BooksRecord } from '../rules/promise.js';
+import { courtRulingsOnLog } from '../court/ruling.js';
+import { fieldProblems } from '../court/template.js';
+import { readGovernance } from '../log/standing.js';
+import { booksRecord, checkPromise, incidentBlemish, type Blemish, type BooksLine, type BooksRecord, type PromiseReference } from '../rules/promise.js';
 import { afterBrokenPromise, afterCostlyFalseAlarm, afterGuiltyRuling, afterLossStop, isCostlyFalseAlarm } from '../rules/snapback.js';
 import { bookFromPositions, capitalLines, scoreMove, type Book, type SeriesPoint, type TokenTable } from '../score/index.js';
-import type { ActionReceipt, BooksSnapshot, Leash, PositionState } from '../types.js';
+import type { ActionReceipt, BooksSnapshot, Evidence, Leash, LogRef, PositionState } from '../types.js';
 import { isDollarToken } from '../watch/registry.js';
 import type { Agent, Situation } from './agent.js';
 import { bigJson, fromBigJson } from './local.js';
@@ -290,18 +293,20 @@ export class Upkeep {
 
   // ---------- (j) snap-backs: what shortens the leash at once ----------
 
-  private async shorten(s: Situation, cause: string, shorter: Leash, why: string): Promise<void> {
+  private async shorten(s: Situation, cause: string, shorter: Leash, why: string): Promise<LogRef | null> {
     const { state } = this.agent;
-    if (state.snapBacks.includes(cause)) return;
+    if (state.snapBacks.includes(cause)) return null;
     this.agent.note(`shortening the leash at once: ${why}`);
     try {
-      await this.agent.publish({ v: 1, type: 'leash', leash: shorter });
+      const ref = await this.agent.publish({ v: 1, type: 'leash', leash: shorter });
       // The shorter leash is the one the rest of this round runs under: its guard, its entries, its requests.
       s.leash = shorter;
       state.snapBacks.push(cause);
       this.agent.save();
+      return ref;
     } catch (err) {
       this.agent.note(`the shorter leash could not be published: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
     }
   }
 
@@ -320,6 +325,27 @@ export class Upkeep {
       if (armedSince !== 'draft' && p.decidedAt && Date.parse(p.decidedAt) < Date.parse(armedSince)) continue; // before the owner last re-armed
       await this.shorten(s, `ruling:${p.proposal.id}`, afterGuiltyRuling(s.leash), `the arbitrator ruled against ${p.proposal.id}`);
       return;
+    }
+    // A court's ruling that the agent broke the promise of a request already in force: the log's own rules
+    // only act on a ruling while a request is challenged, so these are read from the governance topic here.
+    for (const r of await this.courtRulings()) {
+      if (r.outcome !== 'broke') continue;
+      if (armedSince !== 'draft' && Date.parse(r.ref.consensusAt) < Date.parse(armedSince)) continue;
+      await this.shorten(s, `ruling:${r.proposalId}`, afterGuiltyRuling(s.leash), `the court ruled that the agent broke the promise of ${r.proposalId} (dispute ${r.disputeId})`);
+      return;
+    }
+  }
+
+  /** The court rulings on the governance topic about the agent's own requests. */
+  private async courtRulings(): Promise<ReturnType<typeof courtRulingsOnLog>> {
+    const { parts } = this.agent;
+    if (!parts.log || !parts.roles) return [];
+    try {
+      const mine = new Set((await parts.log.read('approvals')).flatMap((e) => (e.msg.type === 'proposal' && e.payer === parts.agentAccount ? [e.msg.proposal.id] : [])));
+      return courtRulingsOnLog(await parts.log.read('approvals'), parts.roles.arbitrator).filter((r) => mine.has(r.proposalId));
+    } catch (err) {
+      this.agent.note(`court rulings could not be read: ${err instanceof Error ? err.message : String(err)}`);
+      return [];
     }
   }
 
@@ -366,7 +392,9 @@ export class Upkeep {
         }
         const score = scoreMove({ before: fromBigJson<Book>(exit.before), after: fromBigJson<Book>(exit.after), series, tokens: this.tokens(s), costUsd: exit.costUsd });
         if (isCostlyFalseAlarm({ call: published.call, savedUsd: score.savedUsd, maxCostUsd: parts.tune.costlyFalseAlarmUsd })) {
-          await this.shorten(s, `false-alarm:${exit.seq}`, afterCostlyFalseAlarm(s.leash), `exit #${exit.seq} cited no public record and cost $${(-score.savedUsd).toFixed(2)} against staying put`);
+          const ref = await this.shorten(s, `false-alarm:${exit.seq}`, afterCostlyFalseAlarm(s.leash), `exit #${exit.seq} cited no public record and cost $${(-score.savedUsd).toFixed(2)} against staying put`);
+          // The cut is the public record of the costly false alarm: a promise of a clean record reads it.
+          if (ref) (state.falseAlarmCuts ??= []).push({ seq: exit.seq, ref });
         }
       } catch (err) {
         this.agent.note(`exit #${exit.seq} could not be scored: ${err instanceof Error ? err.message : String(err)}`);
@@ -375,35 +403,122 @@ export class Upkeep {
     state.exits = waiting;
   }
 
-  /** Hourly: every promise behind a grant that is in force is checked against the public record. */
+  /**
+   * Hourly: every promise behind a grant that is in force is checked against the public record. The time
+   * read through is taken first, then every topic is read again, so no list misses a message the check
+   * thinks it covers. Broken: the leash goes back, with the records the answer rests on put on the log.
+   * Not settled by code (a record it needs is missing for good): the owner, who is the arbitrator, is told
+   * once, and nothing is cut.
+   */
   private async promises(s: Situation): Promise<void> {
-    const { parts, record } = this.agent;
-    if (!s.leash || !s.gov || !parts.log) return;
-    const granted = s.gov.proposals.filter((p) => p.proposal.kind === 'leash' && p.state === 'in-force' && p.payer === parts.agentAccount && p.proposal.promise);
-    if (granted.length === 0) return;
-    const blemishes: Blemish[] = [
-      ...record.incidents.map((i) => incidentBlemish(i, i.ref.consensusAt)),
-      ...record.calls.filter((c) => c.call.decidedBy.by === 'rule' && c.call.decidedBy.rule === 'loss-stop').map((c): Blemish => ({ at: c.ref.consensusAt, kind: 'loss-stop' })),
-      ...s.gov.proposals.filter((p) => p.how === 'ruled-against' && p.decidedAt).map((p): Blemish => ({ at: p.decidedAt!, kind: 'guilty-ruling' })),
-    ];
-    const books: BooksRecord[] = (await parts.log.read('books')).flatMap((e) => (e.msg.type === 'books' ? [{ at: e.msg.at, capital: { nowUsd: e.msg.capital.nowUsd } }] : []));
+    const { parts, record, state } = this.agent;
+    if (!s.leash || !s.gov || !parts.log || !parts.agentAccount) return;
+    if (!s.gov.proposals.some((p) => p.proposal.kind === 'leash' && p.state === 'in-force' && p.payer === parts.agentAccount && p.proposal.promise)) return;
     const readThrough = await parts.log.horizon();
+    await record.refresh(parts.log, parts.agentAccount);
+    const gov = parts.roles ? await readGovernance(parts.log, parts.roles, parts.challengePeriodMs) : s.gov;
+    const granted = gov.proposals.filter((p) => p.proposal.kind === 'leash' && p.state === 'in-force' && p.payer === parts.agentAccount && p.proposal.promise);
+    const blemishes: Blemish[] = [
+      ...record.incidents.map((i) => incidentBlemish(i, i.ref)),
+      ...gov.proposals.filter((p) => p.how === 'ruled-against' && p.decidedAt).map((p): Blemish => ({ at: p.decidedAt!, kind: 'guilty-ruling', ...(p.ruling ? { ref: p.ruling.ref } : {}) })),
+      ...(await this.courtRulings()).filter((r) => r.outcome === 'broke').map((r): Blemish => ({ at: r.ref.consensusAt, kind: 'guilty-ruling', ref: r.ref })),
+      ...(state.falseAlarmCuts ?? []).map((c): Blemish => ({ at: c.ref.consensusAt, kind: 'costly-false-alarm', ref: c.ref })),
+    ];
+    const books: BooksRecord[] = (await parts.log.read('books')).flatMap((e) =>
+      e.msg.type === 'books' && e.payer === parts.agentAccount ? [booksRecord(e.msg, e.ref, this.keptSnapshot(e.msg.hash))] : [],
+    );
     for (const grant of granted) {
       const check = checkPromise(grant.proposal.promise!, {
         readThrough,
         ...(grant.decidedAt ? { startAt: grant.decidedAt } : {}),
         calls: record.calls,
-        receipts: record.receipts.map((r) => ({ callSeq: r.callSeq, action: r.action, venueId: r.venueId, consensusAt: r.consensusAt })),
+        receipts: record.receipts,
         blemishes,
+        // The false alarms are known from this agent's own files; a fresh data folder would not hold the older ones.
+        blemishesRead: state.falseAlarmCuts !== undefined || state.exits.length === 0 ? ['incident', 'guilty-ruling', 'costly-false-alarm'] : ['incident', 'guilty-ruling'],
         books,
       });
+      if (check.state === 'pending' && check.needsArbitrator) {
+        if ((state.arbitratorAsked ??= []).includes(grant.proposal.id)) continue;
+        try {
+          await this.agent.publish({
+            v: 1,
+            type: 'incident',
+            what: `The promise of ${grant.proposal.id} cannot be settled by code: ${check.why}${check.needs ? ` It needs: ${check.needs}` : ''} The owner, as arbitrator, decides; nothing is cut on it.`.slice(0, 1500),
+            at: s.at,
+            evidence: this.referenceLinks(check.references),
+          });
+          state.arbitratorAsked.push(grant.proposal.id);
+          this.agent.save();
+        } catch (err) {
+          this.agent.note(`the note to the arbitrator about ${grant.proposal.id} did not reach the log: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        continue;
+      }
       if (check.state !== 'broken') continue;
       // Back to the leash from before that grant, or tighter where something else cut it since.
-      const index = s.gov.leashHistory.findIndex((l) => l.via === 'proposal' && l.proposalId === grant.proposal.id);
-      const before = index > 0 ? s.gov.leashHistory[index - 1] : undefined;
+      const index = gov.leashHistory.findIndex((l) => l.via === 'proposal' && l.proposalId === grant.proposal.id);
+      const before = index > 0 ? gov.leashHistory[index - 1] : undefined;
       if (!before || before.leash.version >= s.leash.version) continue;
+      if (state.snapBacks.includes(`promise:${grant.proposal.id}`)) continue;
+      await this.agent
+        .publish({ v: 1, type: 'incident', what: `The promise of ${grant.proposal.id} was broken: ${check.why}`.slice(0, 1500), at: s.at, evidence: this.referenceLinks(check.references) })
+        .catch((err: unknown) => this.agent.note(`the records behind the broken promise did not reach the log: ${err instanceof Error ? err.message : String(err)}`));
       await this.shorten(s, `promise:${grant.proposal.id}`, afterBrokenPromise(s.leash, before.leash), `the promise of ${grant.proposal.id} was broken (${check.why})`);
       return;
+    }
+  }
+
+  /** The records a promise answer rests on, as links anyone can open. */
+  private referenceLinks(refs: PromiseReference[]): Evidence[] {
+    const hashscan = NETWORKS[this.agent.parts.network].hashscan;
+    return refs.slice(-50).flatMap((r) => {
+      const url = r.url ?? (r.topicId && r.sequenceNumber !== undefined ? `${hashscan}/topic/${r.topicId}/message/${r.sequenceNumber}` : undefined);
+      return url ? [{ what: r.what.slice(0, 300), url }] : [];
+    });
+  }
+
+  /** Where the snapshot behind each published books message is kept, by its hash. */
+  private snapshotFile(hash: string): string {
+    return join(this.agent.parts.dataDir, 'books-snapshots', this.agent.parts.network, `${hash.replace(/[^a-zA-Z0-9]/g, '_')}.json`);
+  }
+
+  /** The snapshot that was published under this hash, if this agent kept it. */
+  private keptSnapshot(hash: string): (Omit<BooksSnapshot, 'entries'> & { entries: BooksLine[] }) | undefined {
+    const file = this.snapshotFile(hash);
+    if (!existsSync(file)) return undefined;
+    try {
+      return fromBigJson(JSON.parse(readFileSync(file, 'utf8')));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The books on the books topic: a little under every hour, so that no two records are more than an hour
+   * apart, and again in the next round when a publish fails. The snapshot behind each message is kept on
+   * disk by its hash, so a promise can be checked against the very lines that were published.
+   */
+  private async publishBooks(s: Situation): Promise<void> {
+    const { parts, state } = this.agent;
+    if (!parts.books || !parts.log || parts.dryRun) return;
+    const every = Math.floor((parts.tune.hourlyMs * 55) / 60);
+    if (state.lastBooksAt && Date.parse(s.at) - Date.parse(state.lastBooksAt) < every) return;
+    const periodStart = state.booksPeriodStart ?? '2020-01-01T00:00:00.000Z';
+    try {
+      const snapshot = await parts.books.snapshot({ at: s.at, periodStart, capital: this.capital(s) });
+      // The snapshot's entries, not the file's: the snapshot has put every payer to the team list again.
+      const statement = statementLine(summaryOf(snapshot.entries));
+      this.agent.note(`books: ${statement}`);
+      const msg = booksMessage(snapshot, statement);
+      const file = this.snapshotFile(msg.hash);
+      mkdirSync(join(file, '..'), { recursive: true });
+      writeFileSync(file, JSON.stringify(bigJson(snapshot)));
+      await this.agent.publish(msg);
+      state.booksPeriodStart ??= periodStart;
+      state.lastBooksAt = s.at;
+    } catch (err) {
+      this.agent.note(`the books could not be published; tried again next round: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -431,6 +546,9 @@ export class Upkeep {
         },
         { now: s.at },
       );
+      // A request a court could not quote is not made: its id and promise line must pass the contract's checks.
+      const problems = fieldProblems({ requestId: proposal.id, promise: proposal.promise ?? '' });
+      if (problems.length > 0) throw new Error(`a court could not quote this request: ${problems.join('; ')}`);
       await this.agent.publish({ v: 1, type: 'proposal', proposal });
       state.leashRequestAt = s.at;
       this.agent.save();
@@ -444,6 +562,7 @@ export class Upkeep {
   async hourly(s: Situation): Promise<void> {
     const { parts, state } = this.agent;
     if (parts.dryRun) return;
+    await this.publishBooks(s);
     const last = state.lastHourlyAt ? Date.parse(state.lastHourlyAt) : 0;
     if (Date.parse(s.at) - last < parts.tune.hourlyMs) return;
     state.lastHourlyAt = s.at;
@@ -454,19 +573,6 @@ export class Upkeep {
       await this.falseAlarms(s);
     }
     if (this.agent.has('heir')) await this.agent.heir.startNext(s);
-    if (parts.books && parts.log) {
-      const periodStart = state.booksPeriodStart ?? '2020-01-01T00:00:00.000Z';
-      try {
-        const snapshot = await parts.books.snapshot({ at: s.at, periodStart, capital: this.capital(s) });
-        // The snapshot's entries, not the file's: the snapshot has put every payer to the team list again.
-        const statement = statementLine(summaryOf(snapshot.entries));
-        this.agent.note(`books: ${statement}`);
-        await this.agent.publish(booksMessage(snapshot, statement));
-        state.booksPeriodStart ??= periodStart;
-      } catch (err) {
-        this.agent.note(`the books could not be published this hour: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
     this.agent.save();
   }
 }
