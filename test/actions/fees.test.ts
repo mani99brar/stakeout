@@ -32,7 +32,16 @@ describe('fees of a move', () => {
     ]);
     // The 1,000 HBAR the position takes comes from the swap: the account need not hold it beforehand.
     expect(hbar(hbarNeeded(entry, AT_MEASURE))).toBeLessThan(15);
-    // The entry is about 6.0 HBAR all in, with the venue's charge for a new position, and 0.3 for the messages.
-    expect(hbar(hbarSpent(entry, AT_MEASURE))).toBeCloseTo(6.3, 1);
+    // The entry is about 6.0 HBAR all in, with the venue's charge for a new position, and 0.3 for the messages,
+    // and 1.02 more for taking back what the position left of its USDC allowance.
+    expect(hbar(hbarSpent(entry, AT_MEASURE))).toBeCloseTo(6.3 + 1.02, 1);
+  });
+
+  it('counts taking back an allowance the position left over as spent, and not the swap\'s, which follows only a failure', () => {
+    const position = callSteps([{ action: { kind: 'enter', venueId: 'p', give: [{ token: '0.0.456858', amount: 100n }], min: [] }, kind: 'pool' }]);
+    // 0.3 messages, 1.02 allowance, 1.24 mint, 1.02 venue charge, 1.02 take-back.
+    expect(hbar(hbarSpent(position, AT_MEASURE))).toBeCloseTo(0.3 + 1.02 + 1.24 + 1.02 + 1.02, 2);
+    const swap = callSteps([{ action: { kind: 'swap', venueId: 'p', give: { token: '0.0.456858', amount: 100n }, min: { token: '0.0.731861', amount: 1n } }, kind: 'pool' }]);
+    expect(hbar(hbarSpent(swap, AT_MEASURE))).toBeCloseTo(0.3 + 1.02 + 0.4, 2);
   });
 });

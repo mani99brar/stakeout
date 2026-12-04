@@ -46,6 +46,9 @@ export interface FeeStep {
   onLog?: boolean; // a message on the public log, not a transaction of the move itself
   receivesTinybar?: bigint; // HBAR the step pays back at least, which later steps may send on
   onlyIfFails?: boolean; // sent only when a step before it fails or leaves something over: paid for, not counted as spent
+  // Sent too when the step before it went through and left part of an allowance unused (a position often
+  // takes less of one token than was allowed): counted as spent, so what an entry leaves is not overstated.
+  afterSuccessToo?: boolean;
 }
 
 const contract = (what: string, chargeUsd: number, gas: number, sendsTinybar = 0n): FeeStep => ({
@@ -97,7 +100,7 @@ export function feeStepsOf(action: Action, kind: 'pool' | 'token'): FeeStep[] {
         ...tokens.map(() => allowance('an allowance for the position')),
         { ...contract('the position', FEE_USD.mint, GAS.mint, hbarIn(action.give)), venueUsd: FEE_USD.newPosition },
         // Only when the position took less than was allowed, or the call failed.
-        ...tokens.map(() => ({ ...allowance('taking back an unused allowance'), onlyIfFails: true })),
+        ...tokens.map(() => ({ ...allowance('taking back an unused allowance'), onlyIfFails: true, afterSuccessToo: true })),
       ];
     }
   }
@@ -130,9 +133,12 @@ export function hbarNeeded(steps: FeeStep[], rate: { networkHbarUsd?: number; hb
   return need;
 }
 
-/** What the steps are charged and send in all, venue charges included: the HBAR they take from the account. */
+/**
+ * What the steps are charged and send in all, venue charges included: the HBAR they take from the account
+ * when they go through. A take-back that may follow a step that went through is counted.
+ */
 export function hbarSpent(steps: FeeStep[], rate: { networkHbarUsd?: number; hbarUsd: number }): bigint {
-  return steps.reduce((sum, step) => (step.onlyIfFails ? sum : sum + usdToTinybar(step.chargeUsd + venueChargeUsd(step), rate) + step.sendsTinybar - (step.receivesTinybar ?? 0n)), 0n);
+  return steps.reduce((sum, step) => (step.onlyIfFails && !step.afterSuccessToo ? sum : sum + usdToTinybar(step.chargeUsd + venueChargeUsd(step), rate) + step.sendsTinybar - (step.receivesTinybar ?? 0n)), 0n);
 }
 
 /** The steps of leaving one placement: a pool's exit, or a held token's sale (for HBAR when its pool pairs HBAR). */
