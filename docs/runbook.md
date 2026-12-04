@@ -173,7 +173,7 @@ your own:
   "securityFloor": 60,
   "dataBudgetUsdPerDay": 1,
   "paidSources": [],
-  "lossStopPct": 15,
+  "lossStopPct": 6,
   "exitOnly": false
 }
 ```
@@ -189,6 +189,33 @@ npx tsx scripts/owner-leash.ts my-leash.json
 
 Cost: one log message, under $0.01, paid by your account. Until this is done the agent only watches and
 publishes grades; it moves nothing.
+
+`lossStopPct` 6 means: when the whole book (every placement and every moving token it holds, HBAR
+included) is worth 6% less than when the leash was last armed, the agent leaves every placement, sells
+every moving token for USDC in slices, keeps the fee reserve, and goes exit-only until you re-arm.
+
+**Holding a token.** A token is a placement like a pool. Add its id to `allowedVenues` as
+`hedera:token:<token id>`, for example `"hedera:token:0.0.731861"` for SAUCE. It is graded and capped
+like a pool, counts as moving money under `maxMovingUsd`, and is bought on the model's RE-ENTER with the
+one money its trading pool pairs it with: the HBAR the book already holds (from an earlier exit) or idle
+USDC. The agent never swaps USDC into HBAR to buy a token. The trading pool is the deepest SaucerSwap V2
+pool that pairs the token with USDC or HBAR; to name one, set `STAKEOUT_TOKEN_POOLS=<token id>=<pool
+id>` (several, comma-separated). The loss stop sells a held token too.
+
+### Step 5b. Put the policy's fingerprint on the log
+
+The agent acts only under the policy it was started with. Put the fingerprint (sha256) of `POLICY.md`
+on the governance topic once, and again whenever you change the file:
+
+```
+STAKEOUT_NETWORK=mainnet STAKEOUT_CONFIRM_MAINNET=yes STAKEOUT_KEYRING_SERVICE=<service> \
+STAKEOUT_OWNER_KEY=<owner-entry> STAKEOUT_OWNER_ACCOUNT=<your account id> \
+STAKEOUT_ARBITRATOR_ACCOUNT=<arbitrator account id> STAKEOUT_AGENT_ACCOUNT=<agent account id> \
+npx tsx scripts/owner-order.ts policy
+```
+
+Cost: one log message. While the fingerprint is missing or differs from the agent's file, the agent only
+watches: it grades and publishes, says why in its notes, and moves nothing, the loss stop included.
 
 ### Step 6. Start
 
@@ -264,7 +291,12 @@ Cost: one log message. At its next round the agent publishes LEAVE for every ven
 enters nothing from then on. The agent must be running for this: the order is carried out by the agent,
 not by the command. If the agent is stopped, start it; under exit-only it can only leave.
 
-The same command with `re-arm "why"` in place of `exit-only "why"` lets it enter again. `state` prints
+The same command with `re-arm "why"` in place of `exit-only "why"` lets it enter again. `resolved
+"what you found"` ends a hold: when a send was under way as the process stopped and the agent could not
+learn its fate from the mirror node (or found money moved with no receipt), it holds every money move,
+says so once on the log, and waits for this order. Look at the transactions its incident names first.
+`end-market <question id> "why"` ends the challenge period of a market's answer early, on the market
+contract and as a labelled bypass on the log; the agent publishes the answer only once both agree. `state` prints
 what is in force and signs nothing (it still loads your key; `scripts/log-state.ts` reads the same with
 no key). `bypass <proposal id> "why"` lets a waiting proposal of the agent
 through before its challenge period ends, and `end-ghost-run <run id> "why"` ends an heir's ghost run
@@ -283,7 +315,56 @@ early.
 | `STAKEOUT_ROUND_MS` | Time between rounds. Default five minutes. |
 | `STAKEOUT_TEAM_WALLETS` | Accounts whose purchases in the shop are booked as tests, not revenue. |
 | `STAKEOUT_DRILL_FILE` | A labelled drill for rehearsals. Refused on mainnet. |
+| `STAKEOUT_SCREEN_MODEL` | The model of the quick check: `claude-haiku-5-5` (default), `claude-sonnet-5-5`, `claude-opus-5-5` or `claude-fable-5-2`. The deep review always runs on the model of the active version in `brains/`. Every call names the model that answered. |
+| `STAKEOUT_TOKEN_POOLS` | `<token id>=<pool id>,...`: the trading pool of a held token, instead of the deepest one found. |
+| `STAKEOUT_MIN_MOVE_USD` | The smallest move. An entry with less room than this is not made. Policy value on mainnet. |
+
+One process signs with one key: a lock file in the data folder (`agent.<network>.<account>.lock`) stops a
+second one at start. A lock left by a process that died is taken over.
 
 The shorter waits for rehearsals (`STAKEOUT_HOURLY_MS`, `STAKEOUT_MARKET_WINDOW_SEC` and the others in
 that block of `.env.example`) are ignored on mainnet: the agent says so in a line at start-up and keeps
 the policy's values.
+
+## 5. When the model is asked, and what it costs
+
+The model decides where money goes; code only sizes and sends. Each time it is asked it sees every venue
+the leash allows, with its steady grade, four scores, the money placed there, the room the leash leaves,
+the idle money, the fees to expect and what a move costs, and answers each venue with one word and
+reasons. RE-ENTER is how money goes in, the first entry too. Code refuses an entry under the smallest
+move, a third re-centring of one venue within a day, an entry inside the wait after a non-price LEAVE,
+and a top-up of an open pool position. With no answer from the model, nothing is entered; the plain rules
+can only take money out.
+
+It is asked at once when a finding is unusual or worse, or when something it weighs changed (the leash,
+a steady grade, a position opened or closed, room appearing or going, an entry becoming possible or not,
+the idle money by steps of the smallest move, a question opened). Otherwise at most once an hour, and
+only if a score or a placed amount moved; and every six hours when nothing at all changed.
+
+One quick check, measured with `scripts/brain-try.ts` on 4 December 2026 on the owner's own login:
+
+| Quick-check model | Seconds | Answer on the canned input |
+| --- | --- | --- |
+| `claude-haiku-5-5` | 6.6 | once STAY, once unsure (half out, a market asked) |
+| `claude-opus-5-5` | 3.8 | STAY both times |
+
+The books count a model-cost estimate as a cost, at list price, labelled as an estimate: on the owner's
+Claude plan nothing is billed per call.
+
+## 6. What is not covered
+
+- A send whose fate is unknown holds money moves until you look; nothing books money that moved with no
+  receipt. After `resolved`, HBAR or tokens such a send left in the account are outside the book until a
+  later move books them.
+- Exit-only, a missing or different policy fingerprint, and a hold stop the model; while the policy
+  differs or a hold stands, the loss stop does not run either.
+- A held token is bought only with money its trading pool takes (HBAR the book holds, or USDC); no swap
+  outside the venue prepares an entry.
+- A pool position is never topped up: a second position would not be read. To add money the model
+  leaves first and re-enters.
+- A late-call report whose publish fails is not retried, and a late exit's call that never landed is not
+  published again; such an exit counts against a promise after an hour.
+- A cut to the total or moving cap does not by itself reduce placements already held; a grade that falls
+  does.
+- Idle dollar tokens other than USDC count in the book but are not used to pay for entries.
+- A costly false alarm is known from the agent's own files; a fresh data folder loses the older ones.
