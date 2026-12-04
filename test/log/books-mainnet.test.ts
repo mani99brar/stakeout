@@ -413,8 +413,8 @@ describe('the totals and the hourly statement', () => {
       otherNotRevenueUsd: 0,
       unpricedLines: 0,
     });
-    // Revenue, cost and net are the published totals, to the millionth.
-    expect({ revenueUsd: summary.revenueUsd, costUsd: summary.costUsd, operatingProfitUsd: summary.netUsd }).toEqual(snapshot.totals);
+    // The published totals count the model estimate as cost: revenue, spent and the net after it, to the millionth.
+    expect({ revenueUsd: summary.revenueUsd, costUsd: summary.spentUsd, operatingProfitUsd: summary.netAfterInferenceUsd }).toEqual(snapshot.totals);
     // The estimate is part of what was spent, never more than it.
     expect(summary.inferenceEstimateUsd).toBeLessThanOrEqual(summary.spentUsd);
     expect(summary.spentUsd).toBeCloseTo(summary.costUsd + summary.inferenceEstimateUsd, 9);

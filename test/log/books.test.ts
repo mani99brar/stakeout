@@ -201,10 +201,10 @@ describe('a snapshot', () => {
     return books;
   }
 
-  it('totals revenue and cost only, and leaves tests, funding and disclosed lines out', async () => {
+  it('totals revenue and cost, counts the model estimate as cost, and leaves tests and funding out', async () => {
     const snapshot = await (await filled()).snapshot({ periodStart: at(0), at: at(30), capital: CAPITAL });
     expect(snapshot.entries).toHaveLength(7);
-    expect(snapshot.totals).toEqual({ revenueUsd: 0.36, costUsd: 0.10025, operatingProfitUsd: 0.25975 });
+    expect(snapshot.totals).toEqual({ revenueUsd: 0.36, costUsd: 2.10025, operatingProfitUsd: -1.74025 });
     expect(snapshot.capital).toEqual(CAPITAL);
   });
 

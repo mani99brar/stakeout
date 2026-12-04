@@ -7,8 +7,8 @@ import { LIMITS, NETWORKS } from '../config.js';
 import type { Allocation } from '../allocator/allocate.js';
 import type { BrainTrace } from '../brain/claude-brain.js';
 import { buildLeashRequest } from '../leash/request.js';
-import { failedActionLine, inferenceEstimateLine, networkFeeLine, ownerFundingLine, readChargedFee, receiptLines, type LedgerEntry } from '../log/book-lines.js';
-import { booksMessage } from '../log/books.js';
+import { bookPrices, failedActionLine, inferenceEstimateLine, networkFeeLine, ownerFundingLine, pricedFields, readChargedFee, receiptLines, type BookPricing, type LedgerEntry } from '../log/book-lines.js';
+import { booksMessage, statementLine, summaryOf } from '../log/books.js';
 import { checkPromise, incidentBlemish, type Blemish, type BooksRecord } from '../rules/promise.js';
 import { afterBrokenPromise, afterCostlyFalseAlarm, afterGuiltyRuling, afterLossStop, isCostlyFalseAlarm } from '../rules/snapback.js';
 import { bookFromPositions, capitalLines, scoreMove, type Book, type SeriesPoint, type TokenTable } from '../score/index.js';
@@ -168,13 +168,27 @@ export class Upkeep {
     }
   }
 
-  async bookReceipt(usdPerHbar: number, receipt: ActionReceipt): Promise<void> {
-    if (!(usdPerHbar > 0)) return;
-    try {
-      for (const line of receiptLines(receipt, { network: this.agent.parts.network, usdPerHbar })) await this.add(line);
-    } catch (err) {
-      this.agent.note(`the receipt of ${receipt.txId} could not be turned into book lines: ${err instanceof Error ? err.message : String(err)}`);
-    }
+  /**
+   * The prices the books value lines at this round. HBAR is valued at the network's exchange rate only, never at a
+   * pool's price; without that rate HBAR lines are booked at $0 and say so. Other tokens take the venues' prices.
+   */
+  pricing(s: Situation | null): BookPricing {
+    const network = this.agent.parts.network;
+    if (!s) return { network };
+    return {
+      network,
+      ...(s.networkHbarUsd !== undefined ? { usdPerHbar: s.networkHbarUsd } : {}),
+      priceUsd: bookPrices({ network, usdPerHbar: s.networkHbarUsd, venuePrices: s.states.map((v) => v.priceUsd) }),
+      decimals: this.tokens(s),
+    };
+  }
+
+  async bookLines(lines: LedgerEntry[]): Promise<void> {
+    for (const line of lines) await this.add(line);
+  }
+
+  async bookReceipt(s: Situation | null, receipt: ActionReceipt): Promise<void> {
+    for (const line of receiptLines(receipt, this.pricing(s))) await this.add(line);
   }
 
   async bookFailure(_s: Situation, txId: string, what: string): Promise<void> {
@@ -209,7 +223,12 @@ export class Upkeep {
         }
         const failed = pending.what.startsWith('failed: ');
         const url = `${NETWORKS[parts.network].hashscan}/transaction/${fee.id}`;
-        const base = { at: fee.at, txId: pending.txId, url, tinybar: fee.tinybar, usdPerHbar: s.hbarUsd };
+        // A fee is booked only at the network's rate. Without it the fee waits: a line booked at $0 stays at $0.
+        if (s.networkHbarUsd === undefined) {
+          still.push(pending);
+          continue;
+        }
+        const base = { at: fee.at, txId: pending.txId, url, tinybar: fee.tinybar, usdPerHbar: s.networkHbarUsd };
         // A fee stays pending until its line is in the books: a cost is never dropped because a write failed.
         const booked = await this.add(failed ? failedActionLine({ ...base, what: pending.what.slice(8) }) : networkFeeLine({ ...base, note: pending.what }));
         if (!booked) still.push(pending);
@@ -259,7 +278,7 @@ export class Upkeep {
       const hbarIn = (tx.transfers ?? []).find((t) => t.account === parts.agentAccount && t.amount > 0)?.amount ?? 0;
       const ownerPaidHbar = (tx.transfers ?? []).some((t) => t.account === owner && t.amount < 0);
       if (hbarIn > 0 && ownerPaidHbar) {
-        await this.add(ownerFundingLine({ at, txId, url, token: 'HBAR', amount: BigInt(hbarIn), usd: (hbarIn / TINYBAR) * s.hbarUsd, from: owner, note: 'HBAR from the owner' }));
+        await this.add(ownerFundingLine({ at, txId, url, from: owner, ...pricedFields({ token: 'HBAR', amount: BigInt(hbarIn) }, this.pricing(s), 'HBAR from the owner') }));
       }
       const usdcIn = (tx.token_transfers ?? []).find((t) => t.account === parts.agentAccount && t.token_id === usdc && t.amount > 0)?.amount ?? 0;
       const ownerPaidUsdc = (tx.token_transfers ?? []).some((t) => t.account === owner && t.token_id === usdc && t.amount < 0);
@@ -318,7 +337,8 @@ export class Upkeep {
         }),
         idle: [...before.idle, ...receipt.received],
       };
-      const costUsd = receipt.networkFee.token === NATIVE ? (Number(receipt.networkFee.amount) / TINYBAR) * s.hbarUsd : 0;
+      const usdPerHbar = s.networkHbarUsd ?? s.hbarUsd;
+      const costUsd = receipt.networkFee.token === NATIVE ? (Number(receipt.networkFee.amount) / TINYBAR) * usdPerHbar : 0;
       this.agent.state.exits.push({ seq: receipt.callSeq, at: s.at, before: bigJson(before), after: bigJson(after), costUsd });
       this.agent.state.exits = this.agent.state.exits.slice(-50);
     } catch (err) {
@@ -438,7 +458,10 @@ export class Upkeep {
       const periodStart = state.booksPeriodStart ?? '2020-01-01T00:00:00.000Z';
       try {
         const snapshot = await parts.books.snapshot({ at: s.at, periodStart, capital: this.capital(s) });
-        await this.agent.publish(booksMessage(snapshot));
+        // The snapshot's entries, not the file's: the snapshot has put every payer to the team list again.
+        const statement = statementLine(summaryOf(snapshot.entries));
+        this.agent.note(`books: ${statement}`);
+        await this.agent.publish(booksMessage(snapshot, statement));
         state.booksPeriodStart ??= periodStart;
       } catch (err) {
         this.agent.note(`the books could not be published this hour: ${err instanceof Error ? err.message : String(err)}`);

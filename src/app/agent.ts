@@ -20,11 +20,13 @@ import { allocate, type Allocation } from '../allocator/allocate.js';
 import { brainFromVersion, type BrainDecision, type BrainTrace } from '../brain/claude-brain.js';
 import { loadActiveJudgement } from '../heir/active.js';
 import { makeGuard } from '../leash/guard.js';
+import { ranStepsOf, readNetworkHbarUsd, unfinishedActionLines } from '../log/book-lines.js';
 import { isLogSlow, type LateOutcome } from '../log/errors.js';
 import type { GovernanceState } from '../log/governance.js';
 import { readGovernance } from '../log/standing.js';
 import { collectFacts, watchTargetFor } from '../profile/collect.js';
 import { scoreVenue } from '../profile/score.js';
+import { forMoney, steadyFromLetter, steadyGrade, type SteadyGrade } from '../profile/steady.js';
 import { floorRule, logSlowRule, plainRules } from '../rules/plain.js';
 import type {
   Action,
@@ -53,7 +55,7 @@ import { allWatchers, nextWindow, runWatchers, SeenSignals, type WatchTarget } f
 import { isDollarToken } from '../watch/registry.js';
 import { drillProfile, loadDrill, type Drill } from './drill.js';
 import { HeirFlow } from './heir-flow.js';
-import { emptyState, readState, writeState, type LocalState } from './local.js';
+import { emptyState, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState } from './local.js';
 import { MarketFlow } from './market-flow.js';
 import type { Parts } from './parts.js';
 import { LogRecord } from './record.js';
@@ -92,7 +94,9 @@ export interface Situation {
   states: VenueState[];
   positions: PositionState[];
   wallet: TokenAmount[];
-  hbarUsd: number;
+  hbarUsd: number; // for sizing and scoring: a pool's price where one pairs HBAR
+  /** The network's own exchange rate, the one HBAR price of the books. Undefined when the mirror node gave none. */
+  networkHbarUsd: number | undefined;
   profiles: RiskProfile[];
   signals: Signal[]; // new this round
   capitalUsd: number;
@@ -123,6 +127,7 @@ export class Agent {
   lastStates: VenueState[] = [];
   private readonly guard = makeGuard();
   private readonly stateFile: string;
+  private readonly steadyFile: string;
   private readonly seen = new SeenSignals();
   private readonly supply = new Map<string, bigint>();
   private done: FileDoneLedger | Set<string> | null = null;
@@ -140,6 +145,10 @@ export class Agent {
     this.venues = new Venues(parts);
     this.stateFile = join(parts.dataDir, `agent-state.${parts.network}.json`);
     this.state = parts.dryRun ? emptyState() : readState(this.stateFile);
+    // A dry run writes no state, but keeps the grades' memory in a file of its own, so that dry runs one after
+    // another show the letter money would follow rather than a cautious first read each time.
+    this.steadyFile = join(parts.dataDir, `steady-grades.${parts.network}.json`);
+    if (parts.dryRun) this.state.steadyGrades = readSteadyFile(this.steadyFile);
     for (const id of this.state.seenSignals) this.seen.fresh([{ id, at: '', watcher: '', severity: 'routine', summary: '', evidence: [] }]);
     this.market = new MarketFlow(this);
     this.upkeep = new Upkeep(this);
@@ -157,6 +166,7 @@ export class Agent {
 
   save(): void {
     if (!this.parts.dryRun) writeState(this.stateFile, this.state);
+    else if (this.report) writeSteadyFile(this.steadyFile, this.state.steadyGrades ?? {});
   }
 
   /** Asks the agent to stop: the transaction in flight finishes, nothing new is sent. */
@@ -278,6 +288,7 @@ export class Agent {
     }
 
     const price = await hbarUsd(parts, read.states);
+    const networkHbarUsd = (await readNetworkHbarUsd(parts.chain)) ?? (parts.feeMirror ? await readNetworkHbarUsd(parts.feeMirror) : undefined);
     let wallet: TokenAmount[];
     let bookHbar = 0n;
     if (parts.agentAccount) {
@@ -312,10 +323,18 @@ export class Agent {
       try {
         const facts = await collectFacts(ref, readers);
         targets.push(watchTargetFor(facts));
-        let graded: RiskProfile = scoreVenue(facts, judgement.thresholds);
+        // The read's own grade is kept for the record; money follows the steady letter, which moves only
+        // past a margin and after a confirming wait (src/profile/steady.ts).
+        const graded = scoreVenue(facts, judgement.thresholds);
+        const published = this.record.grades.get(ref.id);
+        const prev: SteadyGrade | undefined = this.state.steadyGrades?.[ref.id] ?? (published ? steadyFromLetter(ref.id, published.grade, published.at) : undefined);
+        const steady = steadyGrade(prev, graded, judgement.thresholds);
+        (this.state.steadyGrades ??= {})[ref.id] = steady;
+        let acted: RiskProfile = forMoney(graded, steady);
+        // A drill states its letter outright: it is applied after the steady grade and never fed to it.
         const drilled = this.drill?.profiles.find((d) => d.venueId === ref.id);
-        if (drilled) graded = drillProfile(graded, drilled);
-        profiles.push(graded);
+        if (drilled) acted = drillProfile(acted, drilled);
+        profiles.push(acted);
       } catch (err) {
         this.note(`venue ${ref.id} could not be graded: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -353,6 +372,7 @@ export class Agent {
       positions: read.positions,
       wallet,
       hbarUsd: price,
+      networkHbarUsd,
       profiles,
       signals,
       capitalUsd,
@@ -1024,7 +1044,7 @@ export class Agent {
     }
     this.save();
     if (publishNow) await this.publishReceipt(s, receipt);
-    await this.upkeep.bookReceipt(s?.hbarUsd ?? 0, receipt);
+    await this.upkeep.bookReceipt(s, receipt);
   }
 
   private async publishReceipt(_s: Situation | null, r: ActionReceipt): Promise<void> {
@@ -1038,6 +1058,9 @@ export class Agent {
   private async failed(s: Situation, call: Call, action: Action, err: unknown): Promise<void> {
     const message = err instanceof Error ? err.message : String(err);
     this.note(`the ${action.kind} under call #${call.seq} did not go through: ${message}`);
+    // The transactions of the action that did run before it stopped (an allowance, an association) cost money too.
+    const failedTxId = err instanceof TxFailed ? err.txId : null;
+    await this.upkeep.bookLines(unfinishedActionLines({ action: action.kind, venueId: call.venueId, steps: ranStepsOf(err), failedTxId }, this.upkeep.pricing(s)));
     if (err instanceof TxFailed && err.txId) await this.upkeep.bookFailure(s, err.txId, `${action.kind} in ${call.venueId} under call #${call.seq}`);
     if (err instanceof ActionRefused || err instanceof PlanRefused) return;
     // A send that failed on chain or whose outcome is unknown: the agent says so itself.

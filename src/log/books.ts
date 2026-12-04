@@ -59,15 +59,17 @@ const micro = (usd: number): number => Math.round(usd * 1_000_000);
 
 /**
  * Revenue, cost and the difference. Every cost label counts as cost (network, venue, failed
- * actions, market rewards, data, facilitator). Tests, unidentified and unconfirmed payments, bond
- * returns, owner funding and disclosed lines are left out of all three.
+ * actions, market rewards, data, facilitator), and so does the estimate of the model's calls: an
+ * agent that is to pay its own way must count its thinking, even while the owner's plan pays for
+ * it. That line stays labelled an estimate at list price. Tests, unidentified and unconfirmed
+ * payments, bond returns and owner funding are left out of all three.
  */
 export function totalsOf(entries: readonly LedgerEntry[]): LedgerSnapshot['totals'] {
   let revenue = 0;
   let cost = 0;
   for (const entry of entries) {
     if (entry.side === 'revenue') revenue += micro(entry.usd);
-    else if (entry.side === 'cost') cost += micro(entry.usd);
+    else if (entry.side === 'cost' || entry.side === 'disclosed') cost += micro(entry.usd);
   }
   return { revenueUsd: revenue / 1_000_000, costUsd: cost / 1_000_000, operatingProfitUsd: (revenue - cost) / 1_000_000 };
 }
@@ -105,15 +107,15 @@ export interface BooksSummary {
    * line written by hand with the same account's address instead would count as a second payer.
    */
   outsidePayers: number;
-  /** Money that left the agent's account: every cost label. The same figure as the published totals. */
+  /** Money that left the agent's account: every cost label, without the model estimate. */
   costUsd: number;
-  /** Revenue less cost: the operating profit of the published totals. */
+  /** Revenue less costUsd. */
   netUsd: number;
-  /** An ESTIMATE of what the model calls would have cost. The owner's plan paid, so it is not in costUsd. */
+  /** An ESTIMATE of what the model calls cost at list price. The owner's plan paid, so it is not in costUsd. */
   inferenceEstimateUsd: number;
-  /** costUsd plus the inference estimate: what running the agent took, whoever paid. */
+  /** costUsd plus the inference estimate: what running the agent took, whoever paid. The published cost total. */
   spentUsd: number;
-  /** Revenue less spentUsd. */
+  /** Revenue less spentUsd: the operating profit of the published totals. */
   netAfterInferenceUsd: number;
   /** Money the owner put in: capital, never revenue. */
   ownerFundingUsd: number;
@@ -201,8 +203,9 @@ export function statementLine(summary: BooksSummary): string {
 /** The fingerprint that goes on the books topic: sha-256 over the snapshot's canonical JSON. */
 export const snapshotHash = (snapshot: LedgerSnapshot): string => hashOf(snapshot);
 
-export function booksMessage(snapshot: LedgerSnapshot): Extract<LogMessage, { type: 'books' }> {
-  return { v: 1, type: 'books', hash: snapshotHash(snapshot), totals: snapshot.totals, capital: snapshot.capital, at: snapshot.at };
+/** The books message for a snapshot, with the hourly statement line when one is given. */
+export function booksMessage(snapshot: LedgerSnapshot, statement?: string): Extract<LogMessage, { type: 'books' }> {
+  return { v: 1, type: 'books', hash: snapshotHash(snapshot), totals: snapshot.totals, capital: snapshot.capital, at: snapshot.at, ...(statement ? { statement: statement.slice(0, 500) } : {}) };
 }
 
 /** Publishes the hash and totals of a snapshot. The lines themselves stay in the file anyone can be handed. */

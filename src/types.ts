@@ -263,6 +263,7 @@ export interface BooksSnapshot {
   at: string;
   periodStart: string;
   entries: BookEntry[];
+  // costUsd includes the estimate of the model's calls at list price (a 'disclosed' line).
   totals: { revenueUsd: number; costUsd: number; operatingProfitUsd: number };
   // The capital ledger is kept apart from operating profit: it moves with HBAR's price.
   capital: { startUsd: number; nowUsd: number; holdUsd: number; ghostUsd: number; twinUsd: number };
@@ -288,7 +289,8 @@ export type LogMessage =
   // The owner ends a waiting period early. Always public, always labelled, never silent.
   | { v: 1; type: 'bypass'; target: 'challenge-period' | 'ghost-run'; proposalId: string; note: string; at: string }
   | { v: 1; type: 'profile'; venueId: string; grade: Grade; hash: string; at: string; drill?: boolean }
-  | { v: 1; type: 'books'; hash: string; totals: BooksSnapshot['totals']; capital: BooksSnapshot['capital']; at: string; drill?: boolean }
+  // `statement`: the hourly line in plain words (earned, from how many outside payers, spent, of which the model estimate).
+  | { v: 1; type: 'books'; hash: string; totals: BooksSnapshot['totals']; capital: BooksSnapshot['capital']; at: string; statement?: string; drill?: boolean }
   | { v: 1; type: 'incident'; what: string; at: string; evidence: Evidence[]; drill?: boolean } // the agent reporting on itself
   | { v: 1; type: 'config'; what: 'prompt' | 'model' | 'thresholds'; hash: string; at: string }
   | { v: 1; type: 'approval'; what: 'step-up' | 're-arm' | 'drill' | 'exit-only'; note: string; at: string };

@@ -189,7 +189,7 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
     at: isoTime,
   }),
   z.strictObject({ v, type: z.literal('profile'), venueId: id, grade: GradeSchema, hash: text, at: isoTime, drill }),
-  z.strictObject({ v, type: z.literal('books'), hash: text, totals: TotalsSchema, capital: CapitalSchema, at: isoTime, drill }),
+  z.strictObject({ v, type: z.literal('books'), hash: text, totals: TotalsSchema, capital: CapitalSchema, at: isoTime, statement: z.string().max(500).optional(), drill }),
   z.strictObject({ v, type: z.literal('incident'), what: text, at: isoTime, evidence: z.array(EvidenceSchema).max(50), drill }),
   z.strictObject({ v, type: z.literal('config'), what: z.enum(['prompt', 'model', 'thresholds']), hash: text, at: isoTime }),
   z.strictObject({

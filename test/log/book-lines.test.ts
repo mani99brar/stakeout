@@ -97,9 +97,9 @@ describe('the kinds of book line', () => {
       'revenue/check-sale': { lines: 1, usd: 0.02 },
       'revenue/pool-fees': { lines: 1, usd: 0.31 },
     });
-    // Revenue: pool fees and the one outside sale. Cost: all five cost labels. The estimate, the
-    // funding and the team's test are in neither.
-    expect(snapshot.totals).toEqual({ revenueUsd: 0.33, costUsd: 0.1725, operatingProfitUsd: 0.1575 });
+    // Revenue: pool fees and the one outside sale. Cost: all five cost labels and the model estimate.
+    // The funding and the team's test are in neither.
+    expect(snapshot.totals).toEqual({ revenueUsd: 0.33, costUsd: 3.3725, operatingProfitUsd: -3.0425 });
   });
 
   it('are all known to the line check, and no others are', () => {

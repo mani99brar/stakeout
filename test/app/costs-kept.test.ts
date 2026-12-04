@@ -1,3 +1,4 @@
+import type { Situation } from '../../src/app/agent.js';
 // A cost is never dropped on the way to the books: the fee of a message the agent sent is kept on
 // disk from the round that sent it, and stays pending until its line is really in the books.
 import { describe, expect, it } from 'vitest';
@@ -51,7 +52,9 @@ describe('a receipt on its way to the books', () => {
     const books = h.parts.books!;
     const other = '0.0.10282787'; // a dollar token that is neither HBAR nor the network's USDC
     const txId = '0.0.5001@1800000200.000000001';
-    await h.agent.upkeep.bookReceipt(0.05, {
+    // The round's situation as far as the books read it: the network's HBAR rate and no venue prices.
+    const round = { networkHbarUsd: 0.05, states: [], adapters: [] } as unknown as Situation;
+    await h.agent.upkeep.bookReceipt(round, {
       callSeq: 3,
       action: 'collect',
       venueId: 'hedera:saucerswap-v2:0.0.10418141',

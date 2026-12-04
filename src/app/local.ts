@@ -3,6 +3,7 @@
 // for the loss stop's measure. It is written whole and atomically, and never in a dry run.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { SteadyGrade } from '../profile/steady.js';
 
 export interface LocalState {
   // The loss stop's measure: the book's dollar value when the leash now in force was armed.
@@ -25,6 +26,8 @@ export interface LocalState {
   markets: Record<string, { openTx?: string; rewardTinybar?: string; alarms: { what: string; url: string; at?: string }[] }>;
   // Exits not yet scored against the ghost: the books just before and just after, as JSON with bigints as strings.
   exits: { seq: number; at: string; before: string; after: string; costUsd: number }[];
+  // The grade money follows, venue by venue, with the memory it is worked out from (plain JSON).
+  steadyGrades?: Record<string, SteadyGrade>;
 }
 
 export const emptyState = (): LocalState => ({ seenSignals: [], pendingFees: [], bookHbarTinybar: '0', heldVenues: [], heirTried: [], snapBacks: [], markets: {}, exits: [] });
@@ -39,7 +42,7 @@ export function readState(file: string): LocalState {
   }
 }
 
-export function writeState(file: string, state: LocalState): void {
+export function writeState(file: string, state: LocalState | Record<string, SteadyGrade>): void {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
   writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', 'utf8');
@@ -49,3 +52,16 @@ export function writeState(file: string, state: LocalState): void {
 /** JSON with bigints written as "123n" strings, for the starting book and the price series. */
 export const bigJson = (value: unknown): string => JSON.stringify(value, (_k, v: unknown) => (typeof v === 'bigint' ? `${v}n` : v));
 export const fromBigJson = <T>(text: string): T => JSON.parse(text, (_k, v: unknown) => (typeof v === 'string' && /^-?\d+n$/.test(v) ? BigInt(v.slice(0, -1)) : v)) as T;
+
+/** The grades' memory a dry run keeps between runs. A file that cannot be read starts the memory afresh. */
+export function readSteadyFile(file: string): Record<string, SteadyGrade> {
+  try {
+    return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, SteadyGrade>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function writeSteadyFile(file: string, grades: Record<string, SteadyGrade>): void {
+  writeState(file, grades);
+}

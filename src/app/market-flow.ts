@@ -187,7 +187,7 @@ export class MarketFlow {
           if (!onChain.refunded && onChain.reward > 0n && parts.books) {
             // The reward went to the winners: a cost, booked under the transaction that put it in the pot.
             await parts.books
-              .add(marketRewardLine({ at: s.at, txId: kept?.openTx ?? `question:${question.id}`, tinybar: onChain.reward, usdPerHbar: s.hbarUsd, questionId: question.id, market: parts.market.contractId }))
+              .add(marketRewardLine({ at: s.at, txId: kept?.openTx ?? `question:${question.id}`, tinybar: onChain.reward, usdPerHbar: s.networkHbarUsd, questionId: question.id, market: parts.market.contractId }))
               .catch((e: unknown) => a.note(`the reward line of ${question.id} was not booked: ${e instanceof Error ? e.message : String(e)}`));
           }
           const answer = onChain.phase === 'expired' ? 'void' : (onChain.answer ?? 'void');
