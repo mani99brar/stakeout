@@ -36,7 +36,7 @@ const team = teamWalletsFromEnv({ lookup: mirrorAccountLookup(new Mirror(NETWORK
 
 const port = Number(process.env.STAKEOUT_SHOP_PORT ?? 4410);
 const host = process.env.STAKEOUT_SHOP_HOST ?? '127.0.0.1';
-const books = new Books({ file: process.env.STAKEOUT_SHOP_BOOK ?? DEFAULT_BOOKS_FILE, team });
+const books = new Books({ file: process.env.STAKEOUT_SHOP_BOOK?.trim() || DEFAULT_BOOKS_FILE, team });
 books.all(); // a books file with a line that cannot be read stops the shop here, before the first sale
 const profilesPath = process.env.STAKEOUT_SHOP_PROFILES;
 if (!profilesPath && network === 'mainnet') throw new Error('on mainnet set STAKEOUT_SHOP_PROFILES: the shop sells real grades only');

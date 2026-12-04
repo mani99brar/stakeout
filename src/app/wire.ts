@@ -2,7 +2,8 @@
 // is a dry run, the one signer. A dry run loads no key at all.
 //
 // Mainnet: every waiting period and limit keeps its policy value whatever the environment says, a
-// drill file is refused, and nothing is signed unless the caller passes `confirmMainnet`.
+// drill file is refused, and nothing is signed unless the caller passes `confirmMainnet` and the
+// environment carries STAKEOUT_CONFIRM_MAINNET=yes.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -97,6 +98,9 @@ export function tuningFromEnv(network: Network, env: Env, say: (line: string) =>
   return policy;
 }
 
+/** The books file the agent keeps when none is named. */
+export const booksFileName = (network: Network): string => `books.${network}.jsonl`;
+
 export function readPolicy(env: Env): { text: string; hash: string } {
   const named = env.STAKEOUT_POLICY_FILE;
   const file = named ? (isAbsolute(named) ? named : resolve(named)) : join(REPO_ROOT, 'POLICY.md');
@@ -139,7 +143,8 @@ export async function wire(opts: WireOptions): Promise<Wired> {
   if (raw !== 'testnet' && raw !== 'mainnet') throw new Error(`STAKEOUT_NETWORK must be testnet or mainnet, got ${raw}`);
   const network: Network = raw;
   const { dryRun } = opts;
-  if (network === 'mainnet' && !dryRun && opts.confirmMainnet !== true) {
+  // Both must say so: the caller, and the confirming word in the environment this agent is built from.
+  if (network === 'mainnet' && !dryRun && (opts.confirmMainnet !== true || env.STAKEOUT_CONFIRM_MAINNET !== 'yes')) {
     throw new Error('refusing to sign on mainnet: set STAKEOUT_CONFIRM_MAINNET=yes beside STAKEOUT_NETWORK=mainnet, or use --dry-run');
   }
   if (opts.leashFile && !dryRun) throw new Error('--leash tries a draft leash and works with --dry-run only');
@@ -226,7 +231,8 @@ export async function wire(opts: WireOptions): Promise<Wired> {
   let books: Books | null = null;
   if (!dryRun) {
     team = teamWalletsFromEnv({ lookup: mirrorAccountLookup(mirror), env });
-    books = new Books({ file: env.STAKEOUT_SHOP_BOOK ?? join(dataDir, 'books.jsonl'), team });
+    // One books file per network, like every other file the agent keeps: a rehearsal's lines never reach mainnet's books.
+    books = new Books({ file: env.STAKEOUT_SHOP_BOOK?.trim() || join(dataDir, booksFileName(network)), team });
     books.all(); // books with a line that cannot be read stop the agent here, before the first round
   }
 

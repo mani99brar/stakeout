@@ -10,8 +10,12 @@ import { NETWORKS } from '../src/config.js';
 import { signerFromKeyring } from '../src/hedera.js';
 import { KEY_NAMES } from '../src/keys.js';
 import { createTopics, topicsFile } from '../src/log/topics.js';
-import { dataDir, networkConfirmed } from './owner-lib.js';
+import { dataDir, networkConfirmed, refuseOptions } from './owner-lib.js';
 
+if (process.argv.length > 2) {
+  refuseOptions(process.argv.slice(2));
+  throw new Error('usage: owner-topics.ts (no arguments)');
+}
 const { network, mainnet } = networkConfirmed();
 const signer = await signerFromKeyring(network, KEY_NAMES.agent);
 try {

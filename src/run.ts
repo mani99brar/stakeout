@@ -171,7 +171,8 @@ try {
       heartbeat(null, err instanceof Error ? err.message : String(err));
       failed = true;
     }
-    if (once) break;
+    // A stop that arrived during the round ends the loop here, without the wait between rounds.
+    if (once || stopping) break;
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, roundMs);
       wake = () => {

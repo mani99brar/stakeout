@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { allocate } from '../../src/allocator/allocate.js';
 import { checkDrill, loadDrill } from '../../src/app/drill.js';
-import { tuningFromEnv, wire } from '../../src/app/wire.js';
+import { booksFileName, tuningFromEnv, wire } from '../../src/app/wire.js';
 import { LIMITS, featuresFromEnv } from '../../src/config.js';
 import { firstLeash } from '../../src/log/samples.js';
 import type { RiskProfile } from '../../src/types.js';
+import { refuseOptions } from '../../scripts/owner-lib.js';
 import { makeHarness } from './harness.js';
 
 describe('a leash request', () => {
@@ -51,6 +52,23 @@ describe('the wiring guards', () => {
 
   it('refuses to sign on mainnet without the confirming word, before any key is touched', async () => {
     await expect(wire({ dryRun: false, env, say: () => {} })).rejects.toThrow(/STAKEOUT_CONFIRM_MAINNET=yes/);
+  });
+
+  it('refuses mainnet when only the caller says yes and the environment does not carry the word', async () => {
+    await expect(wire({ dryRun: false, confirmMainnet: true, env, say: () => {} })).rejects.toThrow(/STAKEOUT_CONFIRM_MAINNET=yes/);
+    await expect(wire({ dryRun: false, confirmMainnet: true, env: { ...env, STAKEOUT_CONFIRM_MAINNET: 'no' }, say: () => {} })).rejects.toThrow(/STAKEOUT_CONFIRM_MAINNET=yes/);
+  });
+
+  it('keeps one books file per network', () => {
+    expect(booksFileName('testnet')).toBe('books.testnet.jsonl');
+    expect(booksFileName('mainnet')).toBe('books.mainnet.jsonl');
+  });
+
+  it("the owner's commands refuse anything that looks like an option, a dry run included", () => {
+    expect(() => refuseOptions(['--dry-run', 'leash.json'])).toThrow(/no dry run/);
+    expect(() => refuseOptions(['exit-only', '--dry-run', 'stop'])).toThrow(/--dry-run/);
+    expect(() => refuseOptions(['leash.json'])).not.toThrow();
+    expect(() => refuseOptions([])).not.toThrow();
   });
 
   it('refuses a drill file on mainnet, even in a dry run', async () => {

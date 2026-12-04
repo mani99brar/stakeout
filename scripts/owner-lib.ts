@@ -18,6 +18,15 @@ export function networkConfirmed(): { network: Network; mainnet: boolean } {
   return { network, mainnet: network === 'mainnet' };
 }
 
+/**
+ * These commands sign for real and have no options. An argument that looks like one (`--dry-run`, say) is
+ * refused before any key is loaded, so nobody signs believing they were only trying.
+ */
+export function refuseOptions(args: readonly string[]): void {
+  const option = args.find((arg) => arg.startsWith('--'));
+  if (option) throw new Error(`${option}: this command takes no options and has no dry run; it signs a real message. To try a leash without signing, use: npx tsx src/run.ts --dry-run --leash <leash.json>`);
+}
+
 /** Where the topic ids are kept: the same folder the agent uses. */
 export const dataDir = (): string => process.env.STAKEOUT_DATA_DIR ?? 'data';
 

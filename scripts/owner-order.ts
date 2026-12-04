@@ -15,8 +15,9 @@
 // Every order is a labelled public message; there is no silent way to give one.
 // Cost: one log message, under $0.01, paid by the owner's account.
 import type { LogMessage } from '../src/types.js';
-import { ownerDesk } from './owner-lib.js';
+import { ownerDesk, refuseOptions } from './owner-lib.js';
 
+refuseOptions(process.argv.slice(2));
 const [what, ...rest] = process.argv.slice(2);
 const usage = 'usage: owner-order.ts exit-only <note> | re-arm <note> | bypass <proposal id> <note> | end-ghost-run <run id> <note> | state';
 if (!what || !['exit-only', 're-arm', 'bypass', 'end-ghost-run', 'state'].includes(what)) throw new Error(usage);

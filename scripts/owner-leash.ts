@@ -15,9 +15,12 @@ import { readFileSync } from 'node:fs';
 import { firstLeash } from '../src/log/samples.js';
 import { LeashSchema } from '../src/log/schema.js';
 import { readGovernance } from '../src/log/standing.js';
-import { ownerDesk } from './owner-lib.js';
+import { ownerDesk, refuseOptions } from './owner-lib.js';
 
-const file = process.argv.slice(2).find((arg) => !arg.startsWith('--'));
+const args = process.argv.slice(2);
+refuseOptions(args);
+if (args.length > 1) throw new Error('usage: owner-leash.ts [<leash.json>]');
+const file = args[0];
 const desk = await ownerDesk();
 try {
   if (!file && desk.network === 'mainnet') throw new Error('on mainnet name the leash file: owner-leash.ts <leash.json>');
