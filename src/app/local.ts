@@ -30,7 +30,9 @@ export interface LocalState {
   exits: { seq: number; at: string; before: string; after: string; costUsd: number }[];
   // A send handed to the action module whose receipt is not on the log yet. Left on disk when the process
   // stops before it is accounted for; the next start learns its fate before money moves again.
-  unsettled?: { callSeq: number; venueId: string; action: string; since: string };
+  // `before`: how many receipts of the same call, action and venue were on the log when it went out, so a
+  // receipt of an earlier slice under the same call never stands for this one.
+  unsettled?: { callSeq: number; venueId: string; action: string; since: string; before?: number };
   // Money moves held after a send whose fate is unknown, until the owner marks it resolved on the log.
   held?: { since: string; why: string; txIds: string[]; reported: boolean; venueId: string };
   // The leash cuts published for costly false alarms: the public record a clean-record promise reads.

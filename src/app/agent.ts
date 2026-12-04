@@ -255,6 +255,7 @@ export class Agent {
 
     await this.publishGrades(s);
     await this.upkeep.keepScore(s);
+    let watchOnly = false;
 
     if (!s.leash) {
       this.note('no leash is in force: watching and publishing only, nothing moves');
@@ -268,17 +269,23 @@ export class Agent {
       // A policy on the log other than the one the agent runs under: the agent only watches.
       const policyProblem = this.policyProblem(s);
       if (policyProblem) this.note(`only watching: ${policyProblem}`);
+      watchOnly = policyProblem !== null;
       if (!policyProblem && !(await this.checkUnsettled(s))) {
+        // A running market keeps the alarms its answer rests on every round, whatever else speaks first.
+        this.market.keepAlarms(s);
         const ruled = await this.rulesFirst(s);
         const closed = ruled ? false : await this.market.closeDue(s);
         if (!ruled && !closed) {
           await this.judge(s, this.report.allocation);
         }
-        await this.market.settle(s);
+        // A send of this round whose fate is unknown holds the market's own sends too.
+        if (this.state.unsettled) this.note('a send of this round may or may not have gone through: the market waits for the next round');
+        else await this.market.settle(s);
       }
-      if (this.has('leash-requests')) await this.upkeep.leashRequests(s, this.report.allocation);
+      // Under a policy other than the one on the log the agent only watches: it asks for no more leash.
+      if (this.has('leash-requests') && !watchOnly) await this.upkeep.leashRequests(s, this.report.allocation);
     }
-    if (this.has('heir')) await this.heir.tick(s);
+    if (this.has('heir') && !watchOnly) await this.heir.tick(s);
     await this.upkeep.hourly(s);
 
     // The ids of this round's own log messages go to disk with the round, so their fees reach the books
@@ -498,8 +505,18 @@ export class Agent {
       decisions.push(...(stopFired ? fired.decisions : fired.decisions.filter((d) => open.some((p) => p.venueId === d.venueId))));
     }
 
+    // A stop kept on disk (its sale under way) whose exit-only leash never reached the log, because the
+    // publish failed or the process stopped first: the stop still binds. The shorter leash is tried again,
+    // and every placement comes out as if it were in force.
+    const stopOwed = !stopFired && !leash.exitOnly && this.state.stopSale !== undefined && this.state.stopSale.since === this.upkeep.armed(s).since;
+    if (stopOwed) {
+      this.note('the loss stop fired and its exit-only leash is not on the log yet: publishing it again, and leaving every placement meanwhile');
+      await this.upkeep.afterStop(s);
+    }
+    const exitOnly = leash.exitOnly || stopOwed;
+
     // Exit-only means out, whatever set it: the owner's order, the loss stop or a ruling against the agent.
-    if (leash.exitOnly) {
+    if (exitOnly) {
       const decided = new Set(decisions.map((d) => d.venueId));
       for (const p of open) {
         if (decided.has(p.venueId)) continue;
@@ -507,7 +524,7 @@ export class Agent {
       }
     }
 
-    if (decisions.length === 0 && !leash.exitOnly) {
+    if (decisions.length === 0 && !exitOnly) {
       for (const p of open) {
         const profile = s.profiles.find((x) => x.venue.id === p.venueId);
         const listed = leash.allowedVenues.includes(p.venueId);
@@ -575,7 +592,7 @@ export class Agent {
     for (const decision of ordered) await this.sayAndAct(s, decision);
     if (stopFired) await this.upkeep.afterStop(s);
     const sold = this.state.stopSale ? await this.stopSale(s) : false;
-    return decisions.length > 0 || sold || leash.exitOnly;
+    return decisions.length > 0 || sold || exitOnly;
   }
 
   /** The LEAVE that exit-only orders for a placement, labelled by what set exit-only. */
@@ -644,6 +661,13 @@ export class Agent {
     for (let round = 0; round < LIMITS.stopSaleSlices + 2; round++) {
       if (this.parts.agentAccount) await this.refreshWallet(s);
       const sell = this.movingCapital(s);
+      // A placement still open (its exit failed, or waits for the next round) will free moving money: the
+      // sale stays on disk until every placement is out.
+      const stillOpen = s.positions.filter((p) => p.open && !this.report.moved.some((r) => r.venueId === p.venueId && r.action === 'exit')).map((p) => p.venueId);
+      if (sell.length === 0 && stillOpen.length > 0) {
+        this.note(`the loss stop's sale stays open: ${stillOpen.join(', ')} still holds money`);
+        return sold;
+      }
       if (sell.length === 0) {
         this.state.stopSale = undefined;
         this.note("the loss stop's sale is done: the book holds no moving token as capital");
@@ -656,6 +680,7 @@ export class Agent {
       const next = planned.actions[0];
       if (!next) {
         if (planned.unsold.length > 0) this.note(`the loss stop could not sell ${planned.unsold.map((u) => `${u.amount} of ${u.token}`).join(', ')}: no pool read this round sells it for USDC, or it is too little`);
+        if (stillOpen.length > 0) return sold;
         // What is left cannot be sold by a swap at all: the sale is as done as it can be.
         this.state.stopSale = undefined;
         this.save();
@@ -716,7 +741,8 @@ export class Agent {
    */
   private async send(published: PublishedCall, action: Action, module: ActionModule, ctx: ReturnType<Agent['guardCtx']>): Promise<ActionReceipt> {
     if (!this.parts.dryRun) {
-      this.state.unsettled = { callSeq: published.call.seq, venueId: action.venueId, action: action.kind, since: this.parts.now().toISOString() };
+      const before = this.record.receipts.filter((r) => r.callSeq === published.call.seq && r.action === action.kind && r.venueId === action.venueId).length;
+      this.state.unsettled = { callSeq: published.call.seq, venueId: action.venueId, action: action.kind, since: this.parts.now().toISOString(), before };
       this.save();
     }
     const sending = module.execute(published, action, this.guard, ctx);
@@ -766,8 +792,10 @@ export class Agent {
     }
     const u = this.state.unsettled;
     if (!u || this.parts.dryRun) return false;
-    const booked = this.record.receipts.filter((r) => r.callSeq === u.callSeq);
-    if (booked.some((r) => r.action === u.action && r.venueId === u.venueId)) {
+    // Several sends may go out under one call (the slices of a sale): only a receipt beyond those on the log
+    // when this one went out accounts for it.
+    const booked = this.record.receipts.filter((r) => r.callSeq === u.callSeq && r.action === u.action && r.venueId === u.venueId);
+    if (booked.length > (u.before ?? 0)) {
       this.settled();
       return false;
     }
@@ -777,8 +805,16 @@ export class Agent {
     let rows: { transaction_id?: string; name?: string; result?: string }[];
     try {
       if (!account) throw new Error('no agent account is set');
-      const page = await this.parts.chain.get<{ transactions?: typeof rows }>(`/api/v1/transactions?account.id=${account}&timestamp=gte:${sinceSec}&order=asc&limit=100`);
-      rows = page.transactions ?? [];
+      rows = [];
+      let path: string | null = `/api/v1/transactions?account.id=${account}&timestamp=gte:${sinceSec}&order=asc&limit=100`;
+      // Every page: a send on a later page is as real as one on the first.
+      for (let pages = 0; path; pages++) {
+        if (pages >= 20) throw new Error('more than 20 pages of transactions since the mark');
+        const page: { transactions?: typeof rows; links?: { next?: string | null } } = await this.parts.chain.get(path);
+        if (!Array.isArray(page.transactions)) throw new Error('the mirror node gave no list of transactions');
+        rows.push(...page.transactions);
+        path = page.links?.next ?? null;
+      }
     } catch (err) {
       return this.hold(u, `the ${u.action} in ${u.venueId} under call #${u.callSeq} was being sent when the process stopped, and the mirror node could not say what became of it (${err instanceof Error ? err.message : String(err)})`);
     }
@@ -932,7 +968,7 @@ export class Agent {
         placedUsd: round2(placedUsd),
         roomUsd: round2(roomUsd),
         feesPerDayUsd: round4(feesPerDayUsd),
-        moveCostUsd: round4(moveCostUsd(s, profile.venue.kind, roomUsd)),
+        moveCostUsd: round4(moveCostUsd(s, profile.venue.kind, placedUsd > 0 ? placedUsd : roomUsd, s.states.find((v) => v.venueId === venueId)?.pool?.feePips)),
         ...(blocked ? { entryBlockedBy: blocked } : {}),
       });
     }
@@ -960,17 +996,23 @@ export class Agent {
     const now = Date.parse(s.at);
     // The policy's wait: no going back in sooner than the thresholds say after money left on a reason that
     // was not price (an alarm, the leash, the owner).
-    const left = [...this.record.calls].reverse().find((c) => c.call.venueId === venueId && (c.call.word === 'LEAVE' || (c.call.word === 'PARTIAL' && c.call.kind === 'security')));
+    // The latest such exit is found past any price exit said after it: a price LEAVE never ends an alarm's wait.
+    const left = [...this.record.calls].reverse().find((c) => c.call.venueId === venueId && c.call.kind !== 'price' && (c.call.word === 'LEAVE' || (c.call.word === 'PARTIAL' && c.call.kind === 'security')));
     const waitMs = s.thresholds.reenterAfterHours * 3_600_000;
-    if (left && left.call.kind !== 'price' && now - Date.parse(left.ref.consensusAt) < waitMs) {
+    if (left && now - Date.parse(left.ref.consensusAt) < waitMs) {
       return `call #${left.call.seq} took money out ${left.call.kind === 'security' ? 'on a security reason' : 'on a ' + left.call.kind + ' reason'} less than ${s.thresholds.reenterAfterHours} hours ago`;
     }
     // Moving costs money: at most LIMITS.maxRecentresPerDay entries a day after the first ever.
-    const entries = this.record.calls.filter((c) => c.call.venueId === venueId && c.call.word === 'RE-ENTER' && this.record.hasReceipt(c.call.seq));
+    // An entry counts once its enter went through; a swap whose enter failed placed nothing.
+    const entries = this.record.calls.filter((c) => c.call.venueId === venueId && c.call.word === 'RE-ENTER' && this.record.receipts.some((r) => r.callSeq === c.call.seq && r.action === 'enter'));
     const recent = entries.slice(1).filter((c) => now - Date.parse(c.ref.consensusAt) < 24 * 3_600_000);
     if (recent.length >= LIMITS.maxRecentresPerDay) return `it was re-entered ${recent.length} times in the last 24 hours, the most a day allows`;
     if (this.roomUsd(s, venueId) < this.parts.tune.minMoveUsd) return `the leash leaves less room there than the smallest move ($${this.parts.tune.minMoveUsd})`;
-    if (this.entryGive(s, venueId).length === 0) return 'the agent holds nothing that can pay for it inside that venue';
+    const give = this.entryGive(s, venueId);
+    if (give.length === 0) return 'the agent holds nothing that can pay for it inside that venue';
+    // The smallest move is measured on what would really go in, not on the room the leash leaves.
+    const giveUsd = this.giveUsd(s, give);
+    if (giveUsd < this.parts.tune.minMoveUsd) return `what the agent holds to pay for it ($${giveUsd.toFixed(2)}) is less than the smallest move ($${this.parts.tune.minMoveUsd})`;
     return null;
   }
 
@@ -1034,6 +1076,23 @@ export class Agent {
     });
     if (answers.length === 0) return;
     if (answers.every((d) => d.decidedBy.by === 'rule')) this.note('the model did not answer: the plain rules alone run this round, and nothing is entered');
+    // The model gives a word; code gives the amount. A PARTIAL of the model's own takes out the part above the
+    // cap of the venue's grade, or half where it is inside that cap. While a market about the venue runs, half
+    // is already out and nothing more leaves on a PARTIAL. The market's own half is set where it is asked.
+    for (const d of answers) {
+      if (d.word !== 'PARTIAL' || d.decidedBy.by !== 'model' || d.ask) continue;
+      if (this.market.holds(d.venueId)) {
+        this.note(`the model said PARTIAL for ${d.venueId}, where a market runs and half is already out: it stands as STAY`);
+        d.word = 'STAY';
+        delete d.fractionBps;
+        continue;
+      }
+      d.fractionBps = this.partialShare(s, d.venueId);
+    }
+    // Money goes in only on a whole answer: a word for every venue the model was shown. One left out or
+    // dropped by the answer check means the model's view of the book is incomplete, and nothing is entered.
+    const answered = new Set(answers.filter((d) => d.decidedBy.by === 'model').map((d) => d.venueId));
+    const unanswered = placements.map((p) => p.venueId).filter((id) => !answered.has(id));
 
     // Money out first, then the standing calls, then money in: an entry is sized on what the exits freed.
     const asking = answers.find((d) => d.ask);
@@ -1045,6 +1104,10 @@ export class Agent {
       if (s.positions.some((p) => p.venueId === d.venueId && p.open)) await this.sayAndAct(s, d);
     }
     const entries = rest.filter((x) => x.word === 'RE-ENTER').sort((a, b) => roomOf(placements, b.venueId) - roomOf(placements, a.venueId));
+    if (entries.length > 0 && unanswered.length > 0) {
+      this.note(`the model gave no usable word for ${unanswered.join(', ')}: nothing is entered this round`);
+      return;
+    }
     for (const d of entries) {
       if (d.decidedBy.by !== 'model') continue; // only the model's own judgement puts money in
       const blocked = this.entryBlock(s, d.venueId);
@@ -1060,6 +1123,20 @@ export class Agent {
         await this.refreshWallet(s);
       }
     }
+  }
+
+  /**
+   * The share a model's PARTIAL takes out, set by code: down to the cap the leash gives the venue's grade, or
+   * half when the position is inside that cap.
+   */
+  private partialShare(s: Situation, venueId: string): number {
+    const position = s.positions.find((p) => p.venueId === venueId && p.open);
+    const profile = s.profiles.find((p) => p.venue.id === venueId);
+    const cap = profile && s.leash ? (s.leash.maxUsdByGrade[profile.grade] ?? 0) : 0;
+    if (position && position.valueUsd > 0 && position.valueUsd - cap >= this.parts.tune.minMoveUsd) {
+      return Math.min(FULL - 1, Math.max(1, Math.ceil(((position.valueUsd - cap) / position.valueUsd) * FULL)));
+    }
+    return FULL / 2;
   }
 
   /** After an entry, what the account holds now, so the next entry of the round is sized on what is left. */
@@ -1301,6 +1378,12 @@ export class Agent {
       profile.venue.exposure !== 'steady' ? leash.maxMovingUsd - moving : Infinity,
     );
     return Number.isFinite(room) && room > 0 ? Math.floor(room * 100 + 1e-6) / 100 : 0;
+  }
+
+  /** The dollar value of what an entry would give: USDC at its face, HBAR at the round's price. */
+  private giveUsd(s: Situation, give: TokenAmount[]): number {
+    const { usdc } = NETWORKS[this.parts.network].tokens;
+    return give.reduce((sum, g) => sum + (g.token === usdc ? Number(g.amount) / 1e6 : g.token === NATIVE ? (Number(g.amount) / TINYBAR) * s.hbarUsd : 0), 0);
   }
 
   /** What an entry into a venue places: the allocator's gap, paid from idle USDC first and then from the book's own HBAR. */
@@ -1546,12 +1629,14 @@ const POOL_ROUND_TRIP_HBAR = 3.5 + 1.6;
 const TOKEN_ROUND_TRIP_HBAR = 1.3 + 1.3;
 
 /** What going into a venue with `usd` and out again costs: network and venue fees, and the pool's swap fee on what is swapped. */
-function moveCostUsd(s: Situation, kind: string, usd: number): number {
+function moveCostUsd(s: Situation, kind: string, usd: number, feePips?: number): number {
   const rate = s.networkHbarUsd ?? s.hbarUsd;
   const feeHbar = kind === 'token-holding' ? TOKEN_ROUND_TRIP_HBAR : POOL_ROUND_TRIP_HBAR;
-  // A pool entry swaps about half; a held token is swapped whole, in and out. At the default 0.3% a swap.
+  // A pool entry swaps about half, at the pool's own fee; a held token is swapped whole, in and out, through
+  // a pool whose fee is not read here, so at the common 0.3%.
   const swapped = kind === 'token-holding' ? 2 * usd : usd / 2;
-  return feeHbar * rate + swapped * 0.003;
+  const fee = typeof feePips === 'number' && feePips > 0 ? feePips / 1_000_000 : 0.003;
+  return feeHbar * rate + swapped * fee;
 }
 
 /** The dollars that sit idle and free to place: the account's USDC and the book's own HBAR. */
