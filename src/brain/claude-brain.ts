@@ -64,6 +64,24 @@ export interface BrainTrace {
   toolCalls: string[];
   model: string; // the model the child resolved
   costUsd: number;
+  asked: string; // the model this call was made for
+  /**
+   * What came back for each venue, in the model's own words, before code changed anything; `refused` says why
+   * the answer check dropped one. Empty when no answer came back.
+   */
+  answers: TraceAnswer[];
+  needsDeepReview?: boolean;
+}
+
+/** One venue's answer as the model wrote it. Text only: the model never sees a key. */
+export interface TraceAnswer {
+  venueId: string;
+  word: string;
+  fractionBps?: number;
+  kind?: string;
+  reason: string;
+  unsure?: { question: string; chancePct: number };
+  refused?: string;
 }
 
 export interface BrainOptions {
@@ -170,6 +188,8 @@ export class ClaudeBrain implements Brain {
       toolCalls: [],
       model: '',
       costUsd: 0,
+      asked: this.modelFor(mode),
+      answers: [],
     };
     let decision: BrainDecision;
     try {
@@ -244,8 +264,17 @@ export class ClaudeBrain implements Brain {
     }
     if (!report?.result || !report.init) throw new Failed('cli-error', 'no report');
 
+    trace.answers = rawAnswers(report.result.structured);
     const checked = checkAnswers(report.result.structured, input);
-    if (!checked.ok) throw new Failed('invalid-answer', checked.why);
+    if (!checked.ok) {
+      for (const a of trace.answers) a.refused ??= checked.why;
+      throw new Failed('invalid-answer', checked.why);
+    }
+    trace.needsDeepReview = checked.needsDeepReview;
+    for (const d of checked.dropped) {
+      const a = trace.answers.find((x) => x.venueId === d.venueId && x.refused === undefined);
+      if (a) a.refused = d.why;
+    }
     if (checked.dropped.length > 0) trace.detail = `answers dropped: ${checked.dropped.map((d) => `${d.venueId} (${d.why})`).join('; ')}`.slice(0, 500);
 
     // The stamp comes from the version and the model this call ran on, never from what the child says about
@@ -416,6 +445,32 @@ function holdWhileMarketRuns(decision: BrainDecision): void {
   decision.word = 'STAY';
   delete decision.fractionBps;
   decision.reason = `${HELD_NOTE} What the model saw: ${decision.reason}`;
+}
+
+const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+
+/**
+ * The model's answer for each venue, read as plainly as it can be from whatever came back, so that what the
+ * model said is on record even when the check refuses it. Only short text and numbers are kept.
+ */
+export function rawAnswers(structured: unknown): TraceAnswer[] {
+  if (typeof structured !== 'object' || structured === null) return [];
+  const list = Array.isArray((structured as { venues?: unknown }).venues) ? ((structured as { venues: unknown[] }).venues) : [structured];
+  const out: TraceAnswer[] = [];
+  for (const item of list.slice(0, 50)) {
+    if (typeof item !== 'object' || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const unsure = r.unsure as Record<string, unknown> | null | undefined;
+    out.push({
+      venueId: text(r.venueId, 120) || '?',
+      word: text(r.word, 20) || '(no word)',
+      ...(typeof r.fractionBps === 'number' ? { fractionBps: r.fractionBps } : {}),
+      ...(typeof r.kind === 'string' ? { kind: text(r.kind, 20) } : {}),
+      reason: text(r.reason, 2000),
+      ...(unsure && typeof unsure === 'object' ? { unsure: { question: text(unsure.question, 500), chancePct: typeof unsure.chancePct === 'number' ? unsure.chancePct : NaN } } : {}),
+    });
+  }
+  return out;
 }
 
 function latestPosition(positions: PositionState[], venueId: string): PositionState | undefined {

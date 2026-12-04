@@ -18,7 +18,7 @@ import { FileDoneLedger } from '../actions/done-ledger.js';
 import { PlanRefused, planEnter, planEntry, planExit, planFullExit, planStopSales, usdcAmount } from '../actions/plan.js';
 import { allocate, type Allocation } from '../allocator/allocate.js';
 import { brainFromVersion, type BrainDecision, type BrainTrace } from '../brain/claude-brain.js';
-import type { JudgementInput, PlacementView } from '../brain/prompt.js';
+import { type JudgementInput, type PlacementView, venuesInPlay as venuesInPlayOf } from '../brain/prompt.js';
 import { loadActiveJudgement } from '../heir/active.js';
 import { makeGuard } from '../leash/guard.js';
 import { ranStepsOf, readNetworkHbarUsd, unfinishedActionLines } from '../log/book-lines.js';
@@ -56,6 +56,7 @@ import type { PoolQuote } from '../rules/sale.js';
 import { TxFailed, VenueRefused } from '../venues/ports.js';
 import { allWatchers, nextWindow, runWatchers, SeenSignals, type WatchTarget } from '../watch/index.js';
 import { isDollarToken } from '../watch/registry.js';
+import { answerNote, answerRecords, answersFile, appendAnswers } from './answers.js';
 import { drillProfile, loadDrill, type Drill } from './drill.js';
 import { HeirFlow } from './heir-flow.js';
 import { KeyLock, lockFile } from './lock.js';
@@ -1060,6 +1061,16 @@ export class Agent {
     // Every start of the model's CLI counts, a second try inside one check included; a check that never
     // reached the model counts nothing.
     this.report.modelCalls += traces.reduce((n, t) => n + t.attempts, 0);
+    // What came back, venue by venue, for each check: in the notes and on disk, whatever the words were.
+    const records = traces.flatMap((trace) => answerRecords({ at: s.at, asked: why, drill: this.report.drill, trace, venues: venuesInPlayOf(input), placements }));
+    for (const r of records) this.note(answerNote(r));
+    if (!parts.dryRun) {
+      try {
+        appendAnswers(answersFile(parts.dataDir, parts.network), records);
+      } catch (err) {
+        this.note(`the model's answers could not be written to disk: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     for (const t of traces) {
       await this.upkeep.bookModelCall(s, t);
       if (t.detail && !t.cause) this.note(`the model's answer: ${t.detail}`);
