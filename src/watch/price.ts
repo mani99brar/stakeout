@@ -6,9 +6,11 @@
 //   - a pool: its own price, token1 per token0, from sqrtPriceX96 (the price the range rule uses);
 //   - a held token: its dollar price through the pool it trades through. For a token paired with HBAR
 //     that price also moves with HBAR's own dollar price.
-// A move of the agent's own in the venue between the two looks is named in the signal, not hidden: on a
-// thin pool the agent's own swap can move the price, but so can someone else's in the same minutes.
-import { LIMITS } from '../config.js';
+// The agent's own swaps move prices too, and on a thin pool by more than the thresholds. A venue whose
+// price a move of the agent's own may have set since the last look is left out of that round, and its
+// baseline moves on. A pool's price is set by that pool; a held token's dollar price by the pool it trades
+// through and, where that pool pairs it with HBAR, by the network's USDC/HBAR pool that prices HBAR.
+import { LIMITS, NETWORKS } from '../config.js';
 import type { Signal, VenueRef, VenueState } from '../types.js';
 import { ownMoveSince, type OwnMove } from './liquidity.js';
 import type { Mirror } from './mirror.js';
@@ -55,7 +57,17 @@ function changeBps(venue: VenueRef, before: PriceSeen, now: PriceSeen): bigint |
   const a = before.priceUsd[token];
   const b = now.priceUsd[token];
   if (a === undefined || b === undefined || !(a > 0) || !Number.isFinite(b)) return undefined;
-  return BigInt(Math.trunc(((b - a) / a) * 10_000));
+  // Rounded, not cut: a float such as (0.105 - 0.1) / 0.1 lands a hair under 5% and must not fall below the line.
+  return BigInt(Math.round(((b - a) / a) * 10_000));
+}
+
+/** The pool accounts whose state sets a venue's price, as the venue read works it out. */
+function pricedBy(venue: VenueRef): string[] {
+  if (venue.kind === 'saucerswap-v2-pool') return venue.contract ? [venue.contract] : [];
+  const trading = venue.tradingPool;
+  if (!trading) return [];
+  const cfg = NETWORKS[venue.network];
+  return trading.tokens.includes(cfg.tokens.whbar) ? [trading.contract, cfg.saucer.pool] : [trading.contract];
 }
 
 export function priceWatcher(mirror: Mirror, looks: PriceLook[], opts: PriceOptions = {}): Watcher {
@@ -77,6 +89,7 @@ export function priceWatcher(mirror: Mirror, looks: PriceLook[], opts: PriceOpti
         const before = memory.get(venue.id);
         memory.set(venue.id, now);
         if (!before) continue;
+        if (ownMoveSince(opts.ownMoves ?? [], [venue.id], before.at, overlapMs, pricedBy(venue))) continue;
         const bps = changeBps(venue, before, now);
         if (bps === undefined) continue;
         const size = bps < 0n ? -bps : bps;
@@ -95,15 +108,13 @@ export function priceWatcher(mirror: Mirror, looks: PriceLook[], opts: PriceOpti
             `The dollar price of token ${token} (${venue.name}) ${dir} ${pct} between two looks (since the look at ${before.at}): $${fmt(before.priceUsd[token]!)} -> $${fmt(now.priceUsd[token]!)}, ` +
             `through the pool it trades through${venue.tradingPool ? ` (${venue.tradingPool.contract})` : ''}; where that pool pairs it with HBAR, HBAR's own move is part of it.`;
         }
-        const own = ownMoveSince(opts.ownMoves ?? [], [venue.id], before.at, overlapMs);
-        const ownNote = own ? ` A move of the agent's own in this venue is on record at ${own.at}, between the two looks: part of this may be its own trade.` : '';
         out.push({
           id: `${name}:${venue.id}:${before.at}:${w.until}`,
           at: w.until,
           watcher: name,
           venueId: venue.id,
           severity,
-          summary: what + ownNote,
+          summary: what,
           evidence: [isPool ? { what: `Pool contract ${venue.contract} on the explorer`, url: mirror.contractUrl(venue.contract!) } : { what: `Token ${venue.tokens[0]} on the explorer`, url: mirror.tokenUrl(venue.tokens[0]!) }],
         });
       }

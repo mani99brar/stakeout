@@ -29,7 +29,7 @@ export interface WatcherSetup {
   ownAccounts?: string[];
   supplyMemory?: SupplyMemory;
   poolMemory?: PoolLookMemory; // the liquidity watcher's last look at each pool; leave out and each set of watchers starts afresh
-  ownMoves?: OwnMove[]; // the agent's own moves, so the liquidity watcher does not report them
+  ownMoves?: OwnMove[]; // the agent's own moves, so the liquidity and price watchers do not report them
   prices?: PriceLook[]; // this round's read of each venue whose price is watched; leave out to watch no price
   priceMemory?: PriceMemory;
 }

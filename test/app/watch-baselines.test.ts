@@ -22,14 +22,16 @@ describe('the supply watcher across a restart', () => {
 });
 
 describe('the liquidity watcher in the running agent', () => {
-  // The pool account's two rows as the mirror node answers them, at a share of what the harness pool holds.
+  // The pool account's rows as the mirror node answers them, at a share of what the harness pool holds: asked
+  // with ?token.id= it answers with that token's row only.
   const rowsAt = (h: Harness, pct: bigint): Route =>
-    when([`/api/v1/accounts/${h.poolId}/tokens`], {
-      tokens: [
+    when([`/api/v1/accounts/${h.poolId}/tokens`], (url) => {
+      const rows = [
         { token_id: h.usdc, balance: Number((30_000_000_000n * pct) / 100n), freeze_status: 'UNFROZEN', kyc_status: 'NOT_APPLICABLE' },
         { token_id: h.whbar, balance: Number((800_000_000_000n * pct) / 100n), freeze_status: 'UNFROZEN', kyc_status: 'NOT_APPLICABLE' },
-      ],
-      links: { next: null },
+      ];
+      const asked = url.searchParams.get('token.id');
+      return { tokens: asked ? rows.filter((r) => r.token_id === asked) : rows, links: { next: null } };
     });
 
   it('compares the first look after a start with the last look before it', async () => {
@@ -70,6 +72,25 @@ describe('the liquidity watcher in the running agent', () => {
 });
 
 describe('the price watcher in the running agent', () => {
+  it("does not report a price move in a round where the agent's own entry landed, and reports the next one", async () => {
+    const h = makeHarness({ usdc: 40_000_000n });
+    await h.signLeash();
+    h.drill('B');
+    h.model(ENTER);
+    await h.round();
+    expect(h.position().open).toBe(true);
+    // The pool's price is about 6.2% higher at the next look, and a receipt of the agent's own landed since the last.
+    h.world.setTick(h.poolId, 37524 + 600);
+    h.model({});
+    const own = await h.round();
+    expect(own.signals.filter((s) => s.watcher === 'price-move')).toEqual([]);
+    // A further move, with no move of the agent's own since the last look, is reported.
+    h.world.setTick(h.poolId, 37524);
+    h.model({});
+    const next = await h.round();
+    expect(next.signals.filter((s) => s.watcher === 'price-move').map((s) => s.severity)).toEqual(['unusual']);
+  });
+
   it('compares the price at the first look after a start with the last look before it', async () => {
     const h = makeHarness({ leash: null });
     h.drill('B');

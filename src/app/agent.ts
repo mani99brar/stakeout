@@ -414,7 +414,7 @@ export class Agent {
         paidSources: leash?.paidSources ?? [],
         supplyMemory: this.supplyMemory(),
         poolMemory: this.poolMemory(),
-        ownMoves: this.ownMoves(),
+        ownMoves: this.ownMoves(read.refs),
         // Prices are watched for every venue the leash lists and every one still held; with no leash, for all read.
         prices: read.refs.flatMap((venue) => {
           const state = read.states.find((st) => st.venueId === venue.id);
@@ -522,12 +522,19 @@ export class Agent {
   /**
    * The agent's own moves, which the watchers leave out or name as the agent's: every receipt on the log, the receipts
    * of an exit whose call is still on its way to the log, and a send whose receipt is not on the log yet (its
-   * fate unknown, or held), from the time it went out.
+   * fate unknown, or held), from the time it went out. Each names the pool account it went through where the
+   * venue is known, so that a buy of a held token counts for the pool it trades through. A fee collection
+   * moves no price and only fees, so it is not one.
    */
-  private ownMoves(): OwnMove[] {
-    const moves: OwnMove[] = [...this.record.receipts, ...(this.pendingReport?.receipts ?? [])].map((r) => ({ venueId: r.venueId, at: r.consensusAt }));
-    if (this.state.unsettled) moves.push({ venueId: this.state.unsettled.venueId, at: this.state.unsettled.since });
-    if (this.state.held) moves.push({ venueId: this.state.held.venueId, at: this.state.held.since });
+  private ownMoves(refs: readonly VenueRef[]): OwnMove[] {
+    const move = (venueId: string, at: string): OwnMove => {
+      const ref = refs.find((r) => r.id === venueId);
+      const pool = ref?.kind === 'saucerswap-v2-pool' ? ref.contract : ref?.tradingPool?.contract;
+      return { venueId, at, ...(pool ? { pool } : {}) };
+    };
+    const moves: OwnMove[] = [...this.record.receipts, ...(this.pendingReport?.receipts ?? [])].filter((r) => r.action !== 'collect').map((r) => move(r.venueId, r.consensusAt));
+    if (this.state.unsettled) moves.push(move(this.state.unsettled.venueId, this.state.unsettled.since));
+    if (this.state.held) moves.push(move(this.state.held.venueId, this.state.held.since));
     return moves;
   }
 

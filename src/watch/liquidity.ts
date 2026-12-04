@@ -11,7 +11,9 @@
 // crosses into a range where fewer positions sit.
 //
 // The agent's own entries and exits move the same reserves. A pool where a move of the agent's own
-// landed after the last look is left out of that round, and its baseline moves on.
+// landed after the last look is left out of that round, and its baseline moves on. A move is matched
+// to the pool by its venue, or by the pool account it went through: buying a held token moves the
+// pool it trades through.
 import { id as keccak } from 'ethers';
 import { LIMITS } from '../config.js';
 import type { Signal } from '../types.js';
@@ -37,6 +39,7 @@ export interface PoolLookMemory {
 export interface OwnMove {
   venueId: string;
   at: string;
+  pool?: string; // the pool account the move went through, where it is known
 }
 
 export interface LiquidityOptions {
@@ -66,10 +69,13 @@ export function valueAt(look: Pick<PoolLook, 'reserve0' | 'reserve1'>, sqrtA: bi
   return (look.reserve0 * sqrtA * sqrtB) / Q192 + look.reserve1;
 }
 
-/** Whether a move of the agent's own on one of `venueIds` may sit between a look at `sinceIso` and now. */
-export function ownMoveSince(moves: readonly OwnMove[], venueIds: readonly string[], sinceIso: string, overlapMs: number): OwnMove | undefined {
+/**
+ * Whether a move of the agent's own may sit between a look at `sinceIso` and now: one on any of `venueIds`,
+ * or one that went through any of the pool accounts `pools`.
+ */
+export function ownMoveSince(moves: readonly OwnMove[], venueIds: readonly string[], sinceIso: string, overlapMs: number, pools: readonly string[] = []): OwnMove | undefined {
   const from = Date.parse(sinceIso) - overlapMs;
-  return moves.find((m) => venueIds.includes(m.venueId) && Date.parse(m.at) > from);
+  return moves.find((m) => (venueIds.includes(m.venueId) || (m.pool !== undefined && pools.includes(m.pool))) && Date.parse(m.at) > from);
 }
 
 export function liquidityWatcher(mirror: Mirror, targets: WatchTarget[], opts: LiquidityOptions = {}): Watcher {
@@ -113,7 +119,7 @@ export function liquidityWatcher(mirror: Mirror, targets: WatchTarget[], opts: L
         seen.set(pool, now);
         const before = memory.get(pool);
         if (!before) continue;
-        if (ownMoveSince(opts.ownMoves ?? [], holders.map((t) => t.venue.id), before.at, overlapMs)) continue;
+        if (ownMoveSince(opts.ownMoves ?? [], holders.map((t) => t.venue.id), before.at, overlapMs, [pool])) continue;
         const was = valueAt(before, before.sqrtPriceX96, now.sqrtPriceX96);
         const is = valueAt(now, before.sqrtPriceX96, now.sqrtPriceX96);
         if (was <= 0n || is >= was) continue;
