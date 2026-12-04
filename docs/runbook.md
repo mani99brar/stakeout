@@ -42,8 +42,9 @@ longer leash, the books, two sales in the shop, an heir's ghost run, and the fin
 exit-only order.
 
 You need four funded testnet accounts with their keys in the keyring: the agent, the owner (also the
-market's arbitrator), and two accounts that bet and buy. About 17 test HBAR are spent in all; the plan
-shows who needs how much.
+market's arbitrator), and two accounts that bet and buy. The agent's account needs a few dollars of
+testnet USDC. The plan allows for about 17 test HBAR in all and shows who needs how much; the run of
+December 2026 spent 14.4.
 
 First the plan, which sends nothing:
 
@@ -54,7 +55,7 @@ STAKEOUT_MARKET_BETTOR_KEYS=<bettor-entry-1>,<bettor-entry-2> \
 STAKEOUT_CLAUDE_LOGIN=own-login npx tsx scripts/rehearsal.ts --plan
 ```
 
-Then the same command without `--plan`. It takes about 40 minutes, most of it waiting for the market
+Then the same command without `--plan`. It takes about 25 minutes, ten of them waiting for the market
 to close.
 
 - Everything it does is written to `data/rehearsal/journal.json`: each step, each round's messages, and
@@ -64,18 +65,23 @@ to close.
   step and stops. Look at the accounts on HashScan, then add `--clear <step>` if nothing landed or
   `--done <step>` if it did.
 - It stops by itself before it would spend more than 21 HBAR or make more than 24 model calls.
+- When it ends, the agent is out of the pool and under your exit-only order. To run the whole story
+  again, move `data/rehearsal` aside first: the next run then makes new topics and a new market.
 - The testnet pool is nearly empty and grades D on its real record, so the rehearsal loads a drill: a
   labelled profile and labelled findings. Every message of a drill round says it is a drill. Drills are
   refused on mainnet.
 
 ## 3. Going live on mainnet
 
-These are your steps. Nothing in the repository runs them for you. Each signing command needs
+These are your steps. Nothing in the repository runs them for you, and none of them has been run on
+mainnet: the commands were tried on testnet, where each refuses or works as written here. Each signing command needs
 `STAKEOUT_CONFIRM_MAINNET=yes` beside `STAKEOUT_NETWORK=mainnet`; without it the command refuses before it
 reads any key.
 
-Put the settings in a file named `.env` in the top folder (copy `.env.example`). It holds names and
-account ids only, never a key. The commands below show the settings each one needs.
+The commands below show the settings each one needs, written out in full. To avoid typing them each
+time, put them in a file named `.env` in the top folder (copy `.env.example`); it holds names and
+account ids only, never a key. Nothing reads that file by itself: load it into your shell with
+`set -a; . ./.env; set +a`, and the example service unit reads it through `EnvironmentFile`.
 
 ### Step 1. Make the agent's key
 
@@ -103,6 +109,9 @@ From your own wallet, send to the address of step 1:
   at least 25 HBAR: one entry costs about 3.3 HBAR and one exit about 1.3.
 - The USDC it is to place, up to the total of your leash.
 
+Send the HBAR first, then the USDC. An account made by a first transfer accepts tokens without a
+separate step; if your wallet still refuses the USDC, stop and ask before trying anything else.
+
 The first transfer creates the account (the sender pays about $0.05 for that). Then read its account id:
 
 ```
@@ -121,7 +130,7 @@ STAKEOUT_NETWORK=mainnet STAKEOUT_CONFIRM_MAINNET=yes STAKEOUT_KEYRING_SERVICE=<
 STAKEOUT_AGENT_KEY=<agent-entry> npx tsx scripts/owner-topics.ts
 ```
 
-Cost: three topic creations, about $0.01 each (about 0.8 HBAR in all), paid by the agent's account. The
+Cost: three topic creations, about $0.02 each (about 1.2 HBAR in all), paid by the agent's account. The
 ids are saved to `data/log-topics.mainnet.json`. Keep that file.
 
 ### Step 4. Deploy the market
@@ -187,9 +196,12 @@ One round first, to see it:
 ```
 STAKEOUT_NETWORK=mainnet STAKEOUT_CONFIRM_MAINNET=yes STAKEOUT_KEYRING_SERVICE=<service> \
 STAKEOUT_AGENT_KEY=<agent-entry> STAKEOUT_OWNER_ACCOUNT=<your account id> \
-STAKEOUT_ARBITRATOR_ACCOUNT=<arbitrator account id> STAKEOUT_FEATURES=market \
-STAKEOUT_MARKET_CONTRACT=<0.0.N> npx tsx src/run.ts --once
+STAKEOUT_ARBITRATOR_ACCOUNT=<arbitrator account id> STAKEOUT_TEAM_WALLETS=<your account ids, or none> \
+STAKEOUT_FEATURES=market STAKEOUT_MARKET_CONTRACT=<0.0.N> npx tsx src/run.ts --once
 ```
+
+`STAKEOUT_TEAM_WALLETS` must be set: it lists the accounts (yours and your team's) whose purchases in the
+shop are tests and not revenue. Write `none` if there are none.
 
 Then the same without `--once`: it runs a round every five minutes (`STAKEOUT_ROUND_MS`) until stopped.
 To keep it running, use the example unit in `ops/stakeout.service.example`.
@@ -225,7 +237,7 @@ On mainnet every extra part is off unless you name it in `STAKEOUT_FEATURES`: `m
 ### Step 8. Stop
 
 Send the process SIGTERM (`systemctl --user stop stakeout`, or Ctrl-C in a terminal). It finishes the
-transaction that is in flight and sends nothing new. Stopping does not take money out: positions stay
+round's transaction that is in flight, sends nothing new, and exits. Stopping does not take money out: positions stay
 where they are.
 
 A restart never repeats a move. The agent rebuilds what it knows from the public log and the chain, and
@@ -247,7 +259,8 @@ enters nothing from then on. The agent must be running for this: the order is ca
 not by the command. If the agent is stopped, start it; under exit-only it can only leave.
 
 The same command with `re-arm "why"` in place of `exit-only "why"` lets it enter again. `state` prints
-what is in force and signs nothing. `bypass <proposal id> "why"` lets a waiting proposal of the agent
+what is in force and signs nothing (it still loads your key; `scripts/log-state.ts` reads the same with
+no key). `bypass <proposal id> "why"` lets a waiting proposal of the agent
 through before its challenge period ends, and `end-ghost-run <run id> "why"` ends an heir's ghost run
 early.
 

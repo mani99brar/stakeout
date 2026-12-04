@@ -18,6 +18,9 @@ export function networkConfirmed(): { network: Network; mainnet: boolean } {
   return { network, mainnet: network === 'mainnet' };
 }
 
+/** Where the topic ids are kept: the same folder the agent uses. */
+export const dataDir = (): string => process.env.STAKEOUT_DATA_DIR ?? 'data';
+
 export interface OwnerDesk {
   network: Network;
   signer: Signer;
@@ -40,7 +43,7 @@ export async function ownerDesk(): Promise<OwnerDesk> {
   }
   const log = new HcsLog({
     network,
-    topics: loadTopics(network),
+    topics: loadTopics(network, process.env, dataDir()),
     mirror: new Mirror(NETWORKS[network].mirror),
     submitter: sdkSubmitter(signer, { allowMainnet: mainnet }),
   });

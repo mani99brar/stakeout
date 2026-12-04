@@ -10,18 +10,18 @@ import { NETWORKS } from '../src/config.js';
 import { signerFromKeyring } from '../src/hedera.js';
 import { KEY_NAMES } from '../src/keys.js';
 import { createTopics, topicsFile } from '../src/log/topics.js';
-import { networkConfirmed } from './owner-lib.js';
+import { dataDir, networkConfirmed } from './owner-lib.js';
 
 const { network, mainnet } = networkConfirmed();
 const signer = await signerFromKeyring(network, KEY_NAMES.agent);
 try {
-  const record = await createTopics(signer, 'data', { allowMainnet: mainnet });
+  const record = await createTopics(signer, dataDir(), { allowMainnet: mainnet });
   const link = (id: string): string => `${NETWORKS[network].hashscan}/topic/${id}`;
-  console.log(`created by ${record.createdBy} on ${network}; ids saved to ${topicsFile(network)}`);
+  console.log(`created by ${record.createdBy} on ${network}; ids saved to ${topicsFile(network, dataDir())}`);
   console.log(`calls       ${record.calls}  agent only   ${link(record.calls)}`);
   console.log(`books       ${record.books}  agent only   ${link(record.books)}`);
   console.log(`governance  ${record.approvals}  open to all  ${link(record.approvals)}`);
-  console.log('Keep data/log-topics.' + network + '.json: the agent reads its topic ids from it.');
+  console.log('Keep that file: the agent reads its topic ids from it.');
 } finally {
   signer.native.close();
   signer.evm.provider?.destroy();
