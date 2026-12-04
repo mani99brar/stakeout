@@ -1,7 +1,9 @@
 # Stakeout's policy
 
 This is what the agent follows when it decides, and what a court can hold it to. Its fingerprint goes on the
-public log before the agent goes live, and it changes only by a new fingerprint on that log.
+public log before the agent goes live, and it changes only by a new fingerprint on that log. While the
+fingerprint on the log is missing or differs from the text the agent runs under, the agent only watches and
+moves no money, not even to leave. **(draft)**
 
 Each line is marked **(ruling)** where it states a decision the owner made in the design sessions recorded in
 [DECISIONS.md](DECISIONS.md), or **(draft)** where it fills a gap and waits for the owner's read.
@@ -17,6 +19,9 @@ Each line is marked **(ruling)** where it states a decision the owner made in th
 - The leash sets a security floor. A venue whose security score is under that floor holds no money, however
   good its other scores are. **(ruling)**
 - Every score cites public records anyone can open. **(draft)**
+- Money follows a steady letter. It moves up only after the score has stood 3 points past the line for 30
+  minutes, and down only on two reads in a row 3 points under it, at least 10 minutes apart. A finding that
+  blocks makes it D at once. The letter of each single read is published beside it. **(draft)**
 
 ## 2. The four words
 
@@ -30,24 +35,36 @@ noise. **(draft)**
 - while a market it opened is running, it takes half out; **(ruling)**
 - when a grade has slipped but still meets the security floor, it reduces the venue to the cap the leash gives
   that lower grade. **(draft)**
+- when the model judges a venue should hold less, code sets the share: the part above the cap of the
+  venue's grade, or half when that part is less than the smallest move. While a market about the venue runs,
+  half is already out and a PARTIAL stands as STAY. **(draft)**
 
 **LEAVE.** Used when any of these is true:
 - a public record shows something that can take or lock the money: a key used to freeze, wipe or mint a token
   it holds; a contract upgraded or paused; a drain under way in the venue or its tokens; a dollar token trading
   more than 2% off its dollar; **(draft)**
 - the venue's security score falls under the leash's floor; **(ruling)**
+- the leash no longer lists the venue, or gives its grade nothing; **(draft)**
+- the leash is exit-only, whatever set it: every placement comes out; **(draft)**
 - a market it opened ended on the cautious side of the rule it stated beforehand; **(ruling)**
 - a plain rule fires: price leaves the range, or the loss stop. These are labelled as rules, never as the
   model's judgement. **(ruling)**
 - A slow log never causes an exit. It only means an exit that is already due does not wait for the log: the
   agent exits and reports the late call itself. **(draft)**
 
-**RE-ENTER.** Only when all of these hold: the cause is resolved on the record, the grade is back above the
-floor, the wait set in its thresholds has passed since the alarm, the leash allows it, and it is not in
-exit-only mode. **(draft)**
+**RE-ENTER.** The only way money goes in, the first entry included. Only the model says it; no rule enters.
+It cites a public record about the venue, and after an alarm it needs the cause resolved on the record and
+the grade back above the floor. Code lets it through only when the leash lists the venue and funds its
+grade, the security score meets the floor, it is not in exit-only mode, no market about the venue is open,
+every venue was read, the wait set in the thresholds has passed since money last left for a reason other
+than price, the venue had fewer than two entries in the last day after its first, no pool position is open
+there, the move is at least the smallest move, and the model gave a usable word for every venue it was
+shown. **(draft)**
 
 **Where money goes after a move.** The agent picks among the venues the leash allows, by grade. If none
-qualifies, the money waits as USDC in its own account. **(ruling)**
+qualifies, the money waits as USDC in its own account. **(ruling)** As built, the model names the venue and
+code sizes the entry by the room the leash leaves; what comes out of a pool waits as it came out, USDC and
+HBAR, and only the loss stop sells HBAR for USDC. **(draft)**
 
 ## 3. When it cannot tell
 
@@ -60,6 +77,8 @@ qualifies, the money waits as USDC in its own account. **(ruling)**
 - What it adds to the winners' pot is always less than the value of the answer. **(ruling)**
 - If the answer is worth too little for a market, it decides by itself and leans toward caution. **(draft)**
 - It never bets in its own markets. **(draft)**
+- At most one market opens in a round. If none can be opened (no market is switched on, or the reward
+  would cut into the HBAR kept for fees), half comes out on the doubt alone. **(draft)**
 
 ## 4. Talk and data
 
@@ -77,6 +96,17 @@ qualifies, the money waits as USDC in its own account. **(ruling)**
   rules. The agent never acts on a request that is not yet in force. **(ruling)**
 - Four things shorten the leash at once, with no waiting period: the loss stop firing, a guilty ruling, a costly
   false alarm, and a broken promise. **(ruling)**
+- The loss stop measures the whole book (placements, idle dollars and the HBAR that came out of positions)
+  against its value when the leash was last armed. The starting leash sets it at 6%. When it fires the agent
+  leaves every placement, sells its moving tokens for USDC in slices, never the HBAR kept for fees, and stays
+  out until the owner re-arms. **(draft)**
+- A guilty ruling includes a Kleros ruling, put on the log by the arbitrator, that the agent broke the
+  promise of a request already in force. A promise that code cannot settle from the record goes to the
+  arbitrator and is never counted as kept; nothing is cut on it. **(draft)**
+- If a send's fate is unknown and money may have moved with no receipt, the agent holds every money move,
+  the loss stop included, says so on the log and waits for the owner. **(draft)**
+- The owner's orders are public, labelled messages: exit-only, re-arm, the policy's fingerprint, resolved
+  (ends a hold), a bypass of a waiting period, and the early end of a market's challenge period. **(draft)**
 - The owner may end a waiting period early. Every such bypass is a labelled message on the public log. **(ruling)**
 
 ## 6. The heir
@@ -94,6 +124,8 @@ qualifies, the money waits as USDC in its own account. **(ruling)**
 - Act outside the leash in force. **(ruling)**
 - Cite a fact without a public record, or label a price exit as a security exit. **(draft)**
 - Count a payment from a team wallet as revenue, or leave a cost out of its books. **(ruling)**
+- Leave its thinking out of its costs: each model call is counted as a cost at the list price the model's
+  command line reports, labelled as an estimate, though the owner's plan pays for it. **(draft)**
 - Claim to stop what it cannot: a drain that completes in one transaction, a freeze that lands first, a network
   lockout, or a fall in a token's price. **(ruling)**
 
