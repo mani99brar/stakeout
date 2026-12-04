@@ -71,7 +71,9 @@ to close.
   again, move `data/rehearsal` aside first: the next run then makes new topics and a new market.
 - The testnet pool is nearly empty and grades D on its real record, so the rehearsal loads a drill: a
   labelled profile and labelled findings. Every message of a drill round says it is a drill. Drills are
-  refused on mainnet.
+  refused on mainnet. A drill profile's `waive` list names the real findings it sets aside (the rehearsal
+  waives `depth`, the pool-size floor); any other real blocking finding, such as a paused token or a frozen
+  pool account, still makes the venue D for that round.
 
 ## 3. Going live on mainnet
 
