@@ -176,7 +176,7 @@ export async function profileExternal(slug: string, llama: DefiLlama, thresholds
     ...(recoveryOpen.length ? { needsJudging: recoveryOpen } : {}),
     nearLine: !blocking && nearCutOff(weighted, thresholds),
     current: !hacksDown,
-    ...(hacksDown ? { notCurrent: ['source defillama-hacks'] } : {}),
+    ...(hacksDown ? { notCurrent: ['source defillama-hacks'], staleScores: ['security', 'sentiment'] as (keyof Scores)[] } : {}),
     basis,
     estimates: { tvlUsd: Math.round(tvl), ...(c7 != null ? { change7dPct: Math.round(c7 * 10) / 10 } : {}) },
     sourcesDown: hacksDown ? ['defillama-hacks'] : [],

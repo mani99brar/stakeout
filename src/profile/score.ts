@@ -52,6 +52,11 @@ export interface GradedProfile extends RiskProfile {
    */
   current?: boolean;
   notCurrent?: string[]; // what could not be read, in plain words
+  /**
+   * Which of the four scores depend on an input in `notCurrent`. The others were worked out from
+   * inputs that were read, and stand as measured. Present whenever `current` is false.
+   */
+  staleScores?: (keyof Scores)[];
   held?: HeldInput[]; // inputs standing in from an earlier read, each within its stated keep time
   basis: ScoreLine[];
   estimates: {
@@ -945,6 +950,51 @@ function talk(f: VenueFacts): Finding {
   };
 }
 
+// ---------- what a missing input touches ----------
+
+const SCORE_KEYS: (keyof Scores)[] = ['security', 'price', 'profit', 'sentiment'];
+
+// Each kind of on-chain or exchange read that can fail, by the start of its gap note, and the scores
+// it feeds. A gap of a kind not listed here is taken to touch all four.
+const GAP_FEEDS: [string, (keyof Scores)[]][] = [
+  ['contract ', ['security']],
+  ['proxy slot of ', ['security']],
+  ['multisig check of ', ['security']],
+  ['factory owner', ['security']],
+  ['redemption rate of ', ['security']],
+  ['price history of ', ['security', 'price', 'sentiment']],
+  ['live pool state of ', ['security', 'price', 'profit']],
+  ['volume history of ', ['security', 'profit', 'sentiment']],
+  ['fee counters of ', ['profit']],
+];
+
+// Sources of public talk and records, by name, and the scores they feed. A news feed not listed
+// here moves sentiment only.
+const SOURCE_FEEDS: Record<string, (keyof Scores)[]> = {
+  'defillama-hacks': ['security', 'sentiment'],
+  'defillama-protocols': ['security', 'sentiment'],
+  'hedera-status': ['security', 'sentiment'],
+  'hedera-maintenance': ['security', 'sentiment'],
+};
+
+/**
+ * The scores that rest on an input this read could not get. A news feed that is down leaves the
+ * security, price and profit scores as measured; only sentiment is in doubt.
+ */
+export function staleScores(f: VenueFacts): (keyof Scores)[] {
+  const out = new Set<keyof Scores>();
+  for (const gap of f.gaps) {
+    const hit = GAP_FEEDS.find(([start]) => gap.startsWith(start));
+    for (const k of hit ? hit[1] : SCORE_KEYS) out.add(k);
+  }
+  for (const name of f.talk.sourcesDown) for (const k of SOURCE_FEEDS[name] ?? ['sentiment']) out.add(k);
+  if (f.tokens.some((t) => t.refPriceUnread)) {
+    out.add('security');
+    out.add('price');
+  }
+  return SCORE_KEYS.filter((k) => out.has(k));
+}
+
 // ---------- putting it together ----------
 
 function uniqueProtocols(f: VenueFacts): LlamaProtocol[] {
@@ -1081,7 +1131,7 @@ export function scoreVenue(f: VenueFacts, thresholds: Thresholds): GradedProfile
     ...(needsJudging.length ? { needsJudging } : {}),
     nearLine,
     current: notCurrent.length === 0,
-    ...(notCurrent.length ? { notCurrent } : {}),
+    ...(notCurrent.length ? { notCurrent, staleScores: staleScores(f) } : {}),
     ...(held.length ? { held } : {}),
     basis,
     estimates: {

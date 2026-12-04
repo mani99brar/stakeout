@@ -206,6 +206,20 @@ describe('an input that could not be read', () => {
     expect(noRef.notCurrent).toEqual(['the outside reference price of USDC']);
   });
 
+  it('names which of the four scores rest on what is missing', () => {
+    expect(scoreVenue(healthyPool(), T).staleScores).toBeUndefined();
+    // A news feed feeds sentiment only.
+    expect(scoreVenue(healthyPool({ talk: quietTalk({ sourcesDown: ['rekt-news'] }) }), T).staleScores).toEqual(['sentiment']);
+    // The hacks list feeds the history finding (security) and sentiment.
+    expect(scoreVenue(healthyPool({ talk: quietTalk({ sourcesDown: ['defillama-hacks'] }) }), T).staleScores).toEqual(['security', 'sentiment']);
+    expect(scoreVenue(healthyPool({ gaps: ['fee counters of 0.0.3964804 (HTTP 503)'] }), T).staleScores).toEqual(['profit']);
+    expect(scoreVenue(healthyPool({ gaps: ['volume history of 0.0.3964804 (HTTP 503)'] }), T).staleScores).toEqual(['security', 'profit', 'sentiment']);
+    expect(scoreVenue(healthyPool({ gaps: ['contract 0.0.3964804 (HTTP 503)'] }), T).staleScores).toEqual(['security']);
+    expect(scoreVenue(healthyPool({ tokens: [usdc({ refPrice: undefined as unknown as never, refPriceUnread: true }), whbar()] }), T).staleScores).toEqual(['security', 'price']);
+    // A gap of a kind not known here is taken to touch all four.
+    expect(scoreVenue(healthyPool({ gaps: ['something new (HTTP 503)'] }), T).staleScores).toEqual(['security', 'price', 'profit', 'sentiment']);
+  });
+
   it('stays current on an input held from an earlier read, and says which', () => {
     const held = [{ what: 'the pool\'s daily volume and liquidity (read 42 minutes ago)', readAt: '2026-12-03T11:18:00.000Z', why: 'HTTP 503' }];
     const p = scoreVenue(healthyPool({ held }), T);
