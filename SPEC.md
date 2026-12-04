@@ -85,6 +85,12 @@ These rules hold wherever two parts meet. Each part is tested against them.
    kept under `brains/<hash>/`; `brains/ACTIVE` names the live one. The live model call, the grading and a
    ghost run are all built from a version by the same code, so an heir is trialled on exactly what would run.
    Only the quick check's model is outside it, a setting. Every call names its version and its model.
+   The agent drafts the next version itself at the hourly pass, at most once a day, while a leash that is not
+   exit-only is in force, once six of the live version's own calls newer than its last draft's record are
+   scored (each an hour on, against the same position left alone; a rule's or a ghost's call is not in the
+   record, and a drill round's call only on a test network, marked as a drill), or at once on the owner's
+   `draft-heir` order. A kept draft is announced on the log, tried as a ghost, and takes the seat only through
+   the handover.
 3. **HBAR.** `HBAR` means the native coin in actions, holdings and receipts. A pool pairs the wrapped token.
    Code that matches a holding to a pool treats the two as one asset. The loss stop sells HBAR and any other
    moving token the book holds as capital.

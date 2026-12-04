@@ -1,0 +1,280 @@
+// The agent drafts its own heir: at the hourly pass, after a day, from enough scored calls of the live
+// version; at once on the owner's public order; never twice on the same record; never in a dry run.
+import { describe, expect, it } from 'vitest';
+import { Agent } from '../../src/app/agent.js';
+import { bigJson } from '../../src/app/local.js';
+import { readGovernance } from '../../src/log/standing.js';
+import type { ClaudeAnswer, ClaudeAsk } from '../../src/heir/claude.js';
+import { BrainStore } from '../../src/heir/store.js';
+import type { Book } from '../../src/score/book.js';
+import type { Call, LogMessage } from '../../src/types.js';
+import { ENTER, type Harness, makeHarness } from './harness.js';
+
+const HOUR = 3_600_000;
+
+/** The writer's model, as the CLI answers: a changed set of thresholds and a reason. */
+function writer(h: () => Harness, opts: { fail?: boolean } = {}) {
+  const asked: ClaudeAsk[] = [];
+  const ask = async (a: ClaudeAsk): Promise<ClaudeAnswer> => {
+    asked.push(a);
+    if (opts.fail) throw new Error('the claude tool gave no answer within 300000 ms');
+    const live = new BrainStore(h().parts.brainsDir).active();
+    return {
+      output: {
+        promptTemplate: live.promptTemplate,
+        thresholds: { ...live.thresholds, unsureBand: live.thresholds.unsureBand + 1 },
+        why: 'Exits on quiet signals cost fees; a wider unsure band asks a market before leaving.',
+      },
+      models: [live.model],
+      durationMs: 42_000,
+      costUsd: 0.37,
+    };
+  };
+  return { asked, ask };
+}
+
+/**
+ * Puts calls of the live version on the log as the agent's own, with the books the agent keeps at each, at
+ * the time of the round just run (the price series has a point there). STAY calls hold 100 WHBAR; a LEAVE
+ * sold them for USDC. Prices in the harness do not move, so every STAY scores right and every LEAVE is a
+ * false alarm, an hour on.
+ */
+async function seedCalls(h: Harness, at: string, words: Call['word'][]): Promise<number[]> {
+  const live = new BrainStore(h.parts.brainsDir).active();
+  const held: Book = { placements: [{ kind: 'holding', venueId: h.venueId, holdings: [{ token: h.whbar, amount: 10_000_000_000n }] }], idle: [] };
+  const sold: Book = { placements: [], idle: [{ token: h.usdc, amount: 4_900_000n }] };
+  const seqs: number[] = [];
+  const have = (await h.calls()).reduce((max, c) => Math.max(max, c.seq), 0);
+  for (const [i, word] of words.entries()) {
+    const seq = have + i + 1;
+    const call: Call = {
+      seq,
+      at,
+      venueId: h.venueId,
+      word,
+      reason: `${word}, for the record`,
+      kind: 'security',
+      evidence: [],
+      decidedBy: { by: 'model', ...live.config },
+      policyHash: 'sha256:policy',
+      leashVersion: 1,
+    };
+    await h.log.publish({ v: 1, type: 'call', call });
+    const state = h.agent.state;
+    state.heirBooks = [
+      ...(state.heirBooks ?? []),
+      word === 'STAY'
+        ? { seq, at, venueId: h.venueId, kind: 'stay', before: bigJson(held), costUsd: 0.1 }
+        : { seq, at, venueId: h.venueId, kind: 'exit', before: bigJson(held), after: bigJson(sold), costUsd: 0.05 },
+    ];
+    seqs.push(seq);
+  }
+  h.agent.save();
+  return seqs;
+}
+
+async function drafts(h: Harness): Promise<Extract<LogMessage, { type: 'heir-candidate' }>[]> {
+  return (await h.log.read('calls')).flatMap((e) => (e.msg.type === 'heir-candidate' ? [e.msg] : []));
+}
+
+/** One round, then the clock to just past the next hourly pass. */
+async function hourOn(h: Harness): Promise<string[]> {
+  const r = await h.round();
+  h.advance(HOUR);
+  return r.notes;
+}
+
+describe('the agent drafts its own heir', () => {
+  it('waits a day and for six scored calls, then drafts once, keeps it, says so, books its cost and starts its trial', async () => {
+    let h!: Harness;
+    const w = writer(() => h);
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
+    const first = await h.round(); // the first hourly pass: the agent begins keeping drafts now
+    await seedCalls(h, first.at, ['STAY', 'STAY', 'STAY', 'STAY', 'LEAVE']);
+    h.advance(HOUR);
+    for (let i = 0; i < 23; i++) await hourOn(h); // a day of hourly passes: five scored, and not a day yet
+    expect(w.asked).toHaveLength(0);
+    const late = await h.round(); // a day on, but only five calls are scored
+    expect(w.asked).toHaveLength(0);
+
+    await seedCalls(h, late.at, ['STAY']);
+    h.advance(HOUR);
+    const notes = await hourOn(h); // the sixth is scored: the draft is due
+    expect(w.asked).toHaveLength(1);
+    expect(w.asked[0]!.prompt).toContain('6 calls');
+    expect(w.asked[0]!.prompt).toContain('1 false alarms');
+
+    const [draft] = await drafts(h);
+    const store = new BrainStore(h.parts.brainsDir);
+    const kept = store.list().find((hash) => hash !== store.activeHash())!;
+    expect(draft).toMatchObject({
+      parent: store.active().config,
+      hash: kept,
+      parentHash: store.activeHash(),
+      changed: ['thresholds'],
+      record: { scored: 6, misses: 0, falseAlarms: 1, leftOut: 0 },
+    });
+    expect(store.get(kept).meta).toMatchObject({ parent: store.activeHash(), writtenBy: 'the agent' });
+    expect(draft!.version).toEqual(store.get(kept).config);
+    // Its cost is in the books as an estimate on the owner's plan.
+    const lines = h.parts.books!.all();
+    expect(lines.some((l) => l.side === 'disclosed' && l.usd === 0.37 && /heir's writer/.test(l.note ?? ''))).toBe(true);
+    // The existing step picks the draft up at the same pass.
+    expect(notes.some((n) => n.includes(`ghost run`) && n.includes(kept.slice(0, 12)))).toBe(true);
+    expect(h.agent.heir.phase).toBe('ghost');
+  });
+
+  it('does not ask again after a failed draft, not across a restart, and not after a day on the same record', async () => {
+    let h!: Harness;
+    const w = writer(() => h, { fail: true });
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
+    const first = await h.round();
+    await seedCalls(h, first.at, ['STAY', 'STAY', 'STAY', 'STAY', 'STAY', 'LEAVE']);
+    h.advance(HOUR);
+    for (let i = 0; i < 24; i++) await hourOn(h);
+    expect(w.asked).toHaveLength(1);
+    expect(h.lines.some((l) => l.includes('no draft this time'))).toBe(true);
+    expect(await drafts(h)).toEqual([]);
+
+    h.restart();
+    for (let i = 0; i < 26; i++) await hourOn(h); // another day: the record has not changed
+    expect(w.asked).toHaveLength(1);
+
+    // One more scored call makes it a new record, and a day has passed, but six newer calls are needed.
+    const r = await h.round();
+    await seedCalls(h, r.at, ['STAY']);
+    h.advance(HOUR);
+    await hourOn(h);
+    await hourOn(h);
+    expect(w.asked).toHaveLength(1);
+    // Six scored calls newer than the last attempt's record: it is asked again.
+    const r2 = await h.round();
+    await seedCalls(h, r2.at, ['STAY', 'STAY', 'STAY', 'STAY', 'STAY']);
+    h.advance(HOUR);
+    await hourOn(h);
+    await hourOn(h);
+    expect(w.asked).toHaveLength(2);
+  });
+
+  it('drafts nothing under an exit-only leash, and refuses an order there with the reason, once', async () => {
+    let h!: Harness;
+    const w = writer(() => h);
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash({ exitOnly: true });
+    const first = await h.round();
+    await seedCalls(h, first.at, ['STAY', 'STAY', 'STAY', 'STAY', 'STAY', 'LEAVE']);
+    h.advance(HOUR);
+    for (let i = 0; i < 25; i++) await hourOn(h); // a day on, six scored calls, one false alarm
+    expect(w.asked).toHaveLength(0);
+    await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: 'draft one now', at: h.now().toISOString() });
+    h.advance(1000);
+    const notes = await hourOn(h);
+    expect(notes.find((n) => n.includes('order to draft'))).toMatch(/refused: the leash is exit-only/);
+    const from = h.lines.length;
+    for (let i = 0; i < 2; i++) await hourOn(h);
+    expect(h.lines.slice(from).filter((l) => l.includes('order to draft'))).toEqual([]);
+    expect(w.asked).toHaveLength(0);
+  });
+
+  it("drafts at once on the owner's order, applies each order once, and keeps that across a restart", async () => {
+    let h!: Harness;
+    const w = writer(() => h);
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
+    const first = await h.round();
+    await seedCalls(h, first.at, ['LEAVE']); // one scored call, far below the count
+    h.advance(HOUR);
+    await hourOn(h);
+    expect(w.asked).toHaveLength(0);
+
+    const order = await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: 'draft one now', at: h.now().toISOString() });
+    h.advance(1000);
+    await hourOn(h);
+    expect(w.asked).toHaveLength(1);
+    expect((await drafts(h))[0]).toMatchObject({ order: order.sequenceNumber, record: { scored: 1, falseAlarms: 1 } });
+
+    // Applied once: a restart and more passes do not apply it again, nor do they draft by themselves. The
+    // order is marked applied on disk, so it does not even wait for the trial now under way.
+    h.restart();
+    expect(h.agent.state.ownDrafts?.ordersThrough).toBe(order.sequenceNumber);
+    const from = h.lines.length;
+    for (let i = 0; i < 3; i++) await hourOn(h);
+    expect(w.asked).toHaveLength(1);
+    expect(h.lines.slice(from).filter((l) => l.includes('order to draft'))).toEqual([]);
+  });
+
+  it('refuses an order when none of the live version’s calls is scored, says why, and does not apply it later', async () => {
+    let h!: Harness;
+    const w = writer(() => h);
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
+    await h.round(); // the first hourly pass
+    h.advance(50 * 60_000);
+    const later = await h.round(); // not an hourly pass
+    await seedCalls(h, later.at, ['LEAVE']); // said now: its hour has not passed at the next pass
+    await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: 'draft one now', at: h.now().toISOString() });
+    h.advance(10 * 60_000);
+    const notes = await hourOn(h);
+    expect(w.asked).toHaveLength(0);
+    expect(notes.find((n) => n.includes("order to draft"))).toMatch(/refused: none of the live version's calls is scored yet \(1 waiting/);
+    for (let i = 0; i < 2; i++) await hourOn(h); // the call is scored now; the refused order stays spent
+    expect(w.asked).toHaveLength(0);
+  });
+
+  it('drafts nothing in a dry run, an order on the log notwithstanding', async () => {
+    let h!: Harness;
+    const w = writer(() => h);
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
+    const first = await h.round();
+    await seedCalls(h, first.at, ['STAY', 'STAY', 'STAY', 'STAY', 'STAY', 'LEAVE']);
+    h.advance(HOUR);
+    await hourOn(h); // the calls are scored now
+    expect(w.asked).toHaveLength(0);
+    await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: 'draft one now', at: h.now().toISOString() });
+    h.advance(1000);
+    // A dry run on the same disk and log, given the live agent's memory: a draft would be due on both counts.
+    const dry = new Agent({ ...h.parts, dryRun: true });
+    dry.state = structuredClone(h.agent.state);
+    await dry.round();
+    const gov = await readGovernance(h.parts.log!, h.parts.roles!, h.parts.challengePeriodMs);
+    expect(gov.ownerNotes.some((n) => n.what === 'draft-heir')).toBe(true);
+    await dry.heir.draftNext({ at: h.now().toISOString(), gov, adapters: [], states: [], refs: [] } as never);
+    expect(w.asked).toHaveLength(0);
+    expect(await drafts(h)).toEqual([]);
+    // The same moment, run for real, drafts.
+    await h.round();
+    expect(w.asked).toHaveLength(1);
+  });
+});
+
+describe('the books the record is scored from', () => {
+  it("keeps the book at the model's STAY on placed money and at its exit, and none in a round that keeps none", async () => {
+    const h = makeHarness({ usdc: 40_000_000n, features: ['heir'] });
+    await h.signLeash();
+    h.drill('B');
+    h.model(ENTER);
+    await h.round();
+    expect(h.position().open).toBe(true);
+    expect(h.agent.state.heirBooks ?? []).toEqual([]); // an entry keeps none
+
+    h.advance(HOUR);
+    h.drill('B');
+    h.model({ reason: 'Nothing unusual is on record.' });
+    await h.round();
+    const stay = (await h.calls()).at(-1)!;
+    expect(stay.word).toBe('STAY');
+    expect(h.agent.state.heirBooks).toMatchObject([{ seq: stay.seq, kind: 'stay', venueId: h.venueId }]);
+
+    h.advance(HOUR);
+    h.drill('B', [{ summary: 'the pool was drained' }]);
+    h.model({ word: 'LEAVE', reason: 'A record shows the pool being drained.' });
+    await h.round();
+    const leave = (await h.calls()).find((c) => c.word === 'LEAVE')!;
+    expect(h.position().open).toBe(false);
+    expect(h.agent.state.heirBooks?.at(-1)).toMatchObject({ seq: leave.seq, kind: 'exit', venueId: h.venueId });
+    expect(h.agent.state.heirBooks?.at(-1)?.after).toBeDefined();
+  });
+});

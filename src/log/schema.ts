@@ -195,9 +195,23 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({
     v,
     type: z.literal('approval'),
-    what: z.enum(['step-up', 're-arm', 'drill', 'exit-only', 'resolved']),
+    what: z.enum(['step-up', 're-arm', 'drill', 'exit-only', 'resolved', 'draft-heir']),
     note: text,
     at: isoTime,
+  }),
+  z.strictObject({
+    v,
+    type: z.literal('heir-candidate'),
+    version: BrainConfigSchema,
+    parent: BrainConfigSchema,
+    why: text,
+    record: z.strictObject({ from: isoTime, to: isoTime, scored: wholeNumber, misses: wholeNumber, falseAlarms: wholeNumber, leftOut: wholeNumber }),
+    order: wholeNumber.optional(),
+    at: isoTime,
+    hash: z.string().regex(/^[0-9a-f]{64}$/),
+    parentHash: z.string().regex(/^[0-9a-f]{64}$/),
+    changed: z.array(z.enum(['prompt', 'thresholds', 'model'])).max(3),
+    drill,
   }),
 ]);
 
@@ -249,6 +263,7 @@ export const TOPIC_OF: Record<LogMessage['type'], TopicName> = {
   answer: 'calls',
   handover: 'calls',
   'ghost-call': 'calls',
+  'heir-candidate': 'calls',
   profile: 'calls',
   incident: 'calls',
   config: 'calls',

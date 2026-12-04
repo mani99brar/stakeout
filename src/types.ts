@@ -296,7 +296,35 @@ export type LogMessage =
   | { v: 1; type: 'books'; hash: string; totals: BooksSnapshot['totals']; capital: BooksSnapshot['capital']; at: string; statement?: string; drill?: boolean }
   | { v: 1; type: 'incident'; what: string; at: string; evidence: Evidence[]; drill?: boolean } // the agent reporting on itself
   | { v: 1; type: 'config'; what: 'prompt' | 'model' | 'thresholds'; hash: string; at: string }
-  | { v: 1; type: 'approval'; what: 'step-up' | 're-arm' | 'drill' | 'exit-only' | 'resolved'; note: string; at: string };
+  | { v: 1; type: 'approval'; what: 'step-up' | 're-arm' | 'drill' | 'exit-only' | 'resolved' | 'draft-heir'; note: string; at: string }
+  // The agent drafted a new version of its judgement from its own record and kept it. The draft moves nothing;
+  // it is tried as a ghost next and can take the seat only through a public handover. `order` is the sequence
+  // number of the owner's order that asked for it, when one did. `hash` is the candidate's hash in the version
+  // store, `parentHash` the live version's, and `changed` the parts the draft changed.
+  | {
+      v: 1;
+      type: 'heir-candidate';
+      version: BrainConfig;
+      parent: BrainConfig;
+      why: string;
+      record: CandidateRecord;
+      order?: number;
+      at: string;
+      hash: string;
+      parentHash: string;
+      changed: ('prompt' | 'thresholds' | 'model')[];
+      drill?: boolean;
+    };
+
+/** What the record a draft was written from held, in counts. */
+export interface CandidateRecord {
+  from: string;
+  to: string;
+  scored: number; // the live version's own calls that were scored
+  misses: number;
+  falseAlarms: number;
+  leftOut: number; // its calls the record could not score
+}
 
 export interface PublicLog {
   publish(msg: LogMessage, opts?: { deadlineMs?: number }): Promise<LogRef>;

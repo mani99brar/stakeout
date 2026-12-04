@@ -109,6 +109,18 @@ export function sampleMessages(at: string, closesAt: string): LogMessage[] {
     { v: 1, type: 'question', question: sampleQuestion(at, closesAt) },
     { v: 1, type: 'answer', questionId: 'rehearsal-question-1', answer: 'no', evidence: EVIDENCE, at },
     { v: 1, type: 'ghost-call', runId: 'rehearsal-ghost-run-1', version: BRAIN_B, call: sampleCall(at, { seq: 1, reason: 'Rehearsal: the candidate version agrees.' }) },
+    {
+      v: 1,
+      type: 'heir-candidate',
+      version: BRAIN_B,
+      parent: BRAIN_A,
+      why: 'Rehearsal: a draft that weighs liquidity leaving a pool more heavily.',
+      record: { from: at, to: at, scored: 6, misses: 1, falseAlarms: 1, leftOut: 2 },
+      at,
+      hash: 'b'.repeat(64),
+      parentHash: 'a'.repeat(64),
+      changed: ['thresholds'],
+    },
     { v: 1, type: 'handover', handover: sampleHandover(at) },
     { v: 1, type: 'incident', what: 'Rehearsal: a call reached the log late.', at, evidence: EVIDENCE },
   ];

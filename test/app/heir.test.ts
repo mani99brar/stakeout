@@ -40,6 +40,8 @@ describe('an heir on trial', () => {
     const third = await h.round();
     const outcome = third.notes.filter((n) => n.startsWith('heir:')).join('\n');
     expect(outcome).toMatch(/dropped|proposed|settling/);
+    // The case the live version decided on a held pool is valued along the price record and scored.
+    expect(outcome).toMatch(/1 case\(s\) scored/);
     // Whatever the comparison said, the live version is still the live one.
     expect(new BrainStore(h.parts.brainsDir).activeHash()).toBe(live.hash);
   });

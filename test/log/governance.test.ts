@@ -181,6 +181,18 @@ describe('cuts', () => {
     expect(state.ignored).toHaveLength(2);
   });
 
+  it("the owner's order to draft an heir is recorded and changes no leash, an exit-only one included", () => {
+    const topic = started();
+    topic.approval(OWNER, 'exit-only', T0 + MINUTE);
+    const order = topic.approval(OWNER, 'draft-heir', T0 + 2 * MINUTE);
+    topic.approval(STRANGER, 'draft-heir', T0 + 3 * MINUTE);
+    const state = reduceGovernance(topic.entries, config(T0 + HOUR));
+    expect(state.leash?.leash.exitOnly).toBe(true);
+    expect(state.leash?.via).toBe('exit-only');
+    expect(state.ownerNotes.filter((n) => n.what === 'draft-heir').map((n) => n.ref)).toEqual([order]);
+    expect(state.ignored.map((i) => i.why)).toEqual(['only the owner sends orders']);
+  });
+
   it('a leash that sets exit-only and raises a limit only flips the switch', () => {
     const topic = started();
     topic.leash(AGENT, leash({ version: 2, exitOnly: true, maxTotalUsd: 1_000_000 }), T0 + MINUTE);

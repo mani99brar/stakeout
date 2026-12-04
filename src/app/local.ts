@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SteadyGrade } from '../profile/steady.js';
-import type { LogRef, Signal } from '../types.js';
+import type { CandidateRecord, LogRef, Signal } from '../types.js';
 
 export interface LocalState {
   // The loss stop's measure: the book's dollar value when the leash now in force was armed.
@@ -50,6 +50,24 @@ export interface LocalState {
   waitingSignals?: Signal[];
   // The last look of the watchers that compare two looks, so that a restart loses no change.
   baselines?: WatchBaselines;
+  // The books kept at the model's own calls (an exit's before and after, a STAY's before), so the heir's record
+  // can score each call once its time has passed. Books as JSON with bigints as strings; the newest few hundred.
+  heirBooks?: { seq: number; at: string; venueId: string; kind: 'exit' | 'stay'; before: string; after?: string; costUsd: number }[];
+  // The agent's own drafts of an heir. `since`: when it began keeping this; owner's orders older than that are
+  // not applied. `lastAt` and `lastRecord`: the last attempt and the record it was made from, written before
+  // the writer is asked, so a failed or interrupted draft is never retried on the same record. `throughSeq`: the
+  // newest scored call that attempt saw; a draft of its own needs enough scored calls newer than it. `ordersThrough`:
+  // the last owner's order on the log already applied. `unannounced`: a kept draft whose message is not on the
+  // log yet; it is not tried until it is.
+  ownDrafts?: {
+    since: string;
+    lastAt?: string;
+    lastRecord?: string;
+    throughSeq?: number;
+    ordersThrough?: number;
+    last?: { at: string; ok: boolean; why: string; hash?: string };
+    unannounced?: { hash: string; why: string; record: CandidateRecord; order?: number; changed?: ('prompt' | 'thresholds' | 'model')[] };
+  };
 }
 
 /** What the watchers that compare two looks saw last. Amounts are strings of the token's smallest unit. */

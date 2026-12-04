@@ -3,6 +3,7 @@
 // at the network's edge (the mirror node, the consensus service, the relay, the model's CLI).
 import type { Feature, Network } from '../config.js';
 import type { BrainOptions } from '../brain/claude-brain.js';
+import type { AskClaude } from '../heir/claude.js';
 import type { Books } from '../log/books.js';
 import type { HcsLog } from '../log/hcs-log.js';
 import type { Mirror as LogMirror } from '../log/mirror.js';
@@ -63,6 +64,8 @@ export interface Parts {
   logTxIds: string[];
   drillFile: string | null; // test networks only
   tune: Tuning;
+  /** How the heir's writer asks its model. Default: the `claude` tool, with the brain's login settings. */
+  heirAsk?: AskClaude;
   now: () => Date;
   say: (line: string) => void; // the operator's own log; never a secret
 }

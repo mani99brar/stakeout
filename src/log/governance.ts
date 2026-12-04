@@ -109,7 +109,7 @@ export interface GovernanceState {
   answers: AnswerInForce[];
   handovers: HandoverInForce[]; // oldest first; the last one names the version in the seat
   policy: { hash: string; since: string; ref: LogRef } | null; // the owner's latest policy fingerprint
-  ownerNotes: { what: 'step-up' | 'drill' | 'resolved'; note: string; ref: LogRef }[]; // recorded, change nothing here
+  ownerNotes: { what: 'step-up' | 'drill' | 'resolved' | 'draft-heir'; note: string; ref: LogRef }[]; // recorded, change nothing here
   ghostRunBypasses: { proposalId: string; note: string; ref: LogRef }[]; // recorded for the heir process
   ignored: IgnoredMessage[];
   nextChangeAt: string | null; // when the next waiting proposal comes into force if nobody objects
@@ -327,8 +327,9 @@ export function reduceGovernance(entries: readonly GovernanceEntry[], config: Go
 
       case 'approval': {
         if (payer !== config.owner) return ignore(entry, 'only the owner sends orders', msg.type);
-        // 'resolved' tells the agent that a send it could not account for was looked at; it changes no leash.
-        if (msg.what === 'step-up' || msg.what === 'drill' || msg.what === 'resolved') {
+        // 'resolved' tells the agent that a send it could not account for was looked at; 'draft-heir' asks it to
+        // draft the next version of its judgement now. Neither changes the leash.
+        if (msg.what === 'step-up' || msg.what === 'drill' || msg.what === 'resolved' || msg.what === 'draft-heir') {
           ownerNotes.push({ what: msg.what, note: msg.note, ref: entry.ref });
           return;
         }

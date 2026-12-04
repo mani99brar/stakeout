@@ -99,6 +99,8 @@ function outcomeLine(o: CallOutcome): Record<string, unknown> {
     kind: o.call.kind,
     reason: o.call.reason,
     whatHappened: o.note,
+    ...(o.call.drill === true ? { drill: true } : {}),
+    ...(o.evidence && o.evidence.length > 0 ? { evidence: o.evidence.map((e) => e.url) } : {}),
   };
 }
 
@@ -144,6 +146,8 @@ export function writerPrompt(opts: Pick<WriteOptions, 'parent' | 'record' | 'pol
     'How to work:',
     '- A miss means it stayed and the venue then lost money. A false alarm means it left and nothing happened.',
     '  Both cost money; a false alarm also costs the owner\'s trust.',
+    '- A line marked "drill" was made on a test network in a labelled rehearsal: it answered a planted finding,',
+    '  not a real event, and its result was scored on real prices. Weigh it as such.',
     '- Find what the misses have in common that the template or thresholds failed to weigh, and what the false',
     '  alarms have in common that they overweighed. Change as little as fixes that. Keep what works.',
     '- Do not write rules that only fit one past event by name or date; write what generalises.',

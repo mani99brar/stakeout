@@ -325,7 +325,10 @@ contract and as a labelled bypass on the log; the agent publishes the answer onl
 what is in force and signs nothing (it still loads your key; `scripts/log-state.ts` reads the same with
 no key). `bypass <proposal id> "why"` lets a waiting proposal of the agent
 through before its challenge period ends, and `end-ghost-run <run id> "why"` ends an heir's ghost run
-early.
+early. `draft-heir "why"` has the agent draft its heir at its next hourly pass, without the day's wait or
+the count of scored calls; each order is applied once, and refused with a note, not kept for later, when it
+cannot be acted on (no leash, exit-only, a trial under way, an untried draft, or no scored call yet). The
+draft only goes on trial.
 
 ## 4. Settings
 
@@ -395,5 +398,8 @@ Claude plan nothing is billed per call.
 - A costly false alarm is known from the agent's own files; a fresh data folder loses the older ones.
 - Moving tokens other than HBAR that sit idle in the account (not as a held-token venue) are not in the
   book's value, so the loss stop does not measure them, though its sale sells them.
-- Not run live yet: a Kleros "broke" ruling cutting the leash, the `resolved` and `end-market` orders, and a
-  held token's buy and sale (the testnet rehearsal of it ran, but the model kept the money out).
+- Not run live yet: a Kleros "broke" ruling cutting the leash, the `resolved`, `end-market` and `draft-heir`
+  orders, the agent drafting its own heir, and a held token's buy and sale (the testnet rehearsal of it ran,
+  but the model kept the money out).
+- The heir's record scores STAY and exits only: an entry is left out (the book after it is not kept), and
+  pool fees are not counted in it (the price record holds no fee counters).
