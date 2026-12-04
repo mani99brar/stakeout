@@ -328,7 +328,7 @@ export class Upkeep {
     }
     // A court's ruling that the agent broke the promise of a request already in force: the log's own rules
     // only act on a ruling while a request is challenged, so these are read from the governance topic here.
-    for (const r of await this.courtRulings()) {
+    for (const r of (await this.courtRulings()) ?? []) {
       if (r.outcome !== 'broke') continue;
       if (armedSince !== 'draft' && Date.parse(r.ref.consensusAt) < Date.parse(armedSince)) continue;
       await this.shorten(s, `ruling:${r.proposalId}`, afterGuiltyRuling(s.leash), `the court ruled that the agent broke the promise of ${r.proposalId} (dispute ${r.disputeId})`);
@@ -337,7 +337,7 @@ export class Upkeep {
   }
 
   /** The court rulings on the governance topic about the agent's own requests. */
-  private async courtRulings(): Promise<ReturnType<typeof courtRulingsOnLog>> {
+  private async courtRulings(): Promise<ReturnType<typeof courtRulingsOnLog> | null> {
     const { parts } = this.agent;
     if (!parts.log || !parts.roles) return [];
     try {
@@ -345,7 +345,7 @@ export class Upkeep {
       return courtRulingsOnLog(await parts.log.read('approvals'), parts.roles.arbitrator).filter((r) => mine.has(r.proposalId));
     } catch (err) {
       this.agent.note(`court rulings could not be read: ${err instanceof Error ? err.message : String(err)}`);
-      return [];
+      return null;
     }
   }
 
@@ -418,12 +418,14 @@ export class Upkeep {
     await record.refresh(parts.log, parts.agentAccount);
     const gov = parts.roles ? await readGovernance(parts.log, parts.roles, parts.challengePeriodMs) : s.gov;
     const granted = gov.proposals.filter((p) => p.proposal.kind === 'leash' && p.state === 'in-force' && p.payer === parts.agentAccount && p.proposal.promise);
+    const rulings = await this.courtRulings();
     const blemishes: Blemish[] = [
       ...record.incidents.map((i) => incidentBlemish(i, i.ref)),
       ...gov.proposals.filter((p) => p.how === 'ruled-against' && p.decidedAt).map((p): Blemish => ({ at: p.decidedAt!, kind: 'guilty-ruling', ...(p.ruling ? { ref: p.ruling.ref } : {}) })),
-      ...(await this.courtRulings()).filter((r) => r.outcome === 'broke').map((r): Blemish => ({ at: r.ref.consensusAt, kind: 'guilty-ruling', ref: r.ref })),
+      ...(rulings ?? []).filter((r) => r.outcome === 'broke').map((r): Blemish => ({ at: r.ref.consensusAt, kind: 'guilty-ruling', ref: r.ref })),
       ...(state.falseAlarmCuts ?? []).map((c): Blemish => ({ at: c.ref.consensusAt, kind: 'costly-false-alarm', ref: c.ref })),
     ];
+    if (!rulings) this.agent.note('promises that rest on court rulings stay pending this hour: the rulings could not be read');
     const books: BooksRecord[] = (await parts.log.read('books')).flatMap((e) =>
       e.msg.type === 'books' && e.payer === parts.agentAccount ? [booksRecord(e.msg, e.ref, this.keptSnapshot(e.msg.hash))] : [],
     );
@@ -435,7 +437,7 @@ export class Upkeep {
         receipts: record.receipts,
         blemishes,
         // The false alarms are known from this agent's own files; a fresh data folder would not hold the older ones.
-        blemishesRead: state.falseAlarmCuts !== undefined || state.exits.length === 0 ? ['incident', 'guilty-ruling', 'costly-false-alarm'] : ['incident', 'guilty-ruling'],
+        blemishesRead: ['incident', ...(rulings ? (['guilty-ruling'] as const) : []), ...(state.falseAlarmCuts !== undefined || state.exits.length === 0 ? (['costly-false-alarm'] as const) : [])],
         books,
       });
       if (check.state === 'pending' && check.needsArbitrator) {

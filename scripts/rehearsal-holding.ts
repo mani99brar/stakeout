@@ -33,6 +33,16 @@ for (const name of ['STAKEOUT_TOPIC_CALLS', 'STAKEOUT_TOPIC_BOOKS', 'STAKEOUT_TO
   if (!process.env[name]) throw new Error(`${name} must name what the first story made: this story reuses it`);
 }
 const planOnly = process.argv.includes('--plan');
+// This story has no dry run: a flag it does not know (--dry-run among them) stops it before any key is read.
+{
+  const known = new Set(['--holding', '--plan', '--clear', '--done']);
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--clear' || a === '--done') i++;
+    else if (a.startsWith('--') && !known.has(a)) throw new Error(`the holding story does not know ${a}; it has no dry run. Nothing was read or sent.`);
+  }
+}
 const cfg = NETWORKS.testnet;
 const SAUCE = '0.0.1183558';
 const SAUCE_POOL = '0.0.2661057'; // SAUCE against WHBAR on SaucerSwap V2, testnet

@@ -2,7 +2,7 @@
 // could enter, both could sell. A lock file in the data folder, named for the network and the account,
 // stops a second process at start. A lock left by a process that died is taken over; one held by a live
 // process, or written on another machine, is refused.
-import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -43,22 +43,29 @@ export class KeyLock {
   static take(path: string, now: () => Date = () => new Date()): KeyLock {
     mkdirSync(dirname(path), { recursive: true });
     for (let attempt = 0; attempt < 2; attempt++) {
+      // Written in full to a file of this process's own first, then linked into place in one step: another
+      // process never sees the lock half written, and the link fails if a lock is already there.
+      const draft = `${path}.${process.pid}.${Date.now()}.tmp`;
       try {
-        const fd = openSync(path, 'wx');
-        try {
-          writeSync(fd, JSON.stringify({ pid: process.pid, host: hostname(), since: now().toISOString() } satisfies LockLine) + '\n');
-        } finally {
-          closeSync(fd);
-        }
+        writeFileSync(draft, JSON.stringify({ pid: process.pid, host: hostname(), since: now().toISOString() } satisfies LockLine) + '\n', { flag: 'wx' });
+        linkSync(draft, path);
         return new KeyLock(path);
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      } finally {
+        try {
+          unlinkSync(draft);
+        } catch {
+          // Never written.
+        }
       }
+      let text = '';
       let held: Partial<LockLine> = {};
       try {
-        held = JSON.parse(readFileSync(path, 'utf8')) as Partial<LockLine>;
+        text = readFileSync(path, 'utf8');
+        held = JSON.parse(text) as Partial<LockLine>;
       } catch {
-        // Unreadable: written half way by a process that died while writing it. Taken over below.
+        // Unreadable: left by an older version that wrote the lock in two steps and died between them. Taken over below.
       }
       if (typeof held.pid === 'number') {
         if (held.host !== undefined && held.host !== hostname()) {
@@ -69,9 +76,9 @@ export class KeyLock {
           throw new KeyLockRefused(`another agent (process ${held.pid}, since ${held.since}) already signs with this key; stop it first`);
         }
       }
-      // The process that held it is gone: take it over.
+      // The process that held it is gone: take it over, unless another process already did.
       try {
-        unlinkSync(path);
+        if (readFileSync(path, 'utf8') === text) unlinkSync(path);
       } catch {
         // Another process took it over first; the next attempt says so.
       }
