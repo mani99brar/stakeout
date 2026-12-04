@@ -364,6 +364,24 @@ describe('no loss stop', () => {
     expect(unlinked.why).toContain('without a link anyone can open');
   });
 
+  it('still breaks on the stop\'s own call for a caller that passes bare receipts and repeats each stop call as a dated record', () => {
+    // A caller may pass receipts with no link, and every loss-stop call again as a blemish dated at the call.
+    const bare = (r: ReceiptRecord): ReceiptRecord => ({ callSeq: r.callSeq, action: r.action, venueId: r.venueId, consensusAt: r.consensusAt });
+    const asBlemish = (c: ReturnType<typeof published>): Blemish => ({ at: c.ref.consensusAt, kind: 'loss-stop' });
+    const real = published(9, 'LEAVE', at('11:00'), { decidedBy: { by: 'rule', rule: 'loss-stop' } });
+    const receipts = [bare(receipt(9, 'exit', '2026-12-04T11:00:05Z')), bare(receipt(9, 'swap', '2026-12-04T11:00:20Z'))];
+    const fired = checkPromise(renderPromise(p), { readThrough: at('11:05'), startAt: START, calls: [real], receipts, blemishes: [asBlemish(real)], books: [] });
+    expect(fired).toMatchObject({ state: 'broken', needsArbitrator: false });
+    expect(fired.references).toEqual([expect.objectContaining({ record: 'call', sequenceNumber: 9 })]);
+    // The same for a rehearsal breaks nothing, at any time.
+    const drill = published(9, 'LEAVE', at('11:00'), { decidedBy: { by: 'rule', rule: 'loss-stop' }, drill: true });
+    for (const readThrough of [at('11:05'), settled, at('18:00')]) {
+      const rehearsed = checkPromise(renderPromise(p), { readThrough, startAt: START, calls: [drill], receipts, blemishes: [asBlemish(drill)], books: [] });
+      expect(rehearsed.state).not.toBe('broken');
+      expect(rehearsed.needsArbitrator).toBe(false);
+    }
+  });
+
   it('is not called kept while money left under a call that never reached the log: nobody can tell whether that was the stop', () => {
     const silent = { receipts: [receipt(9, 'exit', at('11:00'))] };
     expect(checkPromise(renderPromise(p), history({ ...silent, readThrough: at('11:30') }))).toMatchObject({ state: 'pending', needsArbitrator: false });
