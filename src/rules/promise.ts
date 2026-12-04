@@ -611,13 +611,12 @@ function readHistory(history: PromiseHistory) {
   // ran late still fired when the money left.
   const isStopCall = (c: Timed<PublishedCall>): boolean => c.v.call.decidedBy.by === 'rule' && c.v.call.decidedBy.rule === 'loss-stop';
   const stopCalls = calls.filter(isStopCall);
-  const stops: (Timed<string> & { cited: Relied[] })[] = [];
+  const stops: Stop[] = [];
   for (const c of stopCalls.filter((s) => s.v.call.drill !== true)) {
     const first = moves.find((m) => m.v.callSeq === c.v.call.seq && m.v.venueId === c.v.call.venueId && m.t < c.t);
-    const said = citeCall(c, `the loss-stop rule's ${c.v.call.word} call #${c.v.call.seq} for ${c.v.call.venueId}`);
-    if (first) stops.push({ t: first.t, v: first.v.consensusAt, cited: [citeReceipt(first, `the first money to move under loss-stop call #${c.v.call.seq}, before that call reached the log`), said] });
-    // The call is a record of the stop in its own right, at its own time.
-    stops.push({ t: c.t, v: c.v.ref.consensusAt, cited: [said] });
+    const onCall = { t: c.t, v: c.v.ref.consensusAt, cited: [citeCall(c, `the loss-stop rule's ${c.v.call.word} call #${c.v.call.seq} for ${c.v.call.venueId}`)] };
+    if (!first) stops.push(onCall);
+    else stops.push({ t: first.t, v: first.v.consensusAt, cited: [citeReceipt(first, `the first money to move under loss-stop call #${c.v.call.seq}, before that call reached the log`), ...onCall.cited], onCall });
   }
   // A stop recorded some other way. One dated at the very moment of a loss-stop call on the list is that
   // call, already read above, where its own label says whether it was a drill.
@@ -628,6 +627,14 @@ function readHistory(history: PromiseHistory) {
   // What else counts against a clean record. The agent's own report of a late exit call does not.
   const faults = blemishes.filter((b) => b.v.kind !== 'loss-stop' && !(b.v.kind === 'incident' && b.v.what !== undefined && isLateCallReport({ what: b.v.what })));
   return { seen, calls, moves, stops, faults, books, unverified };
+}
+
+/** One firing of the loss stop, dated by its earliest record. */
+interface Stop extends Timed<string> {
+  cited: Relied[];
+  // Where the money moved first: the stop's call alone, at its own later time. It can stand as the record
+  // of a stop that fired inside the window when the call landed inside the window too.
+  onCall?: Timed<string> & { cited: Relied[] };
 }
 
 type Records = ReturnType<typeof readHistory>;
@@ -860,9 +867,10 @@ export function checkPromise(text: string, history: PromiseHistory): PromiseChec
     if (uncalled) return ask(uncalledWhy(uncalled), citeMove(uncalled));
     return undefined;
   };
-  // The earliest record of the stop inside the window, and before any other one that can be opened in full.
-  const stopsInside = records.stops.filter((s) => within(s.t));
-  const stop = stopsInside.find((s) => s.cited.every((c) => c.link !== undefined)) ?? stopsInside[0];
+  // A stop counts when its earliest record is inside the window. Where the receipt that dates it cannot be
+  // opened and its call landed inside the window as well, the call alone is the record.
+  const fired = records.stops.find((s) => within(s.t));
+  const stop = fired === undefined || fired.onCall === undefined || !within(fired.onCall.t) || fired.cited.every((c) => c.link !== undefined) ? fired : fired.onCall;
 
   switch (promise.kind) {
     case 'no-loss-stop': {

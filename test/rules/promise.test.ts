@@ -349,6 +349,23 @@ describe('no loss stop', () => {
     expect(state(p, history({ ...drill, readThrough: at('12:01') }))).toBe('pending');
   });
 
+  it('did not fire inside the window when its money moved before the start and only its call landed inside', () => {
+    // The stop's exit left five seconds before the request came into force. Its LEAVE landed ten seconds after.
+    const before = {
+      calls: [published(9, 'LEAVE', '2026-12-04T10:00:10Z', { decidedBy: { by: 'rule', rule: 'loss-stop' } })],
+      receipts: [receipt(9, 'exit', '2026-12-04T09:59:55Z')],
+    };
+    for (const kind of ['no-loss-stop', 'clean-hours'] as const) {
+      expect(checkPromise(renderPromise({ kind, withinHours: 2 }), history({ ...before, readThrough: at('10:05') }))).toMatchObject({ state: 'pending', needsArbitrator: false });
+      expect(state({ kind, withinHours: 2 }, history({ ...before, readThrough: settled }))).toBe('kept');
+    }
+    // The same holds when the receipt cannot be opened: the call alone does not move the stop into the window.
+    const bare = before.receipts.map((r) => ({ callSeq: r.callSeq, action: r.action, venueId: r.venueId, consensusAt: r.consensusAt }));
+    expect(state(p, history({ calls: before.calls, receipts: bare, readThrough: settled }))).toBe('kept');
+    // With the money inside the window by a second, it fired inside.
+    expect(state(p, history({ calls: before.calls, receipts: [receipt(9, 'exit', '2026-12-04T10:00:01Z')], readThrough: at('10:05') }))).toBe('broken');
+  });
+
   it('rests on the call alone when the receipt of a late stop cannot be opened, as long as the call is inside the window', () => {
     const bare = (r: ReceiptRecord): ReceiptRecord => ({ callSeq: r.callSeq, action: r.action, venueId: r.venueId, consensusAt: r.consensusAt });
     const stopCall = (when: string) => published(9, 'LEAVE', when, { decidedBy: { by: 'rule', rule: 'loss-stop' } });
