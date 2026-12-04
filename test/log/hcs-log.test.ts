@@ -49,7 +49,7 @@ describe('publish and read', () => {
       const ref = await log.publish(msg);
       expect(ref.topicId).toBe(TOPICS[TOPIC_OF[msg.type]]);
     }
-    expect(hedera.topics.get(TOPICS.calls)!.rows).toHaveLength(9);
+    expect(hedera.topics.get(TOPICS.calls)!.rows).toHaveLength(10);
     expect(hedera.topics.get(TOPICS.books)!.rows).toHaveLength(1);
     expect(hedera.topics.get(TOPICS.approvals)!.rows).toHaveLength(7);
     const back = [...(await log.read('calls')), ...(await log.read('books')), ...(await log.read('approvals'))];

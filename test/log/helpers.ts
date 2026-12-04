@@ -74,7 +74,7 @@ export class FakeTopic {
     return this.post(payer, msg, atMs);
   }
 
-  approval(payer: string, what: 'step-up' | 're-arm' | 'drill' | 'exit-only', atMs: number): LogRef {
+  approval(payer: string, what: 'step-up' | 're-arm' | 'drill' | 'exit-only' | 'draft-heir', atMs: number): LogRef {
     const msg: LogMessage = { v: 1, type: 'approval', what, note: `owner order: ${what}`, at: iso(atMs) };
     return this.post(payer, msg, atMs);
   }
