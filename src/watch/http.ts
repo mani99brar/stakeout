@@ -1,6 +1,8 @@
 // One door to every public API the watchers and profiles read. It is gentle by construction:
 // requests to one host run one at a time with a minimum gap, answers are cached in memory and
 // (optionally) on disk, and a busy or failing server is retried a few times with a growing wait.
+// When a server still cannot be read, the last answer it gave is used for a stated time and the
+// reader is told so (`heldNow`): an outage must not look like a change in the facts.
 // Nothing here signs or sends a transaction; a POST is only ever a read-only contract call.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -11,6 +13,7 @@ export class HttpError extends Error {
     readonly status: number,
     readonly url: string,
     readonly body: string,
+    readonly retryAfterMs?: number, // what a busy server asked for, when it said
   ) {
     super(`HTTP ${status} from ${url}`);
   }
@@ -19,20 +22,24 @@ export class HttpError extends Error {
 export interface HostRule {
   minGapMs: number; // the shortest time between two requests to this host
   ttlMs: number; // how long an answer is reused when the caller does not say
+  keepMs?: number; // how long the last answer stands in for a server that cannot be read; absent = never
 }
 
 /** Host name suffix -> rule. The first matching suffix wins. */
 export const DEFAULT_HOST_RULES: [string, HostRule][] = [
   // The public mirror node allows 50 requests a second per address; we stay under 10.
-  ['mirrornode.hedera.com', { minGapMs: 110, ttlMs: 30_000 }],
+  // On-chain state can change in seconds, so an old mirror-node answer is kept only briefly.
+  ['mirrornode.hedera.com', { minGapMs: 110, ttlMs: 30_000, keepMs: 15 * 60_000 }],
   // SaucerSwap's API is free and keyless; at least 2 seconds between calls.
-  ['saucerswap.finance', { minGapMs: 2_100, ttlMs: 5 * 60_000 }],
-  ['llama.fi', { minGapMs: 500, ttlMs: 60 * 60_000 }],
-  ['status.hedera.com', { minGapMs: 1_000, ttlMs: 60_000 }],
+  ['saucerswap.finance', { minGapMs: 2_100, ttlMs: 5 * 60_000, keepMs: 6 * 60 * 60_000 }],
+  ['llama.fi', { minGapMs: 500, ttlMs: 60 * 60_000, keepMs: 24 * 60 * 60_000 }],
+  ['status.hedera.com', { minGapMs: 1_000, ttlMs: 60_000, keepMs: 60 * 60_000 }],
 ];
-const FALLBACK_RULE: HostRule = { minGapMs: 1_000, ttlMs: 10 * 60_000 };
+const FALLBACK_RULE: HostRule = { minGapMs: 1_000, ttlMs: 10 * 60_000, keepMs: 6 * 60 * 60_000 };
 const MAX_MEMORY_ENTRIES = 500;
 const MAX_RETRY_WAIT_MS = 30_000; // the longest Retry-After this reader will sit out inside one request
+const QUIET_AFTER_FAILURE_MS = 2 * 60_000; // a URL that just failed is not asked again for this long
+const MAX_QUIET_MS = 15 * 60_000; // the longest a host is left alone after it answered 429
 
 export interface HttpOptions {
   fetch?: typeof fetch;
@@ -46,6 +53,14 @@ export interface HttpOptions {
 
 export interface RequestOptions {
   ttlMs?: number; // 0 = always ask the server
+  keepMs?: number; // overrides the host's rule; 0 = never use an old answer for a server that cannot be read
+}
+
+/** An answer that is standing in for a server that could not be read. */
+export interface HeldAnswer {
+  url: string;
+  fetchedAt: number; // when the server last gave it, epoch milliseconds
+  why: string; // what went wrong with the newer read
 }
 
 interface CacheEntry {
@@ -87,6 +102,9 @@ export class Http {
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly lastStart = new Map<string, number>();
   private readonly inFlight = new Map<string, Promise<string>>();
+  private readonly held = new Map<string, HeldAnswer>();
+  private readonly failedAt = new Map<string, { at: number; why: string }>();
+  private readonly quietUntil = new Map<string, number>(); // host -> when a 429 lets us ask again
   /** Requests that reached the network, per host. Tests and the grade script read it. */
   readonly sent = new Map<string, number>();
 
@@ -120,19 +138,71 @@ export class Http {
     return parseJson<T>(await this.request(url, JSON.stringify(body), opts));
   }
 
+  /**
+   * Answers now in use that are older than their reuse time, because the server could not be read
+   * when they were asked for again. An entry leaves this list when the server answers.
+   */
+  heldNow(): HeldAnswer[] {
+    return [...this.held.values()];
+  }
+
   private async request(url: string, body: string | undefined, opts: RequestOptions): Promise<string> {
     const rule = this.ruleFor(url);
     const ttl = opts.ttlMs ?? rule.ttlMs;
+    // A request that asks for a fresh answer every time keeps nothing, so nothing can stand in for it.
+    const keep = ttl > 0 ? Math.max(opts.keepMs ?? rule.keepMs ?? 0, 0) : 0;
     const key = createHash('sha256').update(url).update('\n').update(body ?? '').digest('hex');
     const cached = ttl > 0 ? this.readCache(key, ttl) : undefined;
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) return cached.text;
     const running = this.inFlight.get(key);
     if (running) return running;
-    const p = this.throttled(url, body, rule).then((text) => {
-      // A poll for "what is new" asks a fresh URL every time; keeping those would grow without limit.
-      if (ttl > 0) this.writeCache(key, text);
-      return text;
-    });
+
+    const host = new URL(url).hostname;
+    const hold = (why: string): string | undefined => {
+      const old = keep > 0 ? this.readCache(key, keep) : undefined;
+      if (!old) {
+        this.held.delete(key);
+        return undefined;
+      }
+      this.held.set(key, { url, fetchedAt: old.at, why });
+      return old.text;
+    };
+    // HTTP 429 means wait: the whole host is left alone until the time it asked for has passed.
+    const quiet = this.quietUntil.get(host) ?? 0;
+    if (this.now() < quiet) {
+      const old = hold('the server asked for a pause (HTTP 429)');
+      if (old !== undefined) return old;
+      throw new HttpError(429, url, 'waiting out a pause the server asked for', quiet - this.now());
+    }
+    // A URL that failed a moment ago is not hammered while its last answer can stand in.
+    const failed = this.failedAt.get(key);
+    if (failed && this.now() - failed.at < QUIET_AFTER_FAILURE_MS) {
+      const old = hold(failed.why);
+      if (old !== undefined) return old;
+    }
+
+    const p = this.throttled(url, body, rule).then(
+      (text) => {
+        // A poll for "what is new" asks a fresh URL every time; keeping those would grow without limit.
+        if (ttl > 0) this.writeCache(key, text);
+        this.held.delete(key);
+        this.failedAt.delete(key);
+        return text;
+      },
+      (err: unknown) => {
+        // An answer such as 404 is the server speaking, not the server missing: it is passed on as it is.
+        const unavailable = !(err instanceof HttpError) || err.status === 429 || err.status >= 500;
+        if (err instanceof HttpError && err.status === 429) {
+          this.quietUntil.set(host, this.now() + Math.min(Math.max(err.retryAfterMs ?? 0, 60_000), MAX_QUIET_MS));
+        }
+        if (!unavailable) throw err;
+        const why = err instanceof HttpError ? `HTTP ${err.status}` : 'no answer';
+        const old = hold(why);
+        if (old === undefined) throw err;
+        this.failedAt.set(key, { at: this.now(), why });
+        return old;
+      },
+    );
     this.inFlight.set(key, p);
     try {
       return await p;
@@ -175,25 +245,27 @@ export class Http {
       if (res.ok) return res.text();
       const text = await res.text().catch(() => '');
       const busy = res.status === 429 || res.status >= 500;
-      if (!busy || tryNo >= this.retries) throw new HttpError(res.status, url, text.slice(0, 500));
       const retryAfter = Number(res.headers.get('retry-after'));
+      if (!busy || tryNo >= this.retries) throw new HttpError(res.status, url, text.slice(0, 500), Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1_000 : undefined);
       // A server that asks for a long wait is left for a later poll: waiting here would hold back
       // every other read on this host, and the signals of the watchers that already finished.
-      if (Number.isFinite(retryAfter) && retryAfter * 1_000 > MAX_RETRY_WAIT_MS) throw new HttpError(res.status, url, text.slice(0, 500));
+      if (Number.isFinite(retryAfter) && retryAfter * 1_000 > MAX_RETRY_WAIT_MS) throw new HttpError(res.status, url, text.slice(0, 500), retryAfter * 1_000);
       await this.sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1_000 : 1_000 * 2 ** tryNo);
     }
   }
 
-  private readCache(key: string, ttl: number): string | undefined {
+  /** The cached answer for a key when it is younger than `maxAgeMs`. */
+  private readCache(key: string, maxAgeMs: number): CacheEntry | undefined {
     const now = this.now();
     const mem = this.memory.get(key);
-    if (mem && now - mem.at < ttl) return mem.text;
+    if (mem && now - mem.at < maxAgeMs) return mem;
     if (!this.cacheDir) return undefined;
     try {
       const entry = JSON.parse(readFileSync(join(this.cacheDir, `${key}.json`), 'utf8')) as CacheEntry;
-      if (typeof entry.at === 'number' && typeof entry.text === 'string' && now - entry.at < ttl) {
-        this.memory.set(key, entry);
-        return entry.text;
+      if (typeof entry.at === 'number' && typeof entry.text === 'string' && now - entry.at < maxAgeMs) {
+        // A newer answer in memory is never replaced by an older one from disk.
+        if (!mem || entry.at > mem.at) this.memory.set(key, entry);
+        return entry;
       }
     } catch {
       // no file, or an unreadable one: ask the server

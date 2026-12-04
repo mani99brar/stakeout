@@ -95,4 +95,84 @@ describe('Http', () => {
     expect(await b.http.getJson('https://api.llama.fi/hacks')).toEqual([{ name: 'x' }]);
     expect(b.calls).toHaveLength(0);
   });
+
+  it('gives the last answer for a stated time when the server goes down, and says so', async () => {
+    let down = false;
+    const net = fakeNet([when(['/v2/pools/'], () => (down ? new Response('down', { status: 503 }) : [{ id: 1 }]))]);
+    const url = 'https://api.saucerswap.finance/v2/pools/';
+    expect(await net.http.getJson(url)).toEqual([{ id: 1 }]);
+    expect(net.http.heldNow()).toEqual([]);
+    const fetchedAt = net.clock.now;
+    down = true;
+    net.clock.now += 10 * 60_000; // past the 5-minute reuse time
+    expect(await net.http.getJson(url)).toEqual([{ id: 1 }]);
+    expect(net.http.heldNow()).toEqual([{ url, fetchedAt, why: 'HTTP 503' }]);
+    // A URL that just failed is not asked again at once.
+    const asked = net.calls.length;
+    expect(await net.http.getJson(url)).toEqual([{ id: 1 }]);
+    expect(net.calls).toHaveLength(asked);
+    // Past the stated time the old answer is no longer given: the failure shows.
+    net.clock.now += 6 * 60 * 60_000;
+    await expect(net.http.getJson(url)).rejects.toBeInstanceOf(HttpError);
+    expect(net.http.heldNow()).toEqual([]);
+    // When the server is back the fresh answer replaces the held one.
+    down = false;
+    net.clock.now += 5 * 60_000;
+    expect(await net.http.getJson(url)).toEqual([{ id: 1 }]);
+    expect(net.http.heldNow()).toEqual([]);
+  });
+
+  it('holds nothing on a cold cache, and never puts an old answer in place of a 404', async () => {
+    const cold = fakeNet([when(['/v2/pools/'], () => new Response('down', { status: 503 }))]);
+    await expect(cold.http.getJson('https://api.saucerswap.finance/v2/pools/')).rejects.toBeInstanceOf(HttpError);
+    expect(cold.http.heldNow()).toEqual([]);
+
+    let gone = false;
+    const net = fakeNet([when(['/api/v1/contracts/0.0.5'], () => (gone ? new Response('{}', { status: 404 }) : { contract_id: '0.0.5' }))]);
+    const url = 'https://mainnet-public.mirrornode.hedera.com/api/v1/contracts/0.0.5';
+    await net.http.getJson(url);
+    gone = true;
+    net.clock.now += 60_000;
+    const err = await net.http.getJson(url).catch((e: unknown) => e);
+    expect((err as HttpError).status).toBe(404);
+    expect(net.http.heldNow()).toEqual([]);
+  });
+
+  it('leaves a host alone after a 429 and serves what it has meanwhile', async () => {
+    let busy = false;
+    const net = fakeNet([
+      when(['/tokens/'], () => (busy ? new Response('slow down', { status: 429, headers: { 'retry-after': '300' } }) : [{ id: 't' }])),
+      when(['/v2/pools/'], () => (busy ? new Response('slow down', { status: 429, headers: { 'retry-after': '300' } }) : [{ id: 'p' }])),
+    ]);
+    const tokens = 'https://api.saucerswap.finance/tokens/';
+    const pools = 'https://api.saucerswap.finance/v2/pools/';
+    await net.http.getJson(tokens);
+    busy = true;
+    net.clock.now += 10 * 60_000;
+    expect(await net.http.getJson(tokens)).toEqual([{ id: 't' }]); // one request, answered 429
+    const asked = net.calls.length;
+    // The pause covers the whole host: a URL with nothing kept fails without a request.
+    const err = await net.http.getJson(pools).catch((e: unknown) => e);
+    expect((err as HttpError).status).toBe(429);
+    expect(await net.http.getJson(tokens)).toEqual([{ id: 't' }]);
+    expect(net.calls).toHaveLength(asked);
+    // After the wait the server is asked again.
+    busy = false;
+    net.clock.now += 301_000;
+    expect(await net.http.getJson(pools)).toEqual([{ id: 'p' }]);
+    expect(net.calls).toHaveLength(asked + 1);
+  });
+
+  it('gives the same answers from a cold cache, a warm memory and a warm disk', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stakeout-cache-'));
+    const route = [when(['/hacks'], [{ name: 'x', amount: 8294481897952340123n }])];
+    const url = 'https://api.llama.fi/hacks';
+    const cold = fakeNet(route, { cacheDir: dir });
+    const first = await cold.http.getJson(url);
+    const warmMemory = await cold.http.getJson(url);
+    const warmDisk = await fakeNet(route, { cacheDir: dir }).http.getJson(url);
+    expect(warmMemory).toEqual(first);
+    expect(warmDisk).toEqual(first);
+    expect(cold.calls).toHaveLength(1);
+  });
 });
