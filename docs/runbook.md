@@ -75,6 +75,23 @@ to close.
   waives `depth`, the pool-size floor); any other real blocking finding, such as a paused token or a frozen
   pool account, still makes the venue D for that round.
 
+### A staged run on venues of your own
+
+To watch the agent on test pools you deployed yourself, state one starting grade for all of them and
+run the judgement on a staged copy of the live version:
+
+```
+STAKEOUT_NETWORK=testnet STAKEOUT_DATA_DIR=<a new folder> npx tsx scripts/staged-run.ts \
+  --note "<what this run is, with its date>" hedera:saucerswap-v2:0.0.A hedera:saucerswap-v2:0.0.B
+```
+
+It reads no key and sends nothing. It writes `drill.json` (every venue stated at the same grade, word
+for word, with the pool-size floor waived) and a judgement store `brains-staged/` whose prompt says the
+run is staged and that every finding not marked DRILL is real. It prints the two settings to give the
+agent, `STAKEOUT_DRILL_FILE` and `STAKEOUT_BRAINS_DIR`. Use a new data folder and new topics for each
+staged run, and list exactly those venues in its first leash. Every message of a staged round says it is
+a drill.
+
 ## 3. Going live on mainnet
 
 These are your steps. Nothing in the repository runs them for you, and none of them has been run on
