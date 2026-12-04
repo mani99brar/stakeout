@@ -403,20 +403,27 @@ const agoWords = (ms: number): string => (ms < 90 * 60_000 ? `${Math.max(1, Math
 /**
  * The inputs of this venue's read that are standing in from an earlier answer because their
  * source could not be read. Answers held for other venues (another pool's history) are left out.
+ *
+ * The URLs this read asked for, and the lists every read uses (DefiLlama's, the status page), are
+ * named whenever they are held: the DefiLlama reader may hand a read the rows it parsed for the
+ * read before without asking again, so the time an answer was last given out says nothing for
+ * them. Any other held answer (a mirror-node record, a news feed) is named only when it was given
+ * out during this read, so that what stood in for another venue's read is not reported here.
  */
 function heldInputs(r: Readers, asked: Map<string, string>, nowMs: number, began: Map<Http, number>): HeldInput[] {
   const out = new Map<string, HeldInput>();
   for (const http of readersHttp(r)) {
-    // Only what stood in during this read: an answer held for an earlier read is not this one's.
-    for (const h of http.heldNow(began.get(http) ?? -Infinity)) {
+    const since = began.get(http) ?? -Infinity;
+    for (const h of http.heldNow()) {
       let what = asked.get(h.url);
       if (what === undefined) {
         if (h.url.startsWith(r.saucer.base) || h.url.startsWith('https://coins.llama.fi/')) continue; // another venue's
-        if (h.url.startsWith(r.mirror.base)) what = 'records from the mirror node';
-        else if (h.url === HACKS_URL) what = 'DefiLlama\'s hacks list';
+        if (h.url === HACKS_URL) what = 'DefiLlama\'s hacks list';
         else if (h.url === PROTOCOLS_URL) what = 'DefiLlama\'s protocol list';
         else if (h.url.startsWith(STATUS_PAGE)) what = 'the status page';
         else if (h.url.startsWith('https://api.llama.fi/')) continue;
+        else if (h.servedAt < since) continue; // held for an earlier read, not asked by this one
+        else if (h.url.startsWith(r.mirror.base)) what = 'records from the mirror node';
         else what = 'a news feed';
       }
       const before = out.get(what);

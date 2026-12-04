@@ -253,6 +253,11 @@ describe('a source that goes down', () => {
       'the reference price of USDT0 (read 2.0 hours ago)',
     ]);
     expect(during.summary).toContain('Held from an earlier read because the source could not be read now');
+    // A second read moments later (the next venue of a round, say) is told the same, although the
+    // DefiLlama reader hands it the lists it parsed for the first read without asking again.
+    net.clock.now += 1_000;
+    const next = await profile(venue, readers);
+    expect(next.held!.map((h) => h.what.replace(/ \(read .*\)$/, ''))).toEqual(during.held!.map((h) => h.what.replace(/ \(read .*\)$/, '')));
 
     // Back up: nothing is held any more.
     down.clear();
