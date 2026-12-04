@@ -147,14 +147,19 @@ describe('a round where the model cannot tell', () => {
     const half = h.position().liquidity;
     h.fakeMarket.bet('0x' + '11'.repeat(20), marketId, true, 30_000_000n * WEI);
     h.fakeMarket.bet('0x' + '22'.repeat(20), marketId, false, 70_000_000n * WEI);
-    h.drill('B');
+    // A new finding arrives in the very round the market closes.
+    h.drill('B', [{ id: 'at-the-close', summary: 'a freeze key was used on a token of this pool' }]);
     h.advance(3_600_000 + 60_000);
+    const askedBefore = h.asked.length;
+    h.model({}, {});
     const close = await h.round();
-    const stay = (await h.calls()).at(-1)!;
+    const stay = (await h.calls()).find((c) => c.decidedBy.by === 'rule' && c.decidedBy.rule === 'market')!;
     expect(stay.word).toBe('STAY');
-    expect(stay.decidedBy).toEqual({ by: 'rule', rule: 'market' });
     expect(stay.reason).toContain('below the stated 60%');
     expect(close.moved.filter((r) => r.action === 'exit')).toEqual([]);
     expect(h.position().liquidity).toBe(half);
+    // A result that forces nothing does not stand in for the round's judgement: the model still reads the finding.
+    expect(h.asked.length).toBeGreaterThan(askedBefore);
+    expect(h.asked.at(-1)).toContain('a freeze key was used');
   });
 });

@@ -42,6 +42,11 @@ export class MarketFlow {
       const { ask: _ask, askPlan: _plan, ...rest } = decision;
       return a.sayAndAct(s, { ...rest, reason: `${decision.reason} ${why}` });
     };
+    if (a.isStopping) {
+      // Nothing new is opened once a stop was asked for: a market with no half taken out must not be left behind.
+      a.note('stopping: no question is published and no market is opened');
+      return;
+    }
     if (!a.has('market') || !parts.market) {
       await withoutMarket('No market is switched on here, so no question was opened; half comes out on the doubt alone.');
       return;
@@ -134,7 +139,9 @@ export class MarketFlow {
             };
       if (q.drill) a.report.drill = true;
       await a.sayAndAct(s, decision);
-      spoke = true;
+      // Only a result that forces a leave settles the round. One that does not is recorded, and the
+      // round's own judgement still runs: a new alarm in the closing round must not go unread.
+      if (verdict.verdict === 'leave') spoke = true;
     }
     return spoke;
   }
