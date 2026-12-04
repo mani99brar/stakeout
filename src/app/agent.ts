@@ -1076,7 +1076,10 @@ export class Agent {
     if (decision.needsDeepReview) {
       this.note('the quick check asked for the deep review');
       mode = 'review';
-      decision = await brain.review(input);
+      const deep = await brain.review(input);
+      // A deep review that gave no word of the model's enters nothing, and the quick check's LEAVE and
+      // PARTIAL still act, as when code asked for the review.
+      decision = wordsOf(deep).some((d) => d.decidedBy.by === 'model') ? deep : this.withDeepReview(decision, deep, placements.map((p) => p.venueId));
     } else if (wordsOf(decision).some((d) => d.word === 'RE-ENTER' && d.decidedBy.by === 'model')) {
       // Money goes in only on the deep review's word: a quick check's RE-ENTER always asks for it.
       const enters = wordsOf(decision).filter((d) => d.word === 'RE-ENTER' && d.decidedBy.by === 'model').map((d) => d.venueId);
@@ -1364,7 +1367,8 @@ export class Agent {
   }
 
   /**
-   * The answer to act on when a quick check said RE-ENTER and the deep review was asked. A RE-ENTER stands
+   * The answer to act on when a quick check said RE-ENTER and the deep review was asked, or when the quick
+   * check asked for the deep review and it gave no word of the model's. A RE-ENTER stands
    * only where the deep review said it, and only on a deep review that gave a word for every venue shown. A
    * LEAVE or PARTIAL of the quick check stands as it would have without the review; for every other venue
    * the deep review's word decides. When the deep review gave no word, nothing is entered.

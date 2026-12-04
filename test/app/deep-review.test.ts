@@ -91,4 +91,21 @@ describe('an entry needs the deep review', () => {
     expect(h.world.tokenOf(TOKEN, h.account.evm)).toBe(0n); // and the token was not bought
     expect(report.moved.map((r) => r.action)).not.toContain('enter');
   });
+
+  it("still leaves on the quick check's LEAVE when the quick check itself asked for the deep review and it gives no word", async () => {
+    const h = makeHarness({ usdc: 40_000_000n });
+    await h.signLeash();
+    h.drill('B');
+    h.model(ENTER);
+    await h.round();
+    expect(h.position().open).toBe(true);
+
+    h.advance(7 * 3_600_000);
+    h.drill('B');
+    h.checks({ ...LEAVE_POOL, needsDeepReview: true }, { unavailable: true }, { unavailable: true }, { unavailable: true });
+    const report = await h.round();
+    expect(report.notes).toContain('the quick check asked for the deep review');
+    expect(h.position().open).toBe(false);
+    expect(report.moved.map((r) => r.action)).toContain('exit');
+  });
 });
