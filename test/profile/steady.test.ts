@@ -5,7 +5,7 @@ import type { Grade, RiskFactor, RiskProfile, Scores } from '../../src/types.js'
 import type { GradedProfile, OpenFinding } from '../../src/profile/score.js';
 import { scoreVenue } from '../../src/profile/score.js';
 import { forMoney, STEADY_RULES, steadyFromLetter, steadyGrade, steadyLines, type SteadyGrade } from '../../src/profile/steady.js';
-import { DEFAULT_THRESHOLDS, gradeFor } from '../../src/profile/thresholds.js';
+import { DEFAULT_THRESHOLDS, gradeFor, weightedScore } from '../../src/profile/thresholds.js';
 import { healthyPool, pool, POOL, poolVenue, USDC } from './facts.js';
 
 const T = DEFAULT_THRESHOLDS; // lines: A 80, B 65, C 50
@@ -91,17 +91,25 @@ describe('steadyGrade', () => {
     expect(steadyGrade(held('C'), read(68, 120), T).grade).toBe('C');
   });
 
-  it('moves down only after two reads in a row below the line by the margin', () => {
+  it('moves down only after two reads in a row below the line by the margin, at least 10 minutes apart', () => {
+    expect(STEADY_RULES.downAfterReads).toBe(2);
+    expect(STEADY_RULES.downAfterMs).toBe(10 * 60_000);
     expect(run(held('B'), [62, 62, 62]).letters).toEqual(['B', 'B', 'B']); // 62 is not below 62
-    expect(run(held('B'), [61.9, 61.9]).letters).toEqual(['B', 'C']);
+    // Reads at 0, 5 and 10 minutes: the move comes with the read at 10 minutes.
+    expect(run(held('B'), [61.9, 61.9, 61.9]).letters).toEqual(['B', 'B', 'C']);
+    // Two reads seconds apart share the same cached inputs: they are one measurement, not two.
+    const first = steadyGrade(held('B'), read(61, 0), T);
+    const again = steadyGrade(first, { ...read(61, 0), at: new Date(START + 20_000).toISOString() }, T);
+    expect(again.grade).toBe('B');
+    expect(again.pending?.reads).toBe(2);
     // One bad read between good ones moves nothing.
     expect(run(held('B'), [61, 66, 61, 66, 61, 70]).letters.every((g) => g === 'B')).toBe(true);
   });
 
   it('crosses more than one line when every read of the run agrees, and only as far as they agree', () => {
-    expect(run(held('B'), [40, 40]).letters).toEqual(['B', 'D']);
-    expect(run(held('B'), [61, 40, 40]).letters).toEqual(['B', 'C', 'C']); // the two reads agreed on C only
-    expect(run(held('B'), [61, 40, 40, 40]).letters.at(-1)).toBe('D');
+    expect(run(held('B'), [40, 40, 40]).letters).toEqual(['B', 'B', 'D']);
+    // Every read of the first run agreed on C only; the next run takes it on to D.
+    expect(run(held('B'), [61, 40, 40, 40, 40, 40]).letters).toEqual(['B', 'B', 'C', 'C', 'C', 'D']);
     const fromD = run(held('D'), Array.from({ length: 7 }, () => 90));
     expect(fromD.letters).toEqual(['D', 'D', 'D', 'D', 'D', 'D', 'A']);
     expect(run(held('D'), [90, 90, 90, 70, 70, 70, 70]).letters.at(-1)).toBe('B'); // every read agreed on B at least
@@ -123,34 +131,80 @@ describe('steadyGrade', () => {
     expect(steadyGrade(undefined, read(95, 0, { forcedD: true }), T).grade).toBe('D');
   });
 
-  it('never moves on a read that is not current, holds the last current scores, and ends the hold after 6 hours', () => {
+  // A read with an input that could not be read: only the scores resting on that input are in doubt.
+  const withScores = (scores: Scores, minute: number, over: Partial<GradedProfile> = {}): GradedProfile => {
+    const weighted = weightedScore(scores, T);
+    return read(weighted, minute, { scores, grade: gradeFor(weighted, T), ...over });
+  };
+  const newsDown = { current: false, notCurrent: ['source rekt-news'], staleScores: ['sentiment'] as (keyof Scores)[] };
+
+  it('holds only the score a missing input feeds, so a news feed that is down never hides a fall in security', () => {
     const good = run(held('B'), [72]).last;
-    const stale = (w: number, minute: number): GradedProfile => read(w, minute, { current: false, notCurrent: ['source defillama-hacks'] });
-    // A cautious read 20 points lower: nothing moves, and money follows the scores of the last current read.
+    // The news feed is down (sentiment in doubt) and in the same read the security score falls to 40.
+    const fall: Scores = { security: 40, price: 72, profit: 72, sentiment: 10 };
+    const s1 = steadyGrade(good, withScores(fall, 5, newsDown), T);
+    expect(s1.scores).toEqual({ ...fall, sentiment: 72 }); // sentiment held, the rest as read
+    expect(s1.held).toEqual(['sentiment']);
+    expect(s1.weighted).toBe(56);
+    expect(s1.raw.weighted).toBe(weightedScore(fall, T));
+    expect(s1.heldSince).toBe(at(5));
+    expect(s1.why).toContain('Held from the last read that could measure them: sentiment');
+    // The ordinary rule then takes it down: three reads over 10 minutes below the B line by the margin.
+    const s2 = steadyGrade(s1, withScores(fall, 10, newsDown), T);
+    expect(s2.grade).toBe('B');
+    expect(steadyGrade(s2, withScores(fall, 15, newsDown), T).grade).toBe('C');
+  });
+
+  it('does not flip a held letter when a feed is down for 13 hours and the score wanders around a line', () => {
+    let s = run(held('B'), [66]).last;
+    const letters: Grade[] = [];
+    for (let m = 5; m <= 13 * 60; m += 5) {
+      s = steadyGrade(s, read(m % 10 === 0 ? 64 : 66, m, newsDown), T);
+      letters.push(s.grade);
+    }
+    expect(letters.every((g) => g === 'B')).toBe(true);
+    // Past the 6-hour hold the read's own sentiment is used, and said to be a guess.
+    expect(s.guessed).toEqual(['sentiment']);
+    expect(s.held).toBeUndefined();
+    expect(s.why).toContain('cannot rise');
+  });
+
+  it('can rise on held scores while the hold lasts, and never on a cautious guess after it', () => {
+    // Held: the sentiment measured 20 minutes before is a measurement; the rest of the read is too.
+    let s = run(held('C'), [70]).last;
+    for (let m = 5; m <= 35; m += 5) s = steadyGrade(s, read(70, m, newsDown), T);
+    expect(s.grade).toBe('B');
+    // After the hold: the same score of 70, but its sentiment is a guess. It stays at C however long it lasts.
+    let late = run(held('C'), [60]).last;
+    for (let m = 6 * 60 + 5; m <= 9 * 60; m += 5) late = steadyGrade(late, read(70, m, newsDown), T);
+    expect(late.grade).toBe('C');
+    expect(late.guessed).toEqual(['sentiment']);
+  });
+
+  it('holds every score when the profile does not say which are in doubt, and follows the cautious read down after 6 hours', () => {
+    const good = run(held('B'), [72]).last;
+    const stale = (w: number, minute: number): GradedProfile => read(w, minute, { current: false, notCurrent: ['something'] });
     let s = steadyGrade(good, stale(52, 5), T);
     expect(s.grade).toBe('B');
     expect(s.scores).toEqual(good.scores);
+    expect(s.held).toEqual(['security', 'price', 'profit', 'sentiment']);
     expect(s.raw.scores.security).toBe(52);
-    expect(s.heldSince).toBe(at(5));
     s = steadyGrade(s, stale(52, 10), T);
     expect(s.grade).toBe('B');
-    // A not-current read never raises the letter either, however high.
-    expect(run(held('C'), [70]).last.grade).toBe('C');
-    let up = steadyGrade(run(held('C'), [70]).last, stale(95, 5), T);
-    for (let m = 10; m <= 60; m += 5) up = steadyGrade(up, stale(95, m), T);
-    expect(up.grade).toBe('C');
-    // It also breaks a run toward a move: the wait starts over on the next current read.
-    const broken = steadyGrade(steadyGrade(run(held('B'), [61]).last, stale(61, 5), T), read(61, 10), T);
-    expect(broken.grade).toBe('B'); // two reads below the line, but not in a row
-    expect(steadyGrade(broken, read(61, 15), T).grade).toBe('C');
-    // Six hours after the last current read the hold is over: the cautious read is followed, downward only.
-    const late = steadyGrade(s, stale(52, 6 * 60 + 1), T);
-    expect(late.grade).toBe('C');
-    expect(late.scores.security).toBe(52);
-    expect(steadyGrade(s, stale(95, 6 * 60 + 1), T).grade).toBe('B');
+    // Six hours after the last measured scores the cautious read is used: down by the ordinary rule.
+    let after = steadyGrade(s, stale(52, 6 * 60 + 1), T);
+    expect(after.grade).toBe('B');
+    expect(after.scores.security).toBe(52);
+    after = steadyGrade(after, stale(52, 6 * 60 + 11), T);
+    expect(after.grade).toBe('C');
+    // ... and never up on it.
+    let high = s;
+    for (let m = 6 * 60 + 1; m <= 8 * 60; m += 5) high = steadyGrade(high, stale(95, m), T);
+    expect(high.grade).toBe('B');
     // A current read ends the hold.
     const fresh = steadyGrade(s, read(72, 15), T);
     expect(fresh.heldSince).toBeUndefined();
+    expect(fresh.held).toBeUndefined();
     expect(fresh.scores.security).toBe(72);
   });
 

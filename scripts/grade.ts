@@ -77,7 +77,9 @@ function print(p: RiskProfile | GradedProfile): void {
     const room = [lines.upAt !== undefined ? `moves up at ${lines.upAt}` : '', lines.downBelow !== undefined ? `down under ${lines.downBelow}` : ''].filter(Boolean).join(', ');
     console.log(`   grade to act on: ${steady.grade} since ${steady.since} (${room})`);
     console.log(`   ${steady.why}`);
-    console.log(`   this read alone: ${steady.raw.grade}${steady.raw.current ? '' : ' (not current)'}${steady.unsure ? ' | unsure: a new finding waits to be judged' : ''}`);
+    const doubt = [steady.held?.length ? `held: ${steady.held.join(', ')}` : '', steady.guessed?.length ? `guessed: ${steady.guessed.join(', ')}` : ''].filter(Boolean).join('; ');
+    console.log(`   score money follows: ${steady.weighted}${doubt ? ` (${doubt})` : ''}`);
+    console.log(`   this read alone: ${steady.raw.grade} at ${steady.raw.weighted}${steady.raw.current ? '' : ' (not current)'}${steady.unsure ? ' | unsure: a new finding waits to be judged' : ''}`);
   }
   const weighted = 'weighted' in p ? `weighted ${p.weighted} | ` : '';
   console.log(`   ${weighted}security ${s.security} | price ${s.price} | profit ${s.profit} | sentiment ${s.sentiment}`);
