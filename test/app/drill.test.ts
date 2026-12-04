@@ -32,11 +32,18 @@ describe('a drill and the real findings it waives', () => {
   const keys: RiskFactor = { key: 'token-admin-keys', finding: 'One key can freeze and wipe USDC.', concern: 'medium', evidence: ev };
   const real = (...factors: RiskFactor[]): RiskProfile => ({ ...profile(POOL, 'D', 'moving', { security: 10 }), factors });
 
-  it('uses the real profile unchanged when a real blocking finding is not waived', () => {
+  it("keeps the real grade, scores and findings when a real blocking finding is not waived, and shows the drill's findings beside them", () => {
     const r = real(depth, frozen, keys);
-    expect(drillProfile(r, { ...B, waive: ['depth'] })).toBe(r);
+    const stated: RiskFactor = { key: 'contract-control', finding: 'for this rehearsal the pool is said to be upgraded.', concern: 'high', evidence: ev };
+    const p = drillProfile(r, { ...B, waive: ['depth'], factors: [stated] });
+    expect(p.grade).toBe('D');
+    expect(p.scores).toEqual(r.scores);
+    expect(p.summary).toBe(r.summary);
+    // Every real finding is shown, the waived one too, since the drill's grade is not used.
+    expect(p.factors.map((f) => f.key)).toEqual(['contract-control', 'depth', 'pause-state', 'token-admin-keys']);
+    expect(p.factors[0]!.finding).toBe(`${DRILL_MARK} for this rehearsal the pool is said to be upgraded.`);
     expect(unwaivedBlocking(r, { ...B, waive: ['depth'] }).map((f) => f.key)).toEqual(['pause-state']);
-    // With no waiver, the pool-size floor alone keeps the real grade.
+    // With no waiver and no drill findings, the pool-size floor alone keeps the real profile.
     expect(drillProfile(real(depth), B)).toEqual(real(depth));
   });
 
@@ -56,6 +63,15 @@ describe('a drill and the real findings it waives', () => {
     expect(() => checkDrill('testnet', { drill: true, profiles: [{ ...B, waive: ['size'] }] })).toThrow(/waive must list finding keys/);
     expect(() => checkDrill('testnet', { drill: true, profiles: [{ ...B, waive: 'depth' }] })).toThrow(/waive must list finding keys/);
     expect(() => checkDrill('mainnet', file)).toThrow(/mainnet refuses/);
+  });
+
+  it('refuses a drill finding that is not a whole finding, rather than failing to grade the venue later', () => {
+    const finding = { key: 'contract-control', finding: 'the pool is said to be upgraded.', concern: 'high', evidence: ev };
+    expect(checkDrill('testnet', { drill: true, profiles: [{ ...B, factors: [finding] }] }).profiles[0]!.factors).toEqual([finding]);
+    for (const bad of [{}, { ...finding, key: 'size' }, { ...finding, concern: 'grave' }, { ...finding, finding: 7 }, { ...finding, evidence: 'none' }]) {
+      expect(() => checkDrill('testnet', { drill: true, profiles: [{ ...B, factors: [bad] }] })).toThrow(/factors must be findings/);
+    }
+    expect(() => checkDrill('testnet', { drill: true, profiles: [{ ...B, factors: 'none' }] })).toThrow(/factors must be findings/);
   });
 });
 

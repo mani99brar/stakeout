@@ -29,6 +29,9 @@ const GRADES: readonly string[] = ['A', 'B', 'C', 'D'];
 const FACTOR_KEYS: readonly FactorKey[] = ['token-admin-keys', 'contract-control', 'pause-state', 'oracle', 'history', 'depth', 'activity', 'peg', 'network'];
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isEvidence = (v: unknown): v is Evidence => isRecord(v) && typeof v.what === 'string' && typeof v.url === 'string';
+const CONCERNS: readonly string[] = ['none', 'low', 'medium', 'high', 'blocking'];
+const isFactor = (v: unknown): v is RiskFactor =>
+  isRecord(v) && (FACTOR_KEYS as readonly unknown[]).includes(v.key) && typeof v.finding === 'string' && CONCERNS.includes(String(v.concern)) && Array.isArray(v.evidence) && v.evidence.every(isEvidence);
 
 /** Checks a drill and marks every piece of it. Throws on mainnet, whatever the drill holds. */
 export function checkDrill(network: Network, raw: unknown): Drill {
@@ -59,6 +62,9 @@ export function checkDrill(network: Network, raw: unknown): Drill {
     for (const key of ['security', 'price', 'profit', 'sentiment']) {
       const n = scores[key];
       if (typeof n !== 'number' || !(n >= 0 && n <= 100)) throw new Error(`drill profile ${p.venueId}: ${key} must be a score from 0 to 100`);
+    }
+    if (p.factors !== undefined && (!Array.isArray(p.factors) || !p.factors.every(isFactor))) {
+      throw new Error(`drill profile ${p.venueId}: factors must be findings, each with a key (${FACTOR_KEYS.join(', ')}), a finding, a concern and evidence`);
     }
     if (p.waive !== undefined && (!Array.isArray(p.waive) || !p.waive.every((k) => (FACTOR_KEYS as readonly unknown[]).includes(k)))) {
       throw new Error(`drill profile ${p.venueId}: waive must list finding keys (${FACTOR_KEYS.join(', ')})`);
@@ -95,13 +101,14 @@ export function unwaivedBlocking(real: RiskProfile, drill: DrillProfile): RiskFa
  * earns, and without them the model would be shown no fee income at all.
  *
  * A real blocking finding the drill does not waive (a paused token, a frozen pool account) still acts: the
- * real profile is used unchanged for that round. Otherwise the model is shown the drill's factors, marked as
- * the drill's, together with the real findings the drill does not waive.
+ * real profile is used for that round, its grade, scores and every real finding, with the drill's factors,
+ * marked as the drill's, shown beside them. Otherwise the model is shown the drill's factors, marked as the
+ * drill's, together with the real findings the drill does not waive.
  */
 export function drillProfile(real: RiskProfile, drill: DrillProfile): RiskProfile {
-  if (unwaivedBlocking(real, drill).length > 0) return real;
-  const waived = new Set(drill.waive ?? []);
   const stated = (drill.factors ?? []).map((f) => (f.finding.startsWith(DRILL_MARK) ? f : { ...f, finding: `${DRILL_MARK} ${f.finding}` }));
+  if (unwaivedBlocking(real, drill).length > 0) return stated.length === 0 ? real : { ...real, factors: [...stated, ...real.factors] };
+  const waived = new Set(drill.waive ?? []);
   const estimates = (real as { estimates?: unknown }).estimates;
   return {
     ...(estimates === undefined ? {} : { estimates }),
