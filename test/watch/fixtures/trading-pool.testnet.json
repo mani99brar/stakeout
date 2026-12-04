@@ -1,5 +1,5 @@
 {
- "_about": "Real records read from the Hedera testnet mirror node (testnet.mirrornode.hedera.com) on 4 Dec 2026: SaucerSwap V2's testnet HBAR/SAUCE pool 0.0.2661057 (WHBAR 0.0.15058, SAUCE 0.0.1183558), one swap through it with the pool's own event logs, the pool account's rows for its two tokens, and a TOKENWIPE record that shows the account it took from. Also the two tokens' own records. And the two tokens' entries in SaucerSwap's testnet token list (test-api.saucerswap.finance/tokens/).",
+ "_about": "Real records read from the Hedera testnet mirror node (testnet.mirrornode.hedera.com) on 4 Dec 2026: SaucerSwap V2's testnet HBAR/SAUCE pool 0.0.2661057 (WHBAR 0.0.15058, SAUCE 0.0.1183558), one swap through it with the pool's own event logs, the pool account's rows for its two tokens, and a TOKENWIPE record that shows the account it took from. Also the two tokens' own records. And the two tokens' entries in SaucerSwap's testnet token list (test-api.saucerswap.finance/tokens/). And the pool's answers to slot0() and liquidity() through the mirror node's read-only contracts/call.",
  "pool": "0.0.2661057",
  "tokens": [
   "0.0.15058",
@@ -324,5 +324,13 @@
    "inTopPools": true,
    "inV2Pools": true
   }
- ]
+ ],
+ "poolCalls": {
+  "slot0()": {
+   "result": "0x0000000000000000000000000000000000000000b206ac1402f5690d975e4d97ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe39e00000000000000000000000000000000000000000000000000000000000000da00000000000000000000000000000000000000000000000000000000000003e800000000000000000000000000000000000000000000000000000000000003e800000000000000000000000000000000000000000000000000000000000000660000000000000000000000000000000000000000000000000000000000000001"
+  },
+  "liquidity()": {
+   "result": "0x0000000000000000000000000000000000000000000000000000018ef1a9dd88"
+  }
+ }
 }

@@ -55,7 +55,7 @@ import { SaucerV2Adapter } from '../venues/saucer-v2-adapter.js';
 import { TokenHoldingAdapter } from '../venues/token-holding-adapter.js';
 import type { PoolQuote } from '../rules/sale.js';
 import { TxFailed, VenueRefused } from '../venues/ports.js';
-import { allWatchers, nextWindow, runWatchers, SeenSignals, type SupplyMemory, type WatchTarget } from '../watch/index.js';
+import { allWatchers, nextWindow, runWatchers, SeenSignals, type OwnMove, type PoolLookMemory, type SupplyMemory, type WatchTarget } from '../watch/index.js';
 import { isDollarToken } from '../watch/registry.js';
 import { answerNote, answerRecords, answersFile, appendAnswers } from './answers.js';
 import { drillProfile, loadDrill, type Drill } from './drill.js';
@@ -411,6 +411,8 @@ export class Agent {
         ...(parts.agentAccount ? { ownAccounts: [parts.agentAccount] } : {}),
         paidSources: leash?.paidSources ?? [],
         supplyMemory: this.supplyMemory(),
+        poolMemory: this.poolMemory(),
+        ownMoves: this.ownMoves(),
       });
       const window = nextWindow(this.state.watchedUntil, Date.parse(at));
       const run = await runWatchers(watchers, window, this.seen);
@@ -482,6 +484,30 @@ export class Agent {
       set: (id, v, at) => void (supply()[id] = { amount: v.toString(), at }),
       since: (id) => supply()[id]?.at,
     };
+  }
+
+  /** The liquidity watcher's last look at each pool, kept in the state on disk like the supply watcher's. */
+  private poolMemory(): PoolLookMemory {
+    const pools = (): NonNullable<WatchBaselines['pools']> => ((this.state.baselines ??= {}).pools ??= {});
+    return {
+      get: (pool) => {
+        const l = pools()[pool];
+        return l && { at: l.at, reserve0: BigInt(l.reserve0), reserve1: BigInt(l.reserve1), liquidity: BigInt(l.liquidity), sqrtPriceX96: BigInt(l.sqrtPriceX96) };
+      },
+      set: (pool, l) => void (pools()[pool] = { at: l.at, reserve0: String(l.reserve0), reserve1: String(l.reserve1), liquidity: String(l.liquidity), sqrtPriceX96: String(l.sqrtPriceX96) }),
+    };
+  }
+
+  /**
+   * The agent's own moves, for the watchers that must not report them: every receipt on the log, the receipts
+   * of an exit whose call is still on its way to the log, and a send whose receipt is not on the log yet (its
+   * fate unknown, or held), from the time it went out.
+   */
+  private ownMoves(): OwnMove[] {
+    const moves: OwnMove[] = [...this.record.receipts, ...(this.pendingReport?.receipts ?? [])].map((r) => ({ venueId: r.venueId, at: r.consensusAt }));
+    if (this.state.unsettled) moves.push({ venueId: this.state.unsettled.venueId, at: this.state.unsettled.since });
+    if (this.state.held) moves.push({ venueId: this.state.held.venueId, at: this.state.held.since });
+    return moves;
   }
 
   /** The signals a check that answered was shown wait no more. */

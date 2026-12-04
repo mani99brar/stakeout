@@ -1,8 +1,8 @@
 // The watchers that compare two looks keep their last look on disk, so a change that happens while the agent
 // is stopped is seen at the first look after it starts again.
 import { describe, expect, it } from 'vitest';
-import { KEYS, tokenRecord, when } from '../watch/fake.js';
-import { makeHarness } from './harness.js';
+import { KEYS, tokenRecord, when, type Route } from '../watch/fake.js';
+import { ENTER, makeHarness, type Harness } from './harness.js';
 
 describe('the supply watcher across a restart', () => {
   it('compares the first look after a start with the last look before it', async () => {
@@ -18,5 +18,53 @@ describe('the supply watcher across a restart', () => {
     const supply = after.signals.filter((s) => s.watcher === 'token-supply');
     expect(supply.map((s) => [s.severity, s.venueId])).toEqual([['alarm', h.venueId]]);
     expect(supply[0]!.summary).toContain('1000000000000 -> 1300000000000');
+  });
+});
+
+describe('the liquidity watcher in the running agent', () => {
+  // The pool account's two rows as the mirror node answers them, at a share of what the harness pool holds.
+  const rowsAt = (h: Harness, pct: bigint): Route =>
+    when([`/api/v1/accounts/${h.poolId}/tokens`], {
+      tokens: [
+        { token_id: h.usdc, balance: Number((30_000_000_000n * pct) / 100n), freeze_status: 'UNFROZEN', kyc_status: 'NOT_APPLICABLE' },
+        { token_id: h.whbar, balance: Number((800_000_000_000n * pct) / 100n), freeze_status: 'UNFROZEN', kyc_status: 'NOT_APPLICABLE' },
+      ],
+      links: { next: null },
+    });
+
+  it('compares the first look after a start with the last look before it', async () => {
+    const h = makeHarness({ leash: null });
+    h.drill('B');
+    const first = await h.round();
+    expect(first.signals.filter((s) => s.watcher === 'pool-liquidity')).toEqual([]);
+    expect(first.notes.join('\n')).not.toContain('pool-liquidity');
+    expect(h.agent.state.baselines?.pools?.[h.poolId]?.reserve0).toBe('30000000000');
+
+    // Most of the pool is withdrawn while the agent is stopped.
+    h.extraRoutes.push(rowsAt(h, 40n));
+    h.restart();
+    const after = await h.round();
+    const fell = after.signals.filter((s) => s.watcher === 'pool-liquidity');
+    expect(fell.map((s) => [s.severity, s.venueId])).toEqual([['alarm', h.venueId]]);
+    expect(fell[0]!.summary).toContain('fell 60%');
+  });
+
+  it("does not report the agent's own entry, and reports a fall after it", async () => {
+    const h = makeHarness({ usdc: 40_000_000n });
+    await h.signLeash();
+    h.drill('B');
+    h.model(ENTER);
+    await h.round();
+    expect(h.position().open).toBe(true);
+    // The pool holds less at the next look, and a receipt of the agent's own landed after the last one.
+    h.extraRoutes.unshift(rowsAt(h, 60n));
+    h.model({});
+    const own = await h.round();
+    expect(own.signals.filter((s) => s.watcher === 'pool-liquidity')).toEqual([]);
+    // A further fall, with no move of the agent's own since the last look, is reported.
+    h.extraRoutes.unshift(rowsAt(h, 30n));
+    h.model({});
+    const next = await h.round();
+    expect(next.signals.filter((s) => s.watcher === 'pool-liquidity').map((s) => s.severity)).toEqual(['alarm']);
   });
 });

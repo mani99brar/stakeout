@@ -55,6 +55,8 @@ export interface LocalState {
 /** What the watchers that compare two looks saw last. Amounts are strings of the token's smallest unit. */
 export interface WatchBaselines {
   supply?: Record<string, { amount: string; at: string }>; // token id -> total supply
+  // pool account -> its two balances, liquidity in range and sqrtPriceX96, as decimal strings
+  pools?: Record<string, { at: string; reserve0: string; reserve1: string; liquidity: string; sqrtPriceX96: string }>;
 }
 
 /** The baselines a dry run keeps between runs, in a file of their own. A file that cannot be read starts afresh. */

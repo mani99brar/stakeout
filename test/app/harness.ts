@@ -91,7 +91,18 @@ export function makeHarness(opts: HarnessOptions = {}) {
   const base: Route[] = [
     when(['/api/v1/contracts/call'], (_u, body) => {
       const { data, to } = JSON.parse(body ?? '{}') as { data: string; to: string };
-      const pool = world.poolOf(poolId);
+      let pool = world.poolOf(poolId);
+      if (to.toLowerCase() !== poolAddress) {
+        // Any other pool of the world (a held token's trading pool) answers the same two reads.
+        try {
+          pool = world.poolOf(`0.0.${BigInt(to)}`);
+        } catch {
+          return reverted();
+        }
+        if (data === sel('slot0()')) return { result: `0x${word(pool.sqrtPriceX96)}${word(1)}${word(0)}${word(1)}${word(1)}${word(0)}${word(1)}` };
+        if (data === sel('liquidity()')) return { result: `0x${word(pool.liquidity)}` };
+        return reverted();
+      }
       if (to.toLowerCase() === poolAddress && data === sel('slot0()')) return { result: `0x${word(pool.sqrtPriceX96)}${word(1)}${word(0)}${word(1)}${word(1)}${word(0)}${word(1)}` };
       if (to.toLowerCase() === poolAddress && data === sel('liquidity()')) return { result: `0x${word(pool.liquidity)}` };
       return reverted();

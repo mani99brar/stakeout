@@ -2,6 +2,7 @@
 import type { Network } from '../config.js';
 import { contractWatcher } from './contracts.js';
 import type { Http } from './http.js';
+import { liquidityWatcher, type OwnMove, type PoolLookMemory } from './liquidity.js';
 import { Mirror } from './mirror.js';
 import type { OffchainSource } from './offchain.js';
 import { reservesWatcher } from './reserves.js';
@@ -12,8 +13,8 @@ import { tokenAdminWatcher } from './token-admin.js';
 import type { Watcher, WatchTarget } from './watcher.js';
 
 export * from './watcher.js';
-export { contractWatcher, reservesWatcher, statusWatcher, supplyWatcher, talkWatcher, tokenAdminWatcher };
-export type { TalkTarget, SupplyMemory };
+export { contractWatcher, liquidityWatcher, reservesWatcher, statusWatcher, supplyWatcher, talkWatcher, tokenAdminWatcher };
+export type { TalkTarget, SupplyMemory, PoolLookMemory, OwnMove };
 export { discoverVenues, findVenue, parseVenueId, poolVenueId, tokenVenueId } from './discover.js';
 export { allowedSources, type OffchainItem, type OffchainSource } from './offchain.js';
 
@@ -26,6 +27,8 @@ export interface WatcherSetup {
   paidSources?: string[]; // from the owner's leash; paid sources not named here are skipped
   ownAccounts?: string[];
   supplyMemory?: SupplyMemory;
+  poolMemory?: PoolLookMemory; // the liquidity watcher's last look at each pool; leave out and each set of watchers starts afresh
+  ownMoves?: OwnMove[]; // the agent's own moves, so the liquidity watcher does not report them
 }
 
 /** Every watcher for a set of venues. */
@@ -35,6 +38,7 @@ export function allWatchers(s: WatcherSetup): Watcher[] {
     tokenAdminWatcher(mirror, s.targets, s.ownAccounts ? { ownAccounts: s.ownAccounts } : {}),
     supplyWatcher(mirror, s.targets, s.supplyMemory ? { memory: s.supplyMemory } : {}),
     reservesWatcher(mirror, s.targets),
+    liquidityWatcher(mirror, s.targets, { ...(s.poolMemory ? { memory: s.poolMemory } : {}), ...(s.ownMoves ? { ownMoves: s.ownMoves } : {}) }),
     contractWatcher(mirror, s.targets),
     statusWatcher(s.http, s.network),
   ];
