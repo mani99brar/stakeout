@@ -153,14 +153,18 @@ export class Upkeep {
 
   // ---------- (l) the books ----------
 
-  private async add(line: LedgerEntry): Promise<void> {
+  /** Adds a line to the books. True when the line is in the books now: just stored, or there already. */
+  private async add(line: LedgerEntry): Promise<boolean> {
     const books = this.agent.parts.books;
-    if (!books || this.agent.parts.dryRun) return;
+    if (!books || this.agent.parts.dryRun) return false;
     try {
       await books.add(line);
+      return true;
     } catch (err) {
       const why = err instanceof Error ? err.message : String(err);
-      if (!why.includes('already in the books')) this.agent.note(`a book line was refused: ${why}`);
+      if (why.includes('already in the books')) return true;
+      this.agent.note(`a book line was refused: ${why}`);
+      return false;
     }
   }
 
@@ -206,12 +210,14 @@ export class Upkeep {
         const failed = pending.what.startsWith('failed: ');
         const url = `${NETWORKS[parts.network].hashscan}/transaction/${fee.id}`;
         const base = { at: fee.at, txId: pending.txId, url, tinybar: fee.tinybar, usdPerHbar: s.hbarUsd };
-        await this.add(failed ? failedActionLine({ ...base, what: pending.what.slice(8) }) : networkFeeLine({ ...base, note: pending.what }));
+        // A fee stays pending until its line is in the books: a cost is never dropped because a write failed.
+        const booked = await this.add(failed ? failedActionLine({ ...base, what: pending.what.slice(8) }) : networkFeeLine({ ...base, note: pending.what }));
+        if (!booked) still.push(pending);
       } catch {
         still.push(pending);
       }
     }
-    state.pendingFees = still.slice(-500);
+    state.pendingFees = still;
   }
 
   /** The fee the network charged for a transaction, by its Hedera id or its EVM hash. */

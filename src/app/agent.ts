@@ -233,6 +233,9 @@ export class Agent {
     if (this.has('heir')) await this.heir.tick(s);
     await this.upkeep.hourly(s);
 
+    // The ids of this round's own log messages go to disk with the round, so their fees reach the books
+    // even if the process stops before the hourly step.
+    for (const txId of this.parts.logTxIds.splice(0)) this.state.pendingFees.push({ txId, what: 'a message on the public log' });
     this.state.seenSignals = this.state.seenSignals.slice(-2000);
     this.save();
     return this.report;
@@ -892,7 +895,7 @@ export class Agent {
         this.inFlight = sending.catch(() => undefined);
         const receipt = await sending;
         receipts.push(receipt);
-        await this.afterMove(s, receipt);
+        await this.afterMove(s, receipt, true, call);
         return receipt;
       } catch (err) {
         await this.failed(s, call, action, err);
@@ -926,7 +929,7 @@ export class Agent {
         this.inFlight = sending.catch(() => undefined);
         const receipt = await sending;
         receipts.push(receipt);
-        await this.afterMove(s, receipt, false);
+        await this.afterMove(s, receipt, false, call);
       }
     } catch (err) {
       await this.failed(s, call, { kind: 'exit', venueId: call.venueId, fractionBps: call.fractionBps ?? FULL, min: [] }, err);
@@ -1000,7 +1003,7 @@ export class Agent {
     }
   }
 
-  private async afterMove(s: Situation, receipt: ActionReceipt, publishNow = true): Promise<void> {
+  private async afterMove(s: Situation, receipt: ActionReceipt, publishNow = true, under?: Call): Promise<void> {
     this.report.moved.push(receipt);
     this.state.ownMove = true;
     // HBAR that came out of a position belongs to the book; HBAR that went into one leaves it.
@@ -1012,7 +1015,9 @@ export class Agent {
       this.state.bookHbarTinybar = (next > 0n ? next : 0n).toString();
     }
     if (receipt.action === 'exit') {
-      const call = this.record.calls.find((c) => c.call.seq === receipt.callSeq)?.call;
+      // The call is handed in: one that went ahead of a slow log is not in the record yet, and a part
+      // taken out must not be scored as the whole.
+      const call = under ?? this.record.calls.find((c) => c.call.seq === receipt.callSeq)?.call;
       this.upkeep.rememberExit(s, receipt, call?.word === 'PARTIAL' ? (call.fractionBps ?? FULL) : FULL);
     }
     this.save();
