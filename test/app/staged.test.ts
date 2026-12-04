@@ -38,6 +38,12 @@ describe('a staged run', () => {
     }
   });
 
+  it('sets aside the findings the owner names, and refuses a key that is not a finding', () => {
+    const checked = checkDrill('testnet', stagedDrill('testnet', [A], { note: 'Staged on testnet', waive: ['depth', 'peg'] }));
+    expect(checked.profiles[0]!.waive).toEqual(['depth', 'peg']);
+    expect(() => stagedDrill('testnet', [A], { note: 'x', waive: ['everything' as never] })).toThrow(/waive must list finding keys/);
+  });
+
   it('refuses mainnet, an empty list, a venue listed twice and an id it cannot hold', () => {
     expect(() => stagedDrill('mainnet', [A], { note: 'x' })).toThrow(/test network/);
     expect(() => stagedDrill('testnet', [], { note: 'x' })).toThrow(/at least one venue/);
