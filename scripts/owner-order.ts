@@ -3,6 +3,9 @@
 //   owner-order.ts exit-only <note>          the emergency order: the agent takes everything out and
 //                                            enters nothing until re-armed
 //   owner-order.ts re-arm <note>             ends exit-only; the loss stop is measured afresh
+//   owner-order.ts policy                    puts the fingerprint (sha256) of POLICY.md, or of the file
+//                                            STAKEOUT_POLICY_FILE names, on the governance topic; the agent
+//                                            only watches until it matches the policy it runs under
 //   owner-order.ts resolved <note>           ends a hold: the agent held every money move after a send
 //                                            whose fate it could not learn; say in the note what was found
 //   owner-order.ts bypass <proposal id> <note>     lets a waiting proposal through before its
@@ -17,12 +20,13 @@
 // Every order is a labelled public message; there is no silent way to give one.
 // Cost: one log message, under $0.01, paid by the owner's account.
 import type { LogMessage } from '../src/types.js';
+import { readPolicy } from '../src/app/wire.js';
 import { ownerDesk, refuseOptions } from './owner-lib.js';
 
 refuseOptions(process.argv.slice(2));
 const [what, ...rest] = process.argv.slice(2);
-const usage = 'usage: owner-order.ts exit-only <note> | re-arm <note> | resolved <note> | bypass <proposal id> <note> | end-ghost-run <run id> <note> | state';
-if (!what || !['exit-only', 're-arm', 'resolved', 'bypass', 'end-ghost-run', 'state'].includes(what)) throw new Error(usage);
+const usage = 'usage: owner-order.ts exit-only <note> | re-arm <note> | resolved <note> | policy | bypass <proposal id> <note> | end-ghost-run <run id> <note> | state';
+if (!what || !['exit-only', 're-arm', 'resolved', 'policy', 'bypass', 'end-ghost-run', 'state'].includes(what)) throw new Error(usage);
 
 const desk = await ownerDesk();
 try {
@@ -31,7 +35,10 @@ try {
   } else {
     const at = new Date().toISOString();
     let msg: LogMessage;
-    if (what === 'exit-only' || what === 're-arm' || what === 'resolved') {
+    if (what === 'policy') {
+      const { hash } = readPolicy(process.env);
+      msg = { v: 1, type: 'policy', hash, at };
+    } else if (what === 'exit-only' || what === 're-arm' || what === 'resolved') {
       const note = rest.join(' ');
       if (!note) throw new Error(usage);
       msg = { v: 1, type: 'approval', what, note, at };

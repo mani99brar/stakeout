@@ -23,6 +23,7 @@ import type { Roles } from '../log/standing.js';
 import { mirrorAccountLookup, teamWalletsFromEnv, type TeamWallets } from '../log/team-wallets.js';
 import { loadTopics, readTopicRecord } from '../log/topics.js';
 import { createMarketClient } from '../market/client.js';
+import { roleProblems } from '../market/roles.js';
 import { ethersMarketPort } from '../market/evm.js';
 import { makeReaders } from '../profile/profile.js';
 import type { Leash } from '../types.js';
@@ -219,9 +220,22 @@ export async function wire(opts: WireOptions): Promise<Wired> {
       const entity = await chain.get<{ evm_address?: string }>(`/api/v1/contracts/${contractId}`);
       if (!entity.evm_address) throw new Error(`no contract ${contractId} on ${network}`);
       const port = throughQueue(sender.queue, ethersMarketPort(signer.evm, entity.evm_address), ['open', 'proposeAnswer', 'finalize', 'claim']);
-      const roleSet = await port.roles();
-      if (roleSet.agent.toLowerCase() !== signer.evmAddress.toLowerCase()) throw new Error(`market ${contractId} names ${roleSet.agent} as its agent, not this key's account`);
-      market = { client: createMarketClient(port, { contractId }), contractId };
+      // The contract's roles must be this key, the configured owner and the configured arbitrator. If not,
+      // the market is off for this run and the agent says so loudly; an unsure round then takes half out.
+      const evmOf = async (account: string | undefined): Promise<string | null> => {
+        if (!account) return null;
+        try {
+          return (await chain.get<{ evm_address?: string }>(`/api/v1/accounts/${account}`)).evm_address ?? null;
+        } catch {
+          return null;
+        }
+      };
+      const problems = roleProblems(await port.roles(), { agent: signer.evmAddress, owner: await evmOf(roles?.owner), arbitrator: await evmOf(roles?.arbitrator) });
+      if (problems.length === 0) {
+        market = { client: createMarketClient(port, { contractId }), contractId };
+      } else {
+        say(`MARKET OFF: market ${contractId} is not used this run because ${problems.join('; ')}. An unsure round takes half out without asking anyone.`);
+      }
     }
   } else if (features.has('market') && !dryRun) {
     say('the market is switched on but STAKEOUT_MARKET_CONTRACT is not set: an unsure round takes half out without asking anyone');

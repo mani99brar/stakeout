@@ -262,7 +262,10 @@ export class Agent {
       this.report.allocation = allocate({ leash: s.leash, profiles: s.profiles, positions: s.positions, capitalUsd: s.capitalUsd });
       this.report.entryChecks = this.entryChecks(s, this.report.allocation);
       // A send whose fate is unknown holds every money move, the plain rules' included, until it is known.
-      if (!(await this.checkUnsettled(s))) {
+      // A policy on the log other than the one the agent runs under: the agent only watches.
+      const policyProblem = this.policyProblem(s);
+      if (policyProblem) this.note(`only watching: ${policyProblem}`);
+      if (!policyProblem && !(await this.checkUnsettled(s))) {
         const ruled = await this.rulesFirst(s);
         const closed = ruled ? false : await this.market.closeDue(s);
         if (!ruled && !closed) {
@@ -806,6 +809,20 @@ export class Agent {
     } catch (err) {
       this.note(`the report that money is held did not reach the log; it is tried again next round (${err instanceof Error ? err.message : String(err)})`);
     }
+  }
+
+  /**
+   * Why the agent may not act under the policy it runs: the owner's fingerprint of POLICY.md on the
+   * governance topic must be the hash of the text the agent was started with. Read with the governance
+   * state every round, so at start and every hour too. Null when they agree, or with no log (a draft leash).
+   */
+  policyProblem(s: Situation): string | null {
+    if (!s.gov || this.parts.draftLeash) return null;
+    const mine = this.parts.policy.hash;
+    const posted = s.gov.policy;
+    if (!posted) return `the owner has not put the policy's fingerprint on the governance topic; the agent runs under ${mine} (owner-order.ts policy)`;
+    if (posted.hash !== mine) return `the policy on the governance topic (${posted.hash}, message #${posted.ref.sequenceNumber}) is not the one the agent runs under (${mine}); restart it with that policy, or have the owner publish this one`;
+    return null;
   }
 
   /** Sends one action under a published call and books it. Null when it did not go through. */

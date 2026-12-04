@@ -34,6 +34,7 @@ export const ARBITRATOR = '0.0.1002';
 export const TOPICS = { calls: '0.0.9001', books: '0.0.9002', approvals: '0.0.9003' };
 export const MARKET_ID = '0.0.9100';
 export const MODEL = 'claude-opus-5-5';
+export const POLICY_HASH = `sha256:${'ab'.repeat(32)}`;
 const OWNER_EVM = '0x' + 'c3'.repeat(20);
 const ARBITRATOR_EVM = '0x' + 'd4'.repeat(20);
 
@@ -48,6 +49,7 @@ export interface HarnessOptions {
   leash?: Partial<Leash> | null; // null: the owner signs nothing
   usdc?: bigint; // idle USDC the agent starts with
   submitDelayMs?: () => number; // how slow the consensus service is, asked per message
+  policy?: false; // false: the owner never puts the policy's fingerprint on the log
 }
 
 export type ModelAnswer = Record<string, unknown>;
@@ -193,7 +195,7 @@ export function makeHarness(opts: HarnessOptions = {}) {
     agentAccount: account.id,
     roles: { owner: OWNER, arbitrator: ARBITRATOR, agent: account.id },
     challengePeriodMs: 4 * 3_600_000,
-    policy: { text: 'STAY when nothing unusual is on record. LEAVE when a public record shows the money can be taken or locked.', hash: `sha256:${'ab'.repeat(32)}` },
+    policy: { text: 'STAY when nothing unusual is on record. LEAVE when a public record shows the money can be taken or locked.', hash: POLICY_HASH },
     chain: world,
     sender: world.sender(account),
     log,
@@ -214,6 +216,7 @@ export function makeHarness(opts: HarnessOptions = {}) {
 
   let parts = partsFor();
   let agent = new Agent(parts);
+  let policyPosted = false;
 
   const leash: Leash = {
     version: 1,
@@ -265,6 +268,11 @@ export function makeHarness(opts: HarnessOptions = {}) {
       fakeMarket.now = BigInt(world.nowSeconds);
     },
     async signLeash(over: Partial<Leash> = {}): Promise<void> {
+      // Before the first leash, the owner puts the policy's fingerprint on the log, as the runbook says.
+      if (!policyPosted && opts.policy !== false) {
+        policyPosted = true;
+        await ownerLog.publish({ v: 1, type: 'policy', hash: POLICY_HASH, at: clock().toISOString() });
+      }
       await ownerLog.publish({ v: 1, type: 'leash', leash: { ...leash, ...over } });
       h.advance(1000);
     },
