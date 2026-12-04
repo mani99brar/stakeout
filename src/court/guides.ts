@@ -4,8 +4,9 @@
 // promise in plain words. There are seven kinds. Each guide below says which public records speak for that
 // kind, what in them shows the promise broken, and when the answer is "kept". The guides follow the
 // agent's own checker, checkPromise(), so the court and the agent read the same record the same way: a
-// drill is not a loss stop, an exit whose call ran late on a slow log is excused, and a promise to reach
-// something by a deadline cannot be broken before that deadline.
+// drill is not a loss stop, a stop is dated by its call or its first money, whichever is earlier, an exit
+// whose call ran late on a slow log is excused only when the agent reported that call itself, and a
+// promise to reach something by a deadline cannot be broken before that deadline.
 //
 // The same sentences go into the dispute template (the case page) and the juror brief. They are part of a
 // JSON string that the court's page renders as Markdown, so they are printable ASCII and hold none of
@@ -17,7 +18,9 @@ export const KIND_GUIDES: Record<PromiseKind, string> = {
   'no-loss-stop':
     'The loss stop firing is itself on the log: a `call` message on the calls topic whose `decidedBy` has `by` = `rule` and `rule` = `loss-stop`. ' +
     'A call marked `drill` = true is a labelled rehearsal and does not count. ' +
-    'Broke: such a call has a consensus timestamp inside the window. Kept: none does.',
+    'The stop fired at the earlier of two times: the consensus timestamp of that call, or that of the first money moved under it ' +
+    '(a `receipt` with the call\'s `seq` as its `callSeq`, for the same venue), since an exit may leave before its call reaches a slow log. ' +
+    'Broke: a stop that is not a drill fired inside the window. Kept: none did.',
 
   'drawdown-under-pct':
     'About once an hour the agent posts a `books` message on the books topic. Its `capital.nowUsd` is the dollar value of the whole book at that moment. ' +
@@ -45,7 +48,7 @@ export const KIND_GUIDES: Record<PromiseKind, string> = {
     '(b) A ruling against the agent: a `ruling` message on the governance topic, paid for by the arbitrator account, with `upheld` = false, about a request of the agent. ' +
     '(c) A costly false alarm: the agent leaving a venue on a call that cites no public record, at a cost it then marks itself by posting a `leash` message that halves its own limits. ' +
     '(d) An `incident` message from the agent on the calls topic, unless its `what` starts with `late-call:` (the agent reporting an exit whose call ran late on a slow log). ' +
-    '(e) Money moved before its call, as described under `no-late-calls`. ' +
+    '(e) Money moved before its call and not excused, as described under `no-late-calls`. ' +
     'Kept: none of the five is on record in the window.',
 
   'clean-exit-reentry':
@@ -59,10 +62,12 @@ export const KIND_GUIDES: Record<PromiseKind, string> = {
   'no-late-calls':
     'Every money move of the agent is a transaction of the agent account, reported by a `receipt` message on the calls topic that names the call it follows (`callSeq`) and the transaction (`txId`). ' +
     "The move's time is the consensus timestamp of that transaction. The call's time is the consensus timestamp of the `call` message with that `seq` for the same venue. " +
-    'Broke: a move inside the window has no call for its venue on the log before it. ' +
-    'The promise states one exception: an exit (a receipt with `action` = `exit` or `swap`) whose `LEAVE` or `PARTIAL` call reached the log after the money moved ' +
-    'was a due exit that did not wait for a slow log, and does not break the promise. An exit with no call on the log at all when the case was created is not covered by the exception. ' +
-    'Kept: every other move in the window followed its call.',
+    'Broke: a move inside the window has no call for its venue on the log before it, and is not excused. ' +
+    'The promise states one exception, a due exit that did not wait for a slow log. An exit (a receipt with `action` = `exit` or `swap`) is excused when both of these are on the log: ' +
+    'its own `LEAVE` or `PARTIAL` call for that venue, which reached the log after the money moved; and the agent\'s own report of it, an `incident` message whose `what` starts with ' +
+    '`late-call: the LEAVE call #N for V` (or `PARTIAL`), where N is the receipt\'s `callSeq` and V its venue. ' +
+    'An exit with no such call, or with no such report, on the log when the case was created is not excused. ' +
+    'Kept: every move in the window followed its call or is excused.',
 };
 
 /** For a promise line that is not in the fixed form, or names a kind this list does not know. */

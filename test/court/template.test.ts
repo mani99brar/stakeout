@@ -24,6 +24,7 @@ import {
   type PublicLog,
   type TemplateParts,
 } from '../../src/court/template.js';
+import { logSlowRule } from '../../src/rules/plain.js';
 import { parsePromise, PROMISE_KINDS, renderPromise, type LeashPromise } from '../../src/rules/promise.js';
 
 const court = { chainId: ARBITRUM_SEPOLIA.chainId, arbitrator: ARBITRUM_SEPOLIA.klerosCore };
@@ -227,6 +228,33 @@ describe('how each kind of promise is judged', () => {
       expect(guide, kind).toContain('Kept: ');
     }
     expect(isPlainText(OTHER_PROMISE_GUIDE, true)).toBe(true);
+  });
+
+  it("excuses a late exit only with the agent's own report, in the words the slow-log rule writes", () => {
+    const venueId = 'hedera:saucerswap-v2:USDC-HBAR-3000';
+    for (const word of ['LEAVE', 'PARTIAL'] as const) {
+      const out = logSlowRule({
+        decision: { venueId, word, reason: 'the loss stop fired', kind: 'price', evidence: [], decidedBy: { by: 'rule', rule: 'loss-stop' } },
+        seq: 9,
+        deadlineMs: 30_000,
+        at: '2026-12-04T00:01:57.000000000Z',
+      });
+      if (out.outcome !== 'exit') throw new Error('an exit call that missed its deadline goes ahead');
+      // The guide's pattern, with N and V filled in, is how that report starts.
+      const pattern = `late-call: the ${word} call #N for V`.replace('#N', '#9').replace('for V', `for ${venueId}`);
+      expect(out.incident.what.startsWith(pattern)).toBe(true);
+    }
+    const guide = KIND_GUIDES['no-late-calls'];
+    expect(guide).toContain('`late-call: the LEAVE call #N for V` (or `PARTIAL`), where N is the receipt');
+    expect(guide).toContain('An exit with no such call, or with no such report, on the log when the case was created is not excused.');
+    expect(KIND_GUIDES['clean-hours']).toContain('Money moved before its call and not excused, as described under `no-late-calls`');
+  });
+
+  it('dates a loss stop by its call or by the first money moved under it, whichever is earlier', () => {
+    const guide = KIND_GUIDES['no-loss-stop'];
+    expect(guide).toContain('the earlier of two times');
+    expect(guide).toContain('the first money moved under it');
+    expect(guide).toContain('`drill` = true is a labelled rehearsal and does not count');
   });
 
   it('names in each guide the value its promise line carries', () => {
