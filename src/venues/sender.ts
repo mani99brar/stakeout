@@ -27,6 +27,7 @@ import { NETWORKS } from '../config.js';
 import type { Signer } from '../hedera.js';
 import { QueueMisuse, keyQueue, type KeyQueue } from './key-queue.js';
 import { decodeRevert } from './mirror.js';
+import { sdkPrecheckRefusal } from './precheck.js';
 import { NotFound, TxFailed, VenueRefused, type ChainReader, type TxOutcome, type TxSender } from './ports.js';
 
 export interface SenderOptions {
@@ -156,7 +157,11 @@ export class HederaSender implements TxSender {
     try {
       response = await send();
     } catch (err) {
-      throw new TxFailed(statusOf(err), 'turned away before it ran', null);
+      // Only a node's own refusal at precheck says the transaction never ran. A timeout, a lost connection or
+      // a busy network after the SDK's retries says nothing about whether an earlier attempt landed.
+      const refused = sdkPrecheckRefusal(err);
+      if (refused) throw new TxFailed(refused, 'refused by the node before it ran', null, true);
+      throw new TxFailed(statusOf(err), 'no answer from the network on whether it ran', null);
     }
     const txId = response.transactionId.toString();
     try {

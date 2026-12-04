@@ -158,7 +158,15 @@ export class Runner {
       }
       throw err;
     }
-    for (const token of tokens) await this.revokeLeftover(token);
+    // The main call went through and moved money: its receipt must reach the caller whatever the clean-up
+    // does. An error here would be read as the action's own, and a refusal as proof that nothing moved.
+    for (const token of tokens) {
+      try {
+        await this.revokeLeftover(token);
+      } catch {
+        // A take-back that failed shows up as an open allowance on the next read, to the same allowed spender.
+      }
+    }
     return outcome;
   }
 

@@ -10,6 +10,8 @@
 //    has moved past the last one.
 import { Contract, type Provider, type TransactionReceipt, type TransactionRequest, type Wallet } from 'ethers';
 import { netFromEnv, NETWORKS } from '../config.js';
+import { TxFailed } from '../venues/ports.js';
+import { relayPrecheckRefusal } from '../venues/precheck.js';
 import { answerFromCode, MARKET_ABI, phaseFromCode } from './abi.js';
 import type { MarketPort, OnChainQuestion } from './client.js';
 
@@ -84,7 +86,16 @@ export async function sendAndWait(
   requireSelectedNetwork(chainId);
   const gasPrice = await relayGasPrice(provider);
   const nonce = await retryRead(() => provider.getTransactionCount(wallet.address, 'latest'));
-  const tx = await wallet.sendTransaction({ ...request, type: 0, gasPrice, nonce, chainId });
+  let tx: Awaited<ReturnType<Wallet['sendTransaction']>>;
+  try {
+    tx = await wallet.sendTransaction({ ...request, type: 0, gasPrice, nonce, chainId });
+  } catch (err) {
+    // The relay or the node refused it before it ran: said as such, so a caller knows nothing moved.
+    // Any other failure here (a timeout, a lost connection) leaves its fate unknown and goes up as it came.
+    const refused = relayPrecheckRefusal(err);
+    if (refused) throw new TxFailed(refused, 'refused by the relay before it ran', null, true);
+    throw err;
+  }
   let receipt: TransactionReceipt | null;
   try {
     receipt = await tx.wait(1, 180_000);

@@ -1713,8 +1713,13 @@ const TX_SETTLE_MS = 4 * 60_000;
 /** One form for a transaction id: the mirror node writes 0.0.N-secs-nanos, the SDK 0.0.N@secs.nanos. */
 const txKey = (id: string): string => id.replace('@', '-').replace(/\.(\d+)$/, '-$1');
 
-/** True when the error says for certain what the send did: refused before sending, or failed on the chain. */
-function outcomeKnown(err: unknown): boolean {
+/**
+ * True when the error says for certain what the send did: refused by code before sending, refused by the
+ * network at precheck (it never ran), or failed on the chain. A send with no answer stays unknown.
+ */
+export function outcomeKnown(err: unknown): boolean {
   if (err instanceof ActionRefused || err instanceof PlanRefused || err instanceof VenueRefused) return true;
-  return err instanceof TxFailed && err.txId !== null && err.reason !== 'no receipt';
+  if (!(err instanceof TxFailed)) return false;
+  if (err.refusedAtPrecheck) return true;
+  return err.txId !== null && err.reason !== 'no receipt';
 }

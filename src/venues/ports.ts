@@ -52,12 +52,17 @@ export interface TxOutcome {
   gasUsed: number;
 }
 
-/** The transaction failed on chain or was turned away before it ran. A failed contract call still pays for its gas. */
+/**
+ * The transaction failed on chain, was refused before it ran, or got no answer. A failed contract call still
+ * pays for its gas. `refusedAtPrecheck` is true only when the node or relay itself refused it before it ran
+ * (see ./precheck.ts): then it certainly moved nothing. With no txId and no such refusal, its fate is unknown.
+ */
 export class TxFailed extends Error {
   constructor(
     readonly status: string,
     readonly reason: string,
     readonly txId: string | null,
+    readonly refusedAtPrecheck: boolean = false,
   ) {
     super(`transaction failed: ${status}${reason ? ` (${reason})` : ''}${txId ? ` ${txId}` : ''}`);
     this.name = 'TxFailed';
