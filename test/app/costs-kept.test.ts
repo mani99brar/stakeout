@@ -45,6 +45,37 @@ describe('fees on their way to the books', () => {
   });
 });
 
+describe('a receipt on its way to the books', () => {
+  it('is booked whole when it pays out a token the agent has no price for', async () => {
+    const h = makeHarness({ leash: null });
+    const books = h.parts.books!;
+    const other = '0.0.10282787'; // a dollar token that is neither HBAR nor the network's USDC
+    const txId = '0.0.5001@1800000200.000000001';
+    await h.agent.upkeep.bookReceipt(0.05, {
+      callSeq: 3,
+      action: 'collect',
+      venueId: 'hedera:saucerswap-v2:0.0.10418141',
+      txId,
+      consensusAt: '2026-12-04T10:00:00.000Z',
+      url: 'https://example.org/tx',
+      received: [
+        { token: other, amount: 290_000n },
+        { token: 'HBAR', amount: 5_000_000n },
+      ],
+      spent: [],
+      networkFee: { token: 'HBAR', amount: 2_000_000n },
+    });
+    // The fee, the fees earned in the unpriced token and the fees earned in HBAR: none is lost.
+    const booked = books.all().filter((l) => l.txId === txId);
+    expect(booked.map((l) => [l.side, l.source, l.token, l.amount, l.usd])).toEqual([
+      ['cost', 'network-fee', 'HBAR', 2_000_000n, 0.001],
+      ['revenue', 'pool-fees', other, 290_000n, 0],
+      ['revenue', 'pool-fees', 'HBAR', 5_000_000n, 0.0025],
+    ]);
+    expect(booked[1]!.note).toMatch(/^price unknown /);
+  });
+});
+
 describe('call numbers', () => {
   it('never reuse a number that already has a receipt, even when its call did not reach the log', () => {
     const record = new LogRecord();

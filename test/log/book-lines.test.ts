@@ -198,12 +198,14 @@ describe('book lines from an action’s receipt', () => {
     expect(lines[1]).toMatchObject({ txId: tx(22), at: at(22), note: `fees collected from ${VENUE}` });
   });
 
-  it('does not book what an exit returns as revenue, and stops on a token the books cannot hold', () => {
+  it('does not book what an exit returns as revenue, and books a token it has no price for instead of stopping', () => {
     const exited: ActionReceipt = { ...base, action: 'exit', spent: [], received: [{ token: usdc, amount: 10_100_000n }] };
     expect(receiptLines(exited, opts).map((l) => l.source)).toEqual(['network-fee']);
     const odd: ActionReceipt = { ...base, action: 'collect', received: [{ token: '0.0.999', amount: 5n }] };
-    expect(() => receiptLines(odd, opts)).toThrow(/0\.0\.999 cannot be booked/);
-    expect(() => receiptLines({ ...base, networkFee: { token: usdc, amount: 1n } }, opts)).toThrow(/paid in HBAR/);
+    expect(receiptLines(odd, opts)[1]).toMatchObject({ side: 'revenue', source: 'pool-fees', token: '0.0.999', amount: 5n, usd: 0 });
+    expect(receiptLines(odd, opts)[1]!.note).toMatch(/^price unknown \(no price was given for 0\.0\.999\)/);
+    // A fee stated in another token is booked in that token; nothing is refused.
+    expect(receiptLines({ ...base, networkFee: { token: usdc, amount: 1n } }, opts)).toMatchObject([{ side: 'cost', source: 'network-fee', token: 'USDC', amount: 1n, usd: 0.000001 }]);
   });
 
   it('gives lines the books accept', async () => {
