@@ -78,6 +78,7 @@ export interface RoundReport {
   entryChecks: { venueId: string; targetUsd: number; ok: boolean; why: string }[];
   allocation: Allocation | null;
   capitalUsd: number;
+  positions: PositionState[]; // as read at the start of the round
   signals: Signal[];
   said: LogMessage[];
   moved: ActionReceipt[];
@@ -212,7 +213,7 @@ export class Agent {
   async round(): Promise<RoundReport> {
     await this.start();
     const at = this.parts.now().toISOString();
-    this.report = { at, drill: false, leash: null, profiles: [], entryChecks: [], allocation: null, capitalUsd: 0, signals: [], said: [], moved: [], wouldDo: [], modelCalls: 0, notes: [] };
+    this.report = { at, drill: false, leash: null, profiles: [], entryChecks: [], allocation: null, capitalUsd: 0, positions: [], signals: [], said: [], moved: [], wouldDo: [], modelCalls: 0, notes: [] };
     this.drill = loadDrill(this.parts.network, this.parts.drillFile);
     if (this.drill) {
       this.report.drill = true;
@@ -227,6 +228,7 @@ export class Agent {
     this.report.profiles = s.profiles;
     this.report.signals = s.signals;
     this.report.capitalUsd = s.capitalUsd;
+    this.report.positions = s.positions;
 
     await this.publishGrades(s);
     await this.upkeep.keepScore(s);
@@ -710,7 +712,7 @@ export class Agent {
   private situationPrint(s: Situation, allocation: Allocation): { coarse: string; fine: string } {
     const step = Math.max(this.parts.tune.minMoveUsd, 0.01);
     const coarse = allocation.targets.map((t) => {
-      const room = t.changeUsd >= this.parts.tune.minMoveUsd ? 'room' : t.changeUsd <= -this.parts.tune.minMoveUsd ? 'over' : 'in line';
+      const room = this.roomUsd(s, t.venueId) >= this.parts.tune.minMoveUsd ? 'room' : t.changeUsd <= -this.parts.tune.minMoveUsd ? 'over' : 'in line';
       // Whether code would let an entry through: a wait that ends or a read that is whole again is news.
       const door = this.entryBlock(s, t.venueId) === null ? 'may-enter' : 'shut';
       return `${t.venueId}:${t.grade}:${room}:${s.positions.find((p) => p.venueId === t.venueId)?.open ? 'open' : 'closed'}:${door}`;
@@ -754,7 +756,7 @@ export class Agent {
       if (!profile) continue;
       const target = allocation.targets.find((t) => t.venueId === venueId);
       const placedUsd = s.positions.find((p) => p.venueId === venueId && p.open)?.valueUsd ?? 0;
-      const roomUsd = Math.max(0, target?.changeUsd ?? 0);
+      const roomUsd = target ? this.roomUsd(s, venueId) : 0;
       const apr = profile.estimates?.feeAprPct;
       const base = placedUsd > 0 ? placedUsd : roomUsd;
       const feesPerDayUsd = typeof apr === 'number' && Number.isFinite(apr) && apr > 0 ? (base * apr) / 100 / 365 : 0;
@@ -807,8 +809,7 @@ export class Agent {
     const entries = this.record.calls.filter((c) => c.call.venueId === venueId && c.call.word === 'RE-ENTER' && this.record.hasReceipt(c.call.seq));
     const recent = entries.slice(1).filter((c) => now - Date.parse(c.ref.consensusAt) < 24 * 3_600_000);
     if (recent.length >= LIMITS.maxRecentresPerDay) return `it was re-entered ${recent.length} times in the last 24 hours, the most a day allows`;
-    const target = this.report.allocation?.targets.find((t) => t.venueId === venueId);
-    if (!target || target.changeUsd < this.parts.tune.minMoveUsd) return `the leash leaves less room there than the smallest move ($${this.parts.tune.minMoveUsd})`;
+    if (this.roomUsd(s, venueId) < this.parts.tune.minMoveUsd) return `the leash leaves less room there than the smallest move ($${this.parts.tune.minMoveUsd})`;
     if (this.entryGive(s, venueId).length === 0) return 'the agent holds nothing that can pay for it inside that venue';
     return null;
   }
@@ -1110,14 +1111,38 @@ export class Agent {
     }
   }
 
+  /**
+   * What an entry into this venue may place now, with every other placement left as it is: the least of the
+   * grade's cap less what is there, the total cap less all that is placed, the cap on moving money less all
+   * moving money placed (for a moving venue), and the idle money. The allocator's targets fill the best venue
+   * first; this is the room for the venue the model chose, whichever it is. Zero where the allocator bars it.
+   */
+  roomUsd(s: Situation, venueId: string): number {
+    const leash = s.leash;
+    const target = this.report.allocation?.targets.find((t) => t.venueId === venueId);
+    const profile = s.profiles.find((p) => p.venue.id === venueId);
+    if (!leash || !target || !profile || leash.exitOnly) return 0;
+    const open = s.positions.filter((p) => p.open);
+    const valueOf = (id: string): number => open.filter((p) => p.venueId === id).reduce((sum, p) => sum + p.valueUsd, 0);
+    const placed = open.reduce((sum, p) => sum + p.valueUsd, 0);
+    const moving = open.filter((p) => s.refs.find((r) => r.id === p.venueId)?.exposure !== 'steady').reduce((sum, p) => sum + p.valueUsd, 0);
+    const cap = leash.maxUsdByGrade[profile.grade] ?? 0;
+    const room = Math.min(
+      cap - valueOf(venueId),
+      leash.maxTotalUsd - placed,
+      s.capitalUsd - placed,
+      profile.venue.exposure !== 'steady' ? leash.maxMovingUsd - moving : Infinity,
+    );
+    return Number.isFinite(room) && room > 0 ? Math.floor(room * 100 + 1e-6) / 100 : 0;
+  }
+
   /** What an entry into a venue places: the allocator's gap, paid from idle USDC first and then from the book's own HBAR. */
   private entryGive(s: Situation, venueId: string): TokenAmount[] {
-    const target = this.report.allocation?.targets.find((t) => t.venueId === venueId);
     const ref = s.refs.find((r) => r.id === venueId);
-    if (!target || !ref || !(target.changeUsd > 0)) return [];
+    const gap = this.roomUsd(s, venueId);
+    if (!ref || !(gap > 0)) return [];
     const { usdc, whbar } = NETWORKS[this.parts.network].tokens;
     const give: TokenAmount[] = [];
-    const gap = target.changeUsd;
     const adapter = s.adapters.find((a) => a.ref.id === venueId);
     if (adapter instanceof TokenHoldingAdapter) {
       // A held token is bought with the one money its trading pool pairs it with: USDC, or the book's own HBAR.

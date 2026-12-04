@@ -151,7 +151,12 @@ export function makeHarness(opts: HarnessOptions = {}) {
     const next = answers.shift();
     if (!next) throw new Error('the test did not expect a model call here');
     if (next.unavailable === true) return { stdout: '', stderr: 'the model is down', exitCode: 1, timedOut: false };
-    return { stdout: stream({ model: MODEL, structured: { venueId, word: 'STAY', fractionBps: null, kind: 'security', reason: 'Nothing unusual is on record.', evidence: [], needsDeepReview: false, unsure: null, ...next } }), stderr: '', exitCode: 0, timedOut: false };
+    const item = (over: ModelAnswer): ModelAnswer => ({ venueId, word: 'STAY', fractionBps: null, kind: 'security', reason: 'Nothing unusual is on record.', evidence: [], unsure: null, ...over });
+    // An answer with a `venues` list is the model's word for several venues in one call; any other is one venue's.
+    const structured = Array.isArray(next.venues)
+      ? { needsDeepReview: next.needsDeepReview ?? false, venues: (next.venues as ModelAnswer[]).map(item) }
+      : { ...item(next), needsDeepReview: false, ...next };
+    return { stdout: stream({ model: MODEL, structured }), stderr: '', exitCode: 0, timedOut: false };
   };
 
   // ----- the market -----
