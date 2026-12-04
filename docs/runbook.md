@@ -61,9 +61,11 @@ to close.
 - Everything it does is written to `data/rehearsal/journal.json`: each step, each round's messages, and
   every transaction with its HashScan link.
 - If it stops, run the same command again. Finished steps are skipped.
-- A step that sends a transaction and did not finish is not sent again on its own. The script names the
-  step and stops. Look at the accounts on HashScan, then add `--clear <step>` if nothing landed or
-  `--done <step>` if it did.
+- A step that sends a transaction from outside the agent (funding, the topics, the market's deployment, a
+  bet, a claim, a purchase, one of the owner's messages) is marked before it sends. If the run dies inside
+  such a step, the next run names the step and stops. Look at the accounts on HashScan, then add
+  `--clear <step>` if nothing landed or `--done <step>` if it did (`--done market=0.0.N` for the market).
+  The agent's own rounds need no mark: the agent never repeats a move it has already made.
 - It stops by itself before it would spend more than 21 HBAR or make more than 24 model calls.
 - When it ends, the agent is out of the pool and under your exit-only order. To run the whole story
   again, move `data/rehearsal` aside first: the next run then makes new topics and a new market.
@@ -74,7 +76,9 @@ to close.
 ## 3. Going live on mainnet
 
 These are your steps. Nothing in the repository runs them for you, and none of them has been run on
-mainnet: the commands were tried on testnet, where each refuses or works as written here. Each signing command needs
+mainnet. On testnet the commands of steps 3, 5 and 9 were run as far as their checks (wrong key, wrong
+version, topics already made, mainnet without the confirming word), and `owner-order.ts` published a
+bypass; the messages they send are the same ones the rehearsal's owner sent. Each signing command needs
 `STAKEOUT_CONFIRM_MAINNET=yes` beside `STAKEOUT_NETWORK=mainnet`; without it the command refuses before it
 reads any key.
 
@@ -109,8 +113,9 @@ From your own wallet, send to the address of step 1:
   at least 25 HBAR: one entry costs about 3.3 HBAR and one exit about 1.3.
 - The USDC it is to place, up to the total of your leash.
 
-Send the HBAR first, then the USDC. An account made by a first transfer accepts tokens without a
-separate step; if your wallet still refuses the USDC, stop and ask before trying anything else.
+Send the HBAR first, then the USDC. An account made by a first transfer should accept tokens without a
+separate step. This was not tried on mainnet: if your wallet refuses the USDC, stop and ask before trying
+anything else.
 
 The first transfer creates the account (the sender pays about $0.05 for that). Then read its account id:
 

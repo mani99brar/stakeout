@@ -526,8 +526,9 @@ export class Agent {
       mode = 'review';
       decision = await brain.review(input);
     }
-    // Every start of the model's CLI counts, a second try inside one check included.
-    this.report.modelCalls += traces.reduce((n, t) => n + Math.max(1, t.attempts), 0);
+    // Every start of the model's CLI counts, a second try inside one check included; a check that never
+    // reached the model counts nothing.
+    this.report.modelCalls += traces.reduce((n, t) => n + t.attempts, 0);
     for (const t of traces) await this.upkeep.bookModelCall(s, t);
     this.state.lastModelAt = s.at;
     this.state.lastModelPrint = print;

@@ -116,10 +116,17 @@ const save = (): void => writeFileSync(journalFile, JSON.stringify(journal, null
 journal.started ??= {};
 for (const [flag, finish] of [['--clear', false], ['--done', true]] as const) {
   const i = process.argv.indexOf(flag);
-  const name = i >= 0 ? process.argv[i + 1] : undefined;
-  if (!name) continue;
+  const arg = i >= 0 ? process.argv[i + 1] : undefined;
+  if (!arg) continue;
+  const [name, value] = arg.split('=') as [string, string | undefined];
+  if (finish) {
+    // Later steps use what these three hand on. Topics and the question are found again by the step
+    // itself, so they are cleared, not marked done; the market's contract id has to be given.
+    if (name === 'topics' || name === 'unsure') throw new Error(`use --clear ${name}: the step looks first and takes up what is already there`);
+    if (name === 'market' && !/^\d+\.\d+\.\d+$/.test(value ?? '')) throw new Error('name the contract that was deployed: --done market=0.0.N');
+    journal.done[name] = { at: new Date().toISOString(), ...(value === undefined ? {} : { out: value }) };
+  }
   delete journal.started[name];
-  if (finish) journal.done[name] = { at: new Date().toISOString() };
   save();
 }
 const txUrl = (id: string): string => `${cfg.hashscan}/transaction/${id}`;
@@ -246,7 +253,7 @@ const topics = await step('topics', async () => {
   if (record.createdBy !== ids.agent) throw new Error(`the topics in ${dataDir} were made by ${record.createdBy}, not by this agent`);
   for (const name of ['calls', 'books', 'approvals'] as const) noteTx('topics', `topic ${record[name]} (${name}) created`, record.transactions[name].replace('@', '-').replace(/\.(\d+)$/, '-$1'));
   return { calls: record.calls, books: record.books, approvals: record.approvals };
-});
+}, { sends: true });
 
 await step('judgement', async () => {
   // The rehearsal's own store. Its one version is the live one with the wait before going back in set to
@@ -366,7 +373,7 @@ try {
       exitOnly: false,
     };
     await ownerSays('first-leash', { v: 1, type: 'leash', leash }, 'signed the first leash ($2 in all, testnet)');
-  });
+  }, { sends: true });
 
   // ---------- 2. the agent adopts the position it already holds ----------
   await step('adopt', async () => {
@@ -472,6 +479,10 @@ try {
       const tx = await sendMarketCall(signers.owner.evm, marketAddress, 'bypass', [key]);
       noteTx('owner-ends-market-wait', 'the owner ends the challenge period of the answer on the market contract', tx.hash);
     }, { sends: true });
+    // The same bypass as a labelled message on the public log, where the answer's proposal waits too.
+    await step('owner-ends-answer-wait', async () => {
+      await ownerSays('owner-ends-answer-wait', { v: 1, type: 'bypass', target: 'challenge-period', proposalId: `market-answer:${question.id}`, note: 'rehearsal: the owner ends the wait on the answer; the same was done on the market contract', at: new Date().toISOString() }, `ended the challenge period of the answer to ${question.id} on the log`);
+    }, { sends: true });
     await step('settle', async () => {
       drill('rehearsal: the market is settled');
       await sleep(8_000);
@@ -541,7 +552,7 @@ try {
   if (requestId) {
     await step('owner-ends-leash-wait', async () => {
       await ownerSays('owner-ends-leash-wait', { v: 1, type: 'bypass', target: 'challenge-period', proposalId: requestId, note: 'rehearsal: the owner lets the request through early', at: new Date().toISOString() }, `ended the challenge period of leash request ${requestId}`);
-    });
+    }, { sends: true });
     await step('leash-in-force', async () => {
       drill('rehearsal: the longer leash is in force');
       const report = await round('leash-in-force');
@@ -608,7 +619,7 @@ try {
     });
     await step('owner-ends-ghost-run', async () => {
       await ownerSays('owner-ends-ghost-run', { v: 1, type: 'bypass', target: 'ghost-run', proposalId: runId, note: 'rehearsal: the owner ends the ghost run early', at: new Date().toISOString() }, `ended ghost run ${runId} early`);
-    });
+    }, { sends: true });
     await step('ghost-end', async () => {
       drill('rehearsal: the ghost run is over and the comparison is made');
       const report = await round('ghost-end');
@@ -619,7 +630,7 @@ try {
   // ---------- 15. the owner orders exit-only: the final full exit, and the last books ----------
   await step('owner-orders-exit', async () => {
     await ownerSays('owner-orders-exit', { v: 1, type: 'approval', what: 'exit-only', note: 'rehearsal over: everything comes out', at: new Date().toISOString() }, 'ordered exit-only');
-  });
+  }, { sends: true });
   await step('final-exit', async () => {
     drill('rehearsal: the final exit on the owner\'s order');
     agent.state.lastHourlyAt = undefined;

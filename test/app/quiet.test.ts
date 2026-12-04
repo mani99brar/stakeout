@@ -25,6 +25,9 @@ describe('the first entry', () => {
     h.drill('B');
     h.model({}); // the quick check: nothing unusual
     const first = await h.round();
+    // The first books under a signed leash already carry the score lines.
+    expect(first.said.some((m) => m.type === 'books')).toBe(true);
+    expect(first.notes.join('\n')).not.toContain('could not be worked out');
 
     const calls = await h.calls();
     expect(calls.map((c) => `${c.seq} ${c.word} ${c.decidedBy.by}`)).toEqual(['1 STAY model', '2 RE-ENTER rule']);
