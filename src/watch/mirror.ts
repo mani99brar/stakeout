@@ -216,6 +216,19 @@ export class Mirror {
   }
 
   /**
+   * One storage slot as it stood at a past moment (whole seconds since 1970), or undefined when
+   * it had not been written by then. A past value never changes, so it may be reused for long.
+   */
+  async slotAt(contractId: string, slot: string, atSeconds: number, ttlMs = 24 * 60 * 60_000): Promise<MirrorSlot | undefined> {
+    assertId(contractId);
+    const body = await this.http.getJson<{ state: MirrorSlot[] }>(this.slotAtUrl(contractId, slot, atSeconds), { ttlMs });
+    return body.state[0];
+  }
+  slotAtUrl(contractId: string, slot: string, atSeconds: number): string {
+    return `${this.base}/contracts/${contractId}/state?slot=${slot}&timestamp=lte:${Math.floor(atSeconds)}.000000000`;
+  }
+
+  /**
    * Runs a read-only contract call on the mirror node. Returns the raw result, or undefined
    * when the call reverts (the contract has no such function).
    */

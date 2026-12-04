@@ -31,6 +31,17 @@ export interface Readers {
 const selector = (signature: string): string => keccakText(signature).slice(0, 10);
 
 
+// A pool keeps two running counters of the fees it has paid per unit of liquidity in range. They
+// sit in storage slots 1 and 2, which is where the mirror node can show their value at a past
+// moment; the public functions of the same name give their value now, and are used to check
+// that the slots are what they are taken for.
+const FEE_GROWTH = [
+  { slot: '0x1', getter: selector('feeGrowthGlobal0X128()') },
+  { slot: '0x2', getter: selector('feeGrowthGlobal1X128()') },
+] as const;
+const FEE_GROWTH_DAYS = 30;
+const DAY_SECONDS = 86_400;
+
 const PAUSE_SELECTORS = ['pause()', 'unpause()'].map(selector);
 const UPGRADE_SELECTORS = ['upgradeTo(address)', 'upgradeToAndCall(address,bytes)'].map(selector);
 
@@ -204,7 +215,44 @@ class Collector {
     return facts;
   }
 
-  async pool(venue: VenueRef): Promise<PoolFacts> {
+  /**
+   * The growth of the pool's two fee counters over the last 30 whole UTC days. Both ends are
+   * midnights, so the figure changes once a day and is the same whenever in the day it is read.
+   * Undefined when the pool is younger than that, or when the slots do not agree with the
+   * counters' own functions (the storage layout is not a public promise, so it is checked).
+   */
+  private async feeGrowth(contractId: string, nowMs: number): Promise<PoolFacts['feeGrowth']> {
+    const { mirror } = this.r;
+    const to = Math.floor(nowMs / 1000 / DAY_SECONDS) * DAY_SECONDS;
+    const from = to - FEE_GROWTH_DAYS * DAY_SECONDS;
+    const CHECK_TTL = 6 * 60 * 60_000;
+    const grown: bigint[] = [];
+    for (const { slot, getter } of FEE_GROWTH) {
+      // Each read is made only if the one before it gave something: a contract with no such
+      // slot or function costs one request, not four.
+      const stored = await mirror.slot(contractId, slot, CHECK_TTL);
+      const answered = stored ? await mirror.call(contractId, getter, CHECK_TTL) : undefined;
+      const then = answered ? await mirror.slotAt(contractId, slot, from) : undefined;
+      const until = then ? await mirror.slotAt(contractId, slot, to) : undefined;
+      if (!stored || !answered || !then || !until) return undefined;
+      const [storedNow, counterNow, a, b] = [BigInt(stored.value), word(answered, 0), BigInt(then.value), BigInt(until.value)];
+      // The slot is the counter if it equals what the function answers (a swap may land between
+      // the two reads, hence the small allowance) and it only ever grew.
+      const drift = counterNow - storedNow;
+      if (drift < 0n || drift * 100n > counterNow - a || a > b || b > counterNow) return undefined;
+      grown.push(b - a);
+    }
+    return {
+      from: new Date(from * 1000).toISOString(),
+      to: new Date(to * 1000).toISOString(),
+      days: FEE_GROWTH_DAYS,
+      token0X128: grown[0]!,
+      token1X128: grown[1]!,
+      url: mirror.slotAtUrl(contractId, FEE_GROWTH[0].slot, to),
+    };
+  }
+
+  async pool(venue: VenueRef, nowMs: number): Promise<PoolFacts> {
     const { mirror, saucer } = this.r;
     const contractId = venue.contract!;
     const listed = (await saucer.v2Pools()).find((p) => p.contractId === contractId);
@@ -246,6 +294,13 @@ class Collector {
       this.gaps.push(`volume history of ${contractId} (${(err as Error).message})`);
     }
 
+    let feeGrowth: PoolFacts['feeGrowth'];
+    try {
+      feeGrowth = await this.feeGrowth(contractId, nowMs);
+    } catch (err) {
+      this.gaps.push(`fee counters of ${contractId} (${(err as Error).message})`);
+    }
+
     const facts: PoolFacts = {
       contractId,
       url: mirror.contractUrl(contractId),
@@ -258,6 +313,7 @@ class Collector {
       reservesUrl: mirror.accountTokensUrl(contractId),
       daily,
       dailyUrl: saucer.poolDailyUrl(listed.id, 32),
+      ...(feeGrowth ? { feeGrowth } : {}),
       contract: await this.contract(contractId, false),
     };
 
@@ -409,7 +465,7 @@ export async function collectFacts(venue: VenueRef, r: Readers): Promise<VenueFa
   const listed = new Map((await r.saucer.tokens()).map((t) => [t.id, t] as const));
   const tokens: TokenFacts[] = [];
   for (const id of venue.tokens) tokens.push(await c.token(id, listed.get(id), protocols, !isPool || !isDollarToken(venue.network, id)));
-  const pool = isPool ? await c.pool(venue) : undefined;
+  const pool = isPool ? await c.pool(venue, nowMs) : undefined;
 
   const venueProtocols = isPool && venue.network === 'mainnet' ? protocols.filter((p) => (SAUCERSWAP_V2.llamaSlugs as readonly string[]).includes(p.slug)) : [];
   const allProtocols = [...venueProtocols, ...tokens.flatMap((t) => t.protocols)];

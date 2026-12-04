@@ -54,7 +54,15 @@ export interface GradedProfile extends RiskProfile {
   notCurrent?: string[]; // what could not be read, in plain words
   held?: HeldInput[]; // inputs standing in from an earlier read, each within its stated keep time
   basis: ScoreLine[];
-  estimates: { feeAprPct?: number; dailyVolatilityPct?: number; tvlUsd?: number; change7dPct?: number; flow7dPct?: number; volumeDays?: number };
+  estimates: {
+    feeAprPct?: number;
+    feeAprFrom?: 'fee counters' | 'volume'; // measured from the pool's fee counters, or estimated from volume when they could not be used
+    feeDays?: number; // the days the fee figure covers
+    dailyVolatilityPct?: number;
+    tvlUsd?: number;
+    change7dPct?: number; // liquidity in dollars, last finished day against the day 7 before: the drain check
+    flow7dPct?: number; // liquidity, last week's mean against the week before, price moves taken out: the sentiment input
+  };
   sourcesDown: string[];
 }
 
@@ -442,11 +450,26 @@ export function flow7dPct(bars: DayBar[], deflate: (b: DayBar) => number | undef
 /**
  * For a pool, the dollar value of a fixed amount of liquidity moves with the square root of its
  * tokens' prices (exactly so for liquidity spread over every price, and to first order for a
- * band around the price). This returns that factor for a day from the tokens' own daily dollar
- * prices; a dollar token counts as 1. Undefined when a moving token has no price for the day.
+ * band around the price). This returns that factor for a day; a dollar token counts as 1.
+ *
+ * A pool of one dollar token and one moving token carries the moving token's price in its own
+ * daily bars (the close is token1 per token0), so the factor comes from the same record as the
+ * liquidity figure and the two can never be a day apart. The exchange writes a token's own
+ * daily bar later than a pool's, which would otherwise leave the newest day without a price for
+ * the first hours after midnight UTC. Other pools use the tokens' own daily dollar prices, and
+ * the factor is undefined for a day one of them lacks.
  */
 function priceFactor(f: VenueFacts): { deflate: (b: DayBar) => number | undefined; moving: string[] } {
   const moving = f.tokens.filter((t) => !t.dollar);
+  const dollars = f.tokens.filter((t) => t.dollar);
+  if (f.pool && moving.length === 1 && dollars.length === 1) {
+    const dollarIsToken0 = f.pool.reserves[0]?.tokenId === dollars[0]!.id;
+    return {
+      moving: [moving[0]!.symbol],
+      // close = token1 per token0: with the dollar as token0 the moving token is worth 1/close dollars.
+      deflate: (b) => (b.close > 0 && Number.isFinite(b.close) ? Math.sqrt(dollarIsToken0 ? 1 / b.close : b.close) : undefined),
+    };
+  }
   const byDay = moving.map((t) => new Map(t.daily.map((b) => [b.day, b.close] as const)));
   return {
     moving: moving.map((t) => t.symbol),
@@ -749,6 +772,42 @@ function priceScore(f: VenueFacts, pg: PegRead, tvlShares: Map<string, number>):
 // ---------- profit (an estimate) ----------
 
 const REF_POSITION_USD = 1_000;
+
+/** The liquidity $1,000 buys when spread evenly across a band around today's price, with each token's dollar value per smallest unit. */
+function referencePosition(p: PoolFacts, tokens: TokenFacts[], bandPct: number): { refL: number; usd0: number; usd1: number } | undefined {
+  const t0 = tokens.find((t) => t.id === p.reserves[0]?.tokenId);
+  const t1 = tokens.find((t) => t.id === p.reserves[1]?.tokenId);
+  const p0 = t0 ? usablePrice(t0) : undefined;
+  const p1 = t1 ? usablePrice(t1) : undefined;
+  if (!t0 || !t1 || p0 === undefined || p1 === undefined || p.sqrtPriceX96 <= 0n) return undefined;
+  const sqrtP = Number(p.sqrtPriceX96) / 2 ** 96;
+  const k = Math.sqrt(1 + bandPct / 100);
+  const usd0 = p0 / 10 ** t0.decimals;
+  const usd1 = p1 / 10 ** t1.decimals;
+  // Dollar value of one unit of liquidity placed across [P/(1+band), P*(1+band)].
+  const usdPerL = (1 / sqrtP - 1 / (sqrtP * k)) * usd0 + (sqrtP - sqrtP / k) * usd1;
+  if (!(usdPerL > 0)) return undefined;
+  return { refL: REF_POSITION_USD / usdPerL, usd0, usd1 };
+}
+
+/**
+ * Yearly fee income, in percent, of the same reference position, measured instead of estimated:
+ * what the pool's own fee counters paid a unit of liquidity in range over the last 30 whole UTC
+ * days, times the liquidity $1,000 buys in the band. It needs no volume figure, no fee tier and
+ * no guess at how much liquidity is in range right now, which is why it is preferred: the
+ * liquidity in range at one moment moved by 10% within a quarter of an hour on the live pool,
+ * and the volume estimate moved with it. It still assumes the position stayed in range.
+ */
+export function measuredFeeAprPct(p: PoolFacts, tokens: TokenFacts[], bandPct: number): { aprPct: number; incomeUsd: number } | undefined {
+  const g = p.feeGrowth;
+  const ref = referencePosition(p, tokens, bandPct);
+  if (!g || !ref || !(g.days > 0) || g.token0X128 < 0n || g.token1X128 < 0n) return undefined;
+  const perUnit = (Number(g.token0X128) / 2 ** 128) * ref.usd0 + (Number(g.token1X128) / 2 ** 128) * ref.usd1;
+  const incomeUsd = ref.refL * perUnit;
+  if (!Number.isFinite(incomeUsd)) return undefined;
+  return { aprPct: (incomeUsd / REF_POSITION_USD) * (365 / g.days) * 100, incomeUsd };
+}
+
 /**
  * Fee income is read from the mean daily volume of this many finished days. A week was too
  * short: one busy day entering a 7-day window moved the estimate by 40% and the profit score by
@@ -767,30 +826,23 @@ export const volumeWindow = (daily: DayBar[]): DayBar[] => daily.slice(-VOLUME_D
  * out of range and rewards. Undefined with fewer than 7 finished days.
  */
 export function feeAprPct(p: PoolFacts, tokens: TokenFacts[], bandPct: number): number | undefined {
-  const t0 = tokens.find((t) => t.id === p.reserves[0]?.tokenId);
-  const t1 = tokens.find((t) => t.id === p.reserves[1]?.tokenId);
-  const p0 = t0 ? usablePrice(t0) : undefined;
-  const p1 = t1 ? usablePrice(t1) : undefined;
+  const ref = referencePosition(p, tokens, bandPct);
   const days = volumeWindow(p.daily);
-  if (!t0 || !t1 || p0 === undefined || p1 === undefined || days.length < MIN_VOLUME_DAYS || p.sqrtPriceX96 <= 0n) return undefined;
-  const sqrtP = Number(p.sqrtPriceX96) / 2 ** 96;
-  const k = Math.sqrt(1 + bandPct / 100);
-  // Dollar value of one unit of liquidity placed across [P/(1+band), P*(1+band)].
-  const usdPerL = (1 / sqrtP - 1 / (sqrtP * k)) * (p0 / 10 ** t0.decimals) + (sqrtP - sqrtP / k) * (p1 / 10 ** t1.decimals);
-  if (!(usdPerL > 0)) return undefined;
-  const refL = REF_POSITION_USD / usdPerL;
+  if (!ref || days.length < MIN_VOLUME_DAYS) return undefined;
+  const { refL } = ref;
   const share = refL / (Number(p.liquidity) + refL);
   const dailyVolume = days.reduce((a, b) => a + b.volumeUsd, 0) / days.length;
   const dailyIncome = dailyVolume * (p.feePips / 1_000_000) * p.lpFeeShare * share;
   return (dailyIncome * 365 * 100) / REF_POSITION_USD;
 }
 
-function profitScore(f: VenueFacts): { score: number; finding: Finding; aprPct?: number; days?: number } {
+function profitScore(f: VenueFacts): { score: number; finding: Finding; aprPct?: number; days?: number; from?: 'fee counters' | 'volume' } {
   if (f.pool) {
     // The band is the one the agent itself opens: a position ten times narrower would earn ten
     // times the share of fees, and scoring that would promise income the agent never collects.
     const band = f.venue.exposure === 'steady' ? LIMITS.steadyRangePct : LIMITS.rangePct;
-    const apr = feeAprPct(f.pool, f.tokens, band);
+    const measured = measuredFeeAprPct(f.pool, f.tokens, band);
+    const apr = measured?.aprPct ?? feeAprPct(f.pool, f.tokens, band);
     const days = volumeWindow(f.pool.daily);
     const volume = days.reduce((a, b) => a + b.volumeUsd, 0);
     const evidence: Evidence[] = [
@@ -802,16 +854,40 @@ function profitScore(f: VenueFacts): { score: number; finding: Finding; aprPct?:
     }
     // A negative volume figure from the API must not push the score under its floor.
     const score = Math.round(20 + 80 * (1 - Math.exp(-Math.max(0, apr) / 30)));
+    // A small yield is shown with two decimals: "0.0%" would read as none at all.
+    const shown = apr < 1 ? pct(apr, 2) : pct(apr);
+    if (measured && f.pool.feeGrowth) {
+      const g = f.pool.feeGrowth;
+      const volumeNote = days.length ? ` By the exchange's own figures traders did ${usd(volume)} of volume in the last ${days.length} finished days at the ${pct(f.pool.feePips / 10_000, 2)} tier.` : '';
+      return {
+        score,
+        aprPct: apr < 1 ? Math.round(apr * 100) / 100 : round1(apr),
+        days: g.days,
+        from: 'fee counters',
+        finding: {
+          factor: {
+            key: 'activity',
+            finding:
+              `Fee income (estimate): read from the pool's own fee counters over the ${g.days} whole days that ended at 00:00 UTC on ${g.to.slice(0, 10)}. ` +
+              `A $${REF_POSITION_USD.toLocaleString('en-US')} position within ±${band}% of today's price that stayed in range all that time would have been paid about $${measured.incomeUsd.toFixed(2)}, which is ${shown} a year.${volumeNote} ` +
+              'It leaves out impermanent loss, time out of range, rewards and network fees.',
+            concern: apr < 2 ? 'medium' : 'none',
+            evidence: [{ what: 'The pool\'s fee counter on the mirror node, as it stood at the end of the period', url: g.url }, ...evidence],
+          },
+        },
+      };
+    }
     return {
       score,
-      aprPct: round1(apr),
+      aprPct: apr < 1 ? Math.round(apr * 100) / 100 : round1(apr),
       days: days.length,
+      from: 'volume',
       finding: {
         factor: {
           key: 'activity',
           finding:
             `Fee income (estimate): traders paid fees on ${usd(volume)} of volume in the last ${days.length} finished days (about ${usd(volume / days.length)} a day) at the ${pct(f.pool.feePips / 10_000, 2)} tier, of which liquidity providers keep ${pct(f.pool.lpFeeShare * 100, 0)}. ` +
-            `A $${REF_POSITION_USD.toLocaleString('en-US')} position within ±${band}% of today's price would earn about ${pct(apr)} a year in fees if that volume repeats and the price stays in the band. ` +
+            `A $${REF_POSITION_USD.toLocaleString('en-US')} position within ±${band}% of today's price would earn about ${shown} a year in fees if that volume repeats and the price stays in the band. ` +
             'It leaves out impermanent loss, time out of range, rewards and network fees.',
           concern: apr < 2 ? 'medium' : 'none',
           evidence,
@@ -1010,7 +1086,8 @@ export function scoreVenue(f: VenueFacts, thresholds: Thresholds): GradedProfile
     basis,
     estimates: {
       ...(profit.aprPct !== undefined ? { feeAprPct: profit.aprPct } : {}),
-      ...(profit.days !== undefined ? { volumeDays: profit.days } : {}),
+      ...(profit.from !== undefined ? { feeAprFrom: profit.from } : {}),
+      ...(profit.days !== undefined ? { feeDays: profit.days } : {}),
       ...(price.volPct !== undefined ? { dailyVolatilityPct: price.volPct } : {}),
       ...(d.tvlUsd !== undefined ? { tvlUsd: Math.round(d.tvlUsd) } : {}),
       ...(d.change !== undefined ? { change7dPct: round1(d.change) } : {}),

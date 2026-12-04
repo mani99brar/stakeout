@@ -72,6 +72,12 @@ export interface PoolFacts {
   reservesUrl: string;
   daily: DayBar[];
   dailyUrl: string;
+  /**
+   * What the pool's own fee counters grew by over whole UTC days: the fees paid to liquidity in
+   * range, per unit of liquidity, in each token's smallest unit times 2^128. Absent when the
+   * pool is younger than the window or its storage could not be matched to its counters.
+   */
+  feeGrowth?: { from: string; to: string; days: number; token0X128: bigint; token1X128: bigint; url: string };
   contract: ContractFacts;
   factory?: { id: string; url: string; owner?: string; ownerKey: KeyShape; ownerUrl?: string };
 }

@@ -303,6 +303,97 @@ describe('a source that goes down', () => {
   });
 });
 
+describe('fee counters of a pool', () => {
+  const TO = Date.parse('2026-12-03T00:00:00Z') / 1000; // the last midnight before the stand-in's clock
+  const FROM = TO - 30 * 86_400;
+  const hex = (v: bigint): string => `0x${v.toString(16).padStart(64, '0')}`;
+  interface Counter {
+    then?: bigint; // the slot 30 days before; absent = not written yet
+    until: bigint;
+    now: bigint;
+    answered?: bigint; // what the function answers now; defaults to the slot
+  }
+  /** Routes for the two counters, to be tried before the general ones. */
+  function counters(c0: Counter, c1: Counter, opts: { stateDown?: boolean } = {}): Route[] {
+    const out: Route[] = [];
+    [c0, c1].forEach((c, i) => {
+      const slot = `slot=0x${i + 1}`;
+      const state = (v: bigint | undefined, ts: string) => (opts.stateDown ? new Response('down', { status: 503 }) : { state: v === undefined ? [] : [{ slot: hex(BigInt(i + 1)), value: hex(v), timestamp: ts }], links: { next: null } });
+      out.push(when([`/api/v1/contracts/${POOL}/state`, slot, `timestamp=lte:${FROM}.`], () => state(c.then, `${FROM - 50}.000000000`)));
+      out.push(when([`/api/v1/contracts/${POOL}/state`, slot, `timestamp=lte:${TO}.`], () => state(c.until, `${TO - 50}.000000000`)));
+      out.push(when([`/api/v1/contracts/${POOL}/state`, slot], () => state(c.now, `${TO + 40_000}.000000000`)));
+    });
+    out.push(
+      when(['/api/v1/contracts/call'], (_u, body) => {
+        const { data, to } = JSON.parse(body ?? '{}') as { data: string; to: string };
+        if (to !== POOL_ADDR) return undefined;
+        if (data === sel('feeGrowthGlobal0X128()')) return { result: hex(c0.answered ?? c0.now) };
+        if (data === sel('feeGrowthGlobal1X128()')) return { result: hex(c1.answered ?? c1.now) };
+        return undefined;
+      }),
+    );
+    return out;
+  }
+  async function graded(extra: Route[]) {
+    const net = fakeNet([...extra, ...routes()]);
+    const readers = makeReaders('mainnet', { http: net.http, now: () => net.clock.now });
+    const venue = findVenue(await discoverVenues(readers.saucer), POOL)!;
+    const facts = await collectFacts(venue, readers);
+    return { net, readers, venue, facts, profile: await profile(venue, readers) };
+  }
+  const Q = 2n ** 128n;
+  const good: [Counter, Counter] = [
+    { then: 5n * Q, until: 6n * Q, now: 6n * Q + Q / 50n },
+    { then: 7n * Q, until: 9n * Q, now: 9n * Q + Q / 40n },
+  ];
+
+  it('reads their growth over 30 whole UTC days, and the profile is scored from it', async () => {
+    const { facts, profile: p, net } = await graded(counters(...good));
+    expect(facts.pool!.feeGrowth).toEqual({
+      from: '2026-11-03T00:00:00.000Z',
+      to: '2026-12-03T00:00:00.000Z',
+      days: 30,
+      token0X128: Q,
+      token1X128: 2n * Q,
+      url: `https://mainnet-public.mirrornode.hedera.com/api/v1/contracts/${POOL}/state?slot=0x1&timestamp=lte:${TO}.000000000`,
+    });
+    expect(p.estimates.feeAprFrom).toBe('fee counters');
+    expect(p.current).toBe(true);
+    // Eight reads the first time, none on the next round: past values never change.
+    expect(net.calls.filter((c) => c.url.includes('timestamp=lte:')).length).toBe(4);
+  });
+
+  it('is the same at any hour of the day, whatever happened since midnight', async () => {
+    const morning = await graded(counters(...good));
+    const later: [Counter, Counter] = [{ ...good[0], now: 6n * Q + Q / 2n }, { ...good[1], now: 9n * Q + Q }];
+    const evening = await graded(counters(...later));
+    expect(evening.facts.pool!.feeGrowth).toEqual(morning.facts.pool!.feeGrowth);
+    expect(evening.profile.scores.profit).toBe(morning.profile.scores.profit);
+  });
+
+  it('falls back to the volume estimate when the slots are not the counters, or the pool is too young', async () => {
+    // The function answers something else than the slot holds: the layout is not the one assumed.
+    const wrong = await graded(counters({ ...good[0], answered: 3n * Q }, good[1]));
+    expect(wrong.facts.pool!.feeGrowth).toBeUndefined();
+    expect(wrong.profile.estimates.feeAprFrom).toBe('volume');
+    expect(wrong.profile.current).toBe(true); // nothing failed to answer; there is simply no such measure
+    // A counter that ran backwards is not a counter.
+    expect((await graded(counters({ then: 6n * Q, until: 5n * Q, now: 6n * Q }, good[1]))).facts.pool!.feeGrowth).toBeUndefined();
+    // Thirty days ago the pool had not paid a fee yet.
+    const young = await graded(counters({ until: good[0].until, now: good[0].now }, good[1]));
+    expect(young.facts.pool!.feeGrowth).toBeUndefined();
+    expect(young.profile.estimates.feeAprFrom).toBe('volume');
+  });
+
+  it('marks the profile as not current when the counters cannot be read at all', async () => {
+    const { facts, profile: p } = await graded(counters(...good, { stateDown: true }));
+    expect(facts.pool!.feeGrowth).toBeUndefined();
+    expect(facts.gaps.some((g) => g.startsWith(`fee counters of ${POOL}`))).toBe(true);
+    expect(p.current).toBe(false);
+    expect(p.estimates.feeAprFrom).toBe('volume');
+  });
+});
+
 describe('profile on testnet', () => {
   it('does not borrow mainnet prices or issuers for testnet ids', async () => {
     const TUSDC = '0.0.5449';

@@ -2,7 +2,7 @@
 // could not be read. Each test changes one such thing and checks how far a score may go.
 import { describe, expect, it } from 'vitest';
 import type { Thresholds, VenueRef } from '../../src/types.js';
-import { feeAprPct, flow7dPct, scoreVenue, VOLUME_DAYS } from '../../src/profile/score.js';
+import { feeAprPct, flow7dPct, measuredFeeAprPct, scoreVenue, VOLUME_DAYS } from '../../src/profile/score.js';
 import { DEFAULT_THRESHOLDS } from '../../src/profile/thresholds.js';
 import { bars, healthyPool, NOW, pool, POOL, quietTalk, token, usdc, USDC, USDT0, whbar } from './facts.js';
 
@@ -17,7 +17,8 @@ describe('one day entering a window', () => {
     expect(VOLUME_DAYS).toBe(30);
     expect(busyDay.scores.profit - quiet.scores.profit).toBeGreaterThanOrEqual(0);
     expect(busyDay.scores.profit - quiet.scores.profit).toBeLessThanOrEqual(2);
-    expect(busyDay.estimates.volumeDays).toBe(30);
+    expect(busyDay.estimates.feeDays).toBe(30);
+    expect(busyDay.estimates.feeAprFrom).toBe('volume');
     expect(busyDay.factors.find((f) => f.finding.startsWith('Fee income'))!.finding).toContain('in the last 30 finished days');
     // The same day read through a 7-day mean, for comparison: about a third more income.
     const f = healthyPool();
@@ -55,6 +56,58 @@ describe('one day entering a window', () => {
   });
 });
 
+describe('fee income measured from the pool\'s own fee counters', () => {
+  const Q128 = 2n ** 128n;
+  // $800k a day at 0.15% with three quarters to providers is $900 a day; spread over the pool's
+  // liquidity in range (376e12) that is this much USDC, in its smallest unit, per unit of liquidity.
+  const perDay = (900 * 1e6) / 376e12;
+  const growth = (days: number, extra = 0) => ({ from: '2026-11-03T00:00:00.000Z', to: '2026-12-03T00:00:00.000Z', days: 30, token0X128: BigInt(Math.round((perDay * days + extra) * 1e12)) * (Q128 / 10n ** 12n), token1X128: 0n, url: 'https://mainnet-public.mirrornode.hedera.com/api/v1/contracts/0.0.3964804/state?slot=0x1&timestamp=lte:1796256000.000000000' });
+
+  it('is worked out by hand: counter growth times the liquidity $1,000 buys', () => {
+    // Both tokens worth $1 with 6 decimals at a price of 1, a band of 1%: one unit of liquidity
+    // costs 2 * (1 - 1/sqrt(1.01)) millionths of a dollar. Fees of (1 - 1/sqrt(1.01)) / 1000 of a
+    // smallest unit of each token per unit of liquidity therefore pay $1 on $1,000 in 30 days.
+    const one = (id: string, symbol: string) => token(id, symbol, { dollar: true, priceUsd: 1 });
+    const x = (1 - 1 / Math.sqrt(1.01)) / 1000;
+    const g = BigInt(Math.round(x * 1e15)) * (Q128 / 10n ** 15n);
+    const reserves = [USDC, USDT0].map((tokenId) => ({ tokenId, amount: 135_000_000_000n, frozen: false, kycRevoked: false, associated: true }));
+    const p = pool({ sqrtPriceX96: 2n ** 96n, reserves, feeGrowth: { from: '2026-11-03T00:00:00.000Z', to: '2026-12-03T00:00:00.000Z', days: 30, token0X128: g, token1X128: g, url: 'https://example.org/slot' } });
+    const got = measuredFeeAprPct(p, [one(USDC, 'USDC'), one(USDT0, 'USDT0')], 1)!;
+    expect(got.incomeUsd).toBeCloseTo(1, 6);
+    expect(got.aprPct).toBeCloseTo((1 / 1000) * (365 / 30) * 100, 6);
+    expect(measuredFeeAprPct(pool(), [usdc(), whbar()], 10)).toBeUndefined(); // no counters read: the volume estimate is used
+  });
+
+  it('is preferred over the volume estimate, and agrees with it when liquidity in range held still', () => {
+    const measured = scoreVenue(healthyPool({ pool: pool({ feeGrowth: growth(30) }) }), T);
+    const estimated = scoreVenue(healthyPool(), T);
+    expect(measured.estimates.feeAprFrom).toBe('fee counters');
+    expect(estimated.estimates.feeAprFrom).toBe('volume');
+    expect(measured.estimates.feeAprPct!).toBeCloseTo(estimated.estimates.feeAprPct!, 0);
+    const line = measured.factors.find((f) => f.finding.startsWith('Fee income'))!;
+    expect(line.finding).toContain('(estimate)');
+    expect(line.finding).toContain('read from the pool\'s own fee counters over the 30 whole days that ended at 00:00 UTC on 2026-12-03');
+    expect(line.evidence[0]!.url).toContain('/state?slot=0x1&timestamp=lte:');
+  });
+
+  it('does not move when the liquidity in range right now moves, as the volume estimate does', () => {
+    // The live case: liquidity in range went from 344e12 to 381e12 in thirteen minutes.
+    const at = (liquidity: bigint, counters: boolean) => scoreVenue(healthyPool({ pool: pool({ liquidity, ...(counters ? { feeGrowth: growth(30) } : {}) }) }), T);
+    expect(at(344_000_000_000_000n, true).scores.profit).toBe(at(381_000_000_000_000n, true).scores.profit);
+    expect(at(344_000_000_000_000n, true).estimates.feeAprPct).toBe(at(381_000_000_000_000n, true).estimates.feeAprPct);
+    expect(at(344_000_000_000_000n, false).scores.profit).toBeGreaterThan(at(381_000_000_000_000n, false).scores.profit);
+  });
+
+  it('moves by two or three points when a whole day in the thirty was three and a half times as busy', () => {
+    const quiet = scoreVenue(healthyPool({ pool: pool({ feeGrowth: growth(30) }) }), T);
+    const busy = scoreVenue(healthyPool({ pool: pool({ feeGrowth: growth(29, perDay * 3.575) }) }), T);
+    // Income goes up by a twelfth (2.575 extra days in 30), which is 2.2 points before rounding.
+    expect(busy.estimates.feeAprPct! / quiet.estimates.feeAprPct!).toBeCloseTo(1 + 2.575 / 30, 2);
+    expect(busy.scores.profit - quiet.scores.profit).toBeGreaterThanOrEqual(2);
+    expect(busy.scores.profit - quiet.scores.profit).toBeLessThanOrEqual(3);
+  });
+});
+
 describe('a price move is not money leaving', () => {
   // HBAR falls 20% over the last week; liquidity in the pool is unchanged, so its dollar value
   // falls with the square root of the price: about 10.6%.
@@ -72,9 +125,20 @@ describe('a price move is not money leaving', () => {
     expect(p.basis.some((b) => b.score === 'sentiment' && b.why.includes('Flows'))).toBe(false);
   });
 
+  it('does not depend on the token\'s own daily bars, which the exchange writes later than the pool\'s', () => {
+    // The first hours after midnight UTC: the pool has yesterday's bar, the token's own list does not yet.
+    const lagging = whbar({ daily: fallen.daily.slice(0, -1) });
+    const p = scoreVenue(healthyPool({ tokens: [usdc(), lagging], pool: pool({ daily }) }), T);
+    expect(p.estimates.flow7dPct).toBeCloseTo(0, 1);
+    expect(p.factors.find((f) => f.finding.startsWith('Flows:'))!.finding).toContain('after taking out what the price of WHBAR alone did');
+  });
+
   it('says so when it cannot, and then reads the dollar figure as it is', () => {
-    const noPrices = whbar({ daily: [] });
-    const p = scoreVenue(healthyPool({ tokens: [usdc(), noPrices], pool: pool({ daily }) }), T);
+    // Two moving tokens: the pool's own price is one against the other, so dollar prices must come from the tokens' bars.
+    const sauce = token('0.0.731861', 'SAUCE', { priceUsd: 0.02, daily: [] });
+    const venue: VenueRef = { id: `hedera:saucerswap-v2:${POOL}`, chain: 'hedera', network: 'mainnet', kind: 'saucerswap-v2-pool', name: 'SAUCE/HBAR', contract: POOL, tokens: ['0.0.731861', '0.0.1456986'], exposure: 'moving' };
+    const reserves = ['0.0.731861', '0.0.1456986'].map((tokenId) => ({ tokenId, amount: 4_100_000_000_000_000n, frozen: false, kycRevoked: false, associated: true }));
+    const p = scoreVenue(healthyPool({ venue, tokens: [sauce, fallen], pool: pool({ daily, reserves }) }), T);
     expect(p.estimates.flow7dPct).toBeCloseTo(-10.6, 1);
     expect(p.factors.find((f) => f.finding.startsWith('Flows:'))!.finding).toContain('price moves could not be taken out');
   });
