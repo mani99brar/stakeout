@@ -74,9 +74,15 @@ export function loadDrill(network: Network, file: string | null): Drill | null {
   return checkDrill(network, JSON.parse(readFileSync(file, 'utf8')));
 }
 
-/** The venue's profile as the drill states it. The venue's reference, the time and the stake stay the real ones. */
+/**
+ * The venue's profile as the drill states it. The venue's reference, the time and the stake stay the real ones,
+ * and so do the read's estimates (fee income, volatility, depth): a drill states a grade, not what the venue
+ * earns, and without them the model would be shown no fee income at all.
+ */
 export function drillProfile(real: RiskProfile, drill: DrillProfile): RiskProfile {
+  const estimates = (real as { estimates?: unknown }).estimates;
   return {
+    ...(estimates === undefined ? {} : { estimates }),
     venue: real.venue,
     at: real.at,
     grade: drill.grade,

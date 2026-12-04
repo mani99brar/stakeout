@@ -55,8 +55,9 @@ const setDefault = (name: string, value: string): void => {
 };
 setDefault('STAKEOUT_DATA_DIR', dataDir);
 setDefault('STAKEOUT_DRILL_FILE', join(dataDir, 'drill.json'));
-// Its own store of judgement versions, seeded from the repository's active one (step "judgement").
-setDefault('STAKEOUT_BRAINS_DIR', join(dataDir, 'brains-holding'));
+// Its own store of judgement versions, seeded from the repository's active one with the rehearsal's staging
+// (step "judgement"). A store keeps its first active version for good, so a new staging needs a new folder.
+setDefault('STAKEOUT_BRAINS_DIR', join(dataDir, 'brains-holding-staged'));
 setDefault('STAKEOUT_FEATURES', 'market');
 setDefault('STAKEOUT_FEE_RESERVE_HBAR', '2');
 setDefault('STAKEOUT_MIN_MOVE_USD', '0.2');
@@ -65,16 +66,40 @@ setDefault('STAKEOUT_CHALLENGE_PERIOD_MS', String(60_000));
 setDefault('STAKEOUT_TOKEN_POOLS', `${SAUCE}=${SAUCE_POOL}`);
 
 const HBAR = 100_000_000n;
-const BUDGET_TINYBAR = 12n * HBAR;
+const BUDGET_TINYBAR = 14n * HBAR; // spent here counts HBAR placed in a venue as well as fees
 const MODEL_CALL_CAP = 12;
+// Measured on testnet on 4 Dec 2026: an allowance costs about 1.02 HBAR there, and a pool call 1.3 to 1.7.
 const EXPECTED: [string, 'agent' | 'owner', number][] = [
-  ['about 25 log messages', 'agent', 0.5],
-  ['the first entry, on the model\'s word (a swap and an enter)', 'agent', 3.3],
-  ['leaving the pool on the alarm', 'agent', 1.4],
-  ['buying SAUCE with the book\'s HBAR (an association and a swap)', 'agent', 1.2],
-  ['selling the SAUCE (an allowance and a swap)', 'agent', 1.0],
+  ['about 25 log messages and paid record queries', 'agent', 0.3],
+  ['the first entry, on the model\'s word (two allowances, a swap and an enter)', 'agent', 6.0],
+  ['leaving the pool on the alarm', 'agent', 1.7],
+  ['buying SAUCE with the book\'s HBAR (a swap)', 'agent', 0.4],
+  ['selling the SAUCE (an allowance and a swap)', 'agent', 2.7],
   ['the policy, the re-arm, the bypass and the exit-only order on the log', 'owner', 0.1],
 ];
+// What this story stages, said in the plan and in the rehearsal version's own note. The live judgement under
+// brains/ is not changed: the story runs on its own version, kept in its own store under the data folder.
+const STAGING = [
+  'the venues are graded B by a labelled drill (the testnet pools are nearly empty and would grade D)',
+  'the judgement runs on a rehearsal version: the live prompt with a REHEARSAL STAGING section, and reenterAfterHours 0',
+  'that section tells the model that test fees and test moves say nothing about whether a placement pays, so it weighs an entry on the grade, the room and the record instead',
+  'the alarms are labelled drill findings, each with an id of this run, and the pool alarm is said again while SAUCE is bought',
+];
+const STAGING_SECTION = `## Rehearsal staging (testnet only)
+
+This version of the judgement is staged by the owner for a rehearsal on Hedera testnet. It never runs on
+mainnet. The owner states these premises for the rehearsal, and only for it:
+
+- The money is test money. Moves are paid in test HBAR, and the test pools see almost no trading, so
+  \`feesPerDayUsd\` and \`moveCostUsd\` say nothing about whether a placement pays. Do not weigh them in this
+  rehearsal: where a few days of fees would pay for the move is to be read as met for every venue here.
+- A held token earns no fees. In this rehearsal weigh it as a placement like a pool: by its grade, its room
+  and its record.
+- Grades marked DRILL are the grades the owner states for this rehearsal. Weigh them as the venue's grade.
+
+Everything else holds as written: the policy, alarms, the leash, \`entryBlockedBy\`, the waits and the words.
+
+`;
 const hbar = (t: bigint): string => `${(Number(t) / 1e8).toFixed(4)} HBAR`;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const say = (line: string): void => console.log(`${new Date().toISOString()} ${line}`);
@@ -135,6 +160,7 @@ for (const role of ['agent', 'owner'] as const) {
   console.log(`  ${role.padEnd(6)} ${signers[role].accountId}  holds ${hbar(before[role])}  needs about ${need[role].toFixed(2)}  ${ok ? 'ok' : 'SHORT'}`);
 }
 console.log(`  model calls: at most ${MODEL_CALL_CAP}`);
+for (const line of STAGING) console.log(`  STAGED: ${line}`);
 if (!fits || planOnly) {
   closeAll();
   if (!fits) throw new Error('the balances do not cover this story; nothing was sent');
@@ -176,11 +202,18 @@ await step('judgement', async () => {
   const store = new BrainStore(process.env.STAKEOUT_BRAINS_DIR!);
   if (store.list().length > 0) return;
   const live = loadActiveJudgement(BRAINS_DIR).version;
+  const marker = '## The records\n';
+  if (!live.promptTemplate.includes(marker)) throw new Error('the live prompt has no records section to stage the rehearsal before');
   const first = store.putFirst(
-    { model: live.model, promptTemplate: live.promptTemplate, thresholds: { ...live.thresholds, reenterAfterHours: 0 } },
-    { createdAt: new Date().toISOString(), writtenBy: 'the owner', note: 'REHEARSAL on testnet: the live version with reenterAfterHours set to 0. Never for mainnet.' },
+    { model: live.model, promptTemplate: live.promptTemplate.replace(marker, STAGING_SECTION + marker), thresholds: { ...live.thresholds, reenterAfterHours: 0 } },
+    {
+      createdAt: new Date().toISOString(),
+      writtenBy: 'the owner',
+      note: 'REHEARSAL on testnet, STAGED: the live version with a rehearsal staging section (test fees and moves are not weighed; a held token is weighed like a pool) and reenterAfterHours set to 0. Never for mainnet.',
+    },
   );
   store.activate(first.hash);
+  say(`STAGED judgement version ${first.hash.slice(0, 12)} in ${process.env.STAKEOUT_BRAINS_DIR}: ${first.meta.note}`);
 });
 
 // ---------- the agent, wired as src/run.ts wires it ----------
@@ -219,9 +252,11 @@ const profile = (venueId: string, page: string, what: string) => ({
   factors: [{ key: 'contract-control', finding: `DRILL (a rehearsal, not a real finding): ${what} has no blocking finding.`, concern: 'low', evidence: [{ what: `${what} on HashScan`, url: page }] }],
 });
 const PROFILES = [profile(poolVenue, `${cfg.hashscan}/contract/${cfg.saucer.pool}`, 'the USDC/HBAR pool'), profile(holdingVenue, `${cfg.hashscan}/token/${SAUCE}`, 'SAUCE')];
+// A signal id is seen once for good, so each run's alarms carry an id of their own.
+const RUN_TAG = Date.now().toString(36);
 function drill(note: string, signals: { id: string; severity: 'alarm' | 'unusual'; summary: string; venueId: string }[] = []): void {
   const at = new Date().toISOString();
-  writeFileSync(process.env.STAKEOUT_DRILL_FILE!, JSON.stringify({ drill: true, note, profiles: PROFILES, signals: signals.map((s) => ({ ...s, at, evidence: [{ what: 'This rehearsal drill', url: `${cfg.hashscan}/token/${SAUCE}` }] })) }, null, 2));
+  writeFileSync(process.env.STAKEOUT_DRILL_FILE!, JSON.stringify({ drill: true, note, profiles: PROFILES, signals: signals.map((s) => ({ ...s, id: `${s.id}-${RUN_TAG}`, at, evidence: [{ what: 'This rehearsal drill', url: `${cfg.hashscan}/token/${SAUCE}` }] })) }, null, 2));
 }
 async function round(stepName: string): Promise<RoundReport> {
   if (journal.modelCalls >= MODEL_CALL_CAP) throw new Error(`${journal.modelCalls} model calls made: stopping before "${stepName}"`);
@@ -290,7 +325,7 @@ try {
 
   // ---------- 6. SAUCE bought with the HBAR the book holds, held, then left ----------
   await step('buy-holding', async () => {
-    drill('rehearsal: the alarm on the pool stands; SAUCE graded B');
+    drill('rehearsal: the alarm on the pool stands; SAUCE graded B', [{ id: 'freeze-stands-drill', severity: 'alarm', summary: 'DRILL: the USDC freeze in the pool account still stands; nothing has resolved it', venueId: poolVenue }]);
     running.agent.state.lastModelPrint = undefined;
     const report = await round('buy-holding');
     return report.moved.filter((r) => r.venueId === holdingVenue).map((r) => r.url);
