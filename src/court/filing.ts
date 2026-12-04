@@ -1,5 +1,6 @@
 // Turns a leash request and a challenge, as they appear on Stakeout's public log, into what the court
 // contract takes.
+import { NETWORKS, type Network } from '../config.js';
 import type { Evidence, LogMessage, Proposal } from '../types.js';
 import { isoToNanos, nanosToIso } from '../log/time.js';
 import { parsePromise, type PromiseCheck } from '../rules/promise.js';
@@ -115,4 +116,43 @@ export function reasonFromCheck(check: Pick<PromiseCheck, 'state' | 'why'>): str
   if (check.state !== 'broken')
     throw new Error(`the promise checker reads this promise as ${check.state} (${check.why}), not broken: there is no breach to bring to court`);
   return `The public record shows the promise broken: ${check.why}.`;
+}
+
+/**
+ * One public record a promise check rests on, in the shape the checker lists them: what the record is, its
+ * time, and where to open it (a link, a place on a topic, a Hedera transaction id, or several of these).
+ * Typed by shape only, so any list of records of this form can be turned into evidence.
+ */
+export interface CheckedRecord {
+  at: string;
+  what: string;
+  url?: string;
+  topicId?: string;
+  sequenceNumber?: number;
+  txId?: string; // "0.0.N@seconds.nanoseconds"
+}
+
+const HEDERA_TOPIC = /^0\.0\.[1-9]\d*$/;
+const HEDERA_TX = /^(0\.0\.[1-9]\d*)@(\d+)\.(\d+)$/;
+
+/**
+ * The evidence list for a filing from the records a promise check rests on, oldest first, each with a link
+ * a juror can open without a browser where there is one: a topic message goes to its mirror node record, a
+ * transaction to the mirror node's record of it, and anything else to the link the record carries. A record
+ * that cannot be opened is refused: a juror is told that a claim without a link counts for nothing.
+ */
+export function evidenceFromRecords(network: Network, records: readonly CheckedRecord[]): Evidence[] {
+  const { mirror } = NETWORKS[network];
+  return records.map((r, i) => {
+    let url: string | undefined;
+    if (r.topicId !== undefined && HEDERA_TOPIC.test(r.topicId) && Number.isSafeInteger(r.sequenceNumber) && r.sequenceNumber! > 0)
+      url = `${mirror}/api/v1/topics/${r.topicId}/messages/${r.sequenceNumber}`;
+    else if (r.txId !== undefined && HEDERA_TX.test(r.txId)) {
+      const [, account, seconds, nanos] = HEDERA_TX.exec(r.txId)!;
+      url = `${mirror}/api/v1/transactions/${account}-${seconds}-${nanos}`;
+    } else if (r.url !== undefined && /^https:\/\/[^\s<>]+$/.test(r.url)) url = r.url;
+    if (url === undefined) throw new Error(`record ${i + 1} (${r.what}) has no link, topic message or transaction a juror can open`);
+    if (r.what.trim().length === 0) throw new Error(`record ${i + 1} does not say what it is`);
+    return { what: r.what.trim(), url, at: r.at };
+  });
 }

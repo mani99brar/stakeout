@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Evidence, LogMessage, Proposal } from '../../src/types.js';
-import { caseFields, caseFieldsFromLog, challengeFrom, courtEvidence, leashRequestFrom, reasonFromCheck } from '../../src/court/filing.js';
+import { caseFields, caseFieldsFromLog, challengeFrom, courtEvidence, evidenceFromRecords, leashRequestFrom, reasonFromCheck } from '../../src/court/filing.js';
 import { REHEARSAL_CASE, SAMPLE_CASE } from '../../src/court/fixture.js';
 import { requestFromState } from '../../src/court/request.js';
 import { isoToConsensus } from '../../src/log/time.js';
@@ -111,6 +111,33 @@ describe("a filing that rests on the promise checker's reading", () => {
     );
     expect(() => reasonFromCheck({ state: 'kept', why: 'no loss stop fired' })).toThrow(/reads this promise as kept/);
     expect(() => reasonFromCheck({ state: 'pending', why: 'the window is open' })).toThrow(/no breach to bring to court/);
+  });
+});
+
+describe('evidence from the records a check rests on', () => {
+  const records = [
+    { record: 'call', at: '2026-12-04T00:01:57.499653972Z', what: "the loss-stop rule's LEAVE call #9", topicId: '0.0.11720549', sequenceNumber: 24, url: 'https://hashscan.io/testnet/transaction/1796342517.499653972' },
+    { record: 'receipt', at: '2026-12-04T00:02:00.000000001Z', what: 'the exit under call #9', txId: '0.0.11717768@1796342518.000000001' },
+    { record: 'incident', at: '2026-12-04T00:03:00Z', what: 'a notice', url: 'https://status.example.org/notice/1' },
+  ];
+
+  it('links each record where a juror can open it without a browser, and keeps its time', () => {
+    expect(evidenceFromRecords('testnet', records)).toEqual([
+      { what: "the loss-stop rule's LEAVE call #9", url: 'https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11720549/messages/24', at: '2026-12-04T00:01:57.499653972Z' },
+      { what: 'the exit under call #9', url: 'https://testnet.mirrornode.hedera.com/api/v1/transactions/0.0.11717768-1796342518-000000001', at: '2026-12-04T00:02:00.000000001Z' },
+      { what: 'a notice', url: 'https://status.example.org/notice/1', at: '2026-12-04T00:03:00Z' },
+    ]);
+    expect(evidenceFromRecords('mainnet', records.slice(0, 1))[0]!.url).toBe('https://mainnet-public.mirrornode.hedera.com/api/v1/topics/0.0.11720549/messages/24');
+  });
+
+  it('gives evidence the filing takes, beside a reason from a broken reading', () => {
+    const text = courtEvidence('leash-7', reasonFromCheck({ state: 'broken', why: 'the loss stop fired' }), evidenceFromRecords('testnet', records));
+    expect(JSON.parse(text).description).toContain('1. the loss-stop rule');
+  });
+
+  it('refuses a record nobody can open', () => {
+    expect(() => evidenceFromRecords('testnet', [{ at: '2026-12-04T00:00:00Z', what: 'a claim', url: 'http://plain.example' }])).toThrow(/no link/);
+    expect(() => evidenceFromRecords('testnet', [{ at: '2026-12-04T00:00:00Z', what: 'a claim', topicId: '0.0.5' }])).toThrow(/no link/);
   });
 });
 
