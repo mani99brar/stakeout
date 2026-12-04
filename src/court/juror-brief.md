@@ -87,6 +87,10 @@ In every rule, the window is the one found in step 2 and a time is a consensus t
 
 ## Rules that hold for every case
 
+- **A record counts by who paid for it.** Every record names the account that paid for it
+  (`payer_account_id`). On the calls and books topics only a message paid for by the agent account counts.
+  On the governance topic, where anyone can write, each kind of message counts only from the account named
+  for it: a request from the agent, a bypass from the owner, a ruling from the arbitrator.
 - **Public records only.** Hedera transactions and topic messages count, as shown by HashScan or a Hedera
   mirror node, and so do official notices anyone can open. Screenshots, private messages and claims without
   a link count for nothing.
@@ -117,9 +121,13 @@ The case page links use one of two addresses, depending on the network the agent
   paid for it. A long message is posted as several records in a row (see `chunk_info`): its JSON is their
   pieces joined in order, and it is known by the number and timestamp of its last record.
 - **A topic's messages in order:** `<mirror node>/api/v1/topics/<topic id>/messages?order=asc&limit=100`.
-  When there are more, the answer ends with a `links.next` address for the next page.
+  When there are more, the answer ends with a `links.next` address for the next page. To list only the
+  records of a time range, add `&timestamp=gte:<from>&timestamp=lte:<to>`, with both as consensus
+  timestamps.
 - **A message on HashScan:** `<hashscan>/transaction/<consensus timestamp>`, and the topic's own page at
-  `<hashscan>/topic/<topic id>`.
+  `<hashscan>/topic/<topic id>`. HashScan pages need a browser that runs scripts; the mirror node
+  addresses answer with JSON and need none.
 - **A transaction:** `<mirror node>/api/v1/transactions/<transaction id>`, with the id written as
-  `0.0.<account>-<seconds>-<nanoseconds>`. The answer lists what moved, from which account to which, and
+  `0.0.<account>-<seconds>-<nanoseconds>`: a receipt's `txId` of `0.0.5@1700000000.000000001` becomes
+  `0.0.5-1700000000-000000001`. The answer lists what moved, from which account to which, and
   its `consensus_timestamp`. HashScan shows the same record as a page.

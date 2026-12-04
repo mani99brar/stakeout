@@ -274,7 +274,7 @@ export function checkComposedTemplate(composed: string, court: { chainId: number
  * the sizes here are this project's own ceilings, set where the costs they stand for stay small:
  * - `templateBytes`: the whole template with every field at its longest. The contract reads it from
  *   storage and the registry writes it into an event at every filing, so its size is gas at every filing.
- *   At about 12,600 bytes, the largest filing used 2.7 million gas against a local copy of the chain, a
+ *   At about 13,500 bytes, the largest filing used 2.8 million gas against a local copy of the chain, a
  *   twelfth of a block; the ceiling leaves room to grow without that changing much.
  * - `titleChars` and `answerTitleChars`: the title heads the case and lists of cases; an answer's title is a button.
  * - `initcodeBytes`: the most a contract creation may carry (EIP-3860). The template travels in it.

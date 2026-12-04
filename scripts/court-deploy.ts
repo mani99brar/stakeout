@@ -124,8 +124,8 @@ const [gasPrice, balance, deployGas] = await Promise.all([
   provider.estimateGas({ from: sender.address, data: deployTx.data }),
 ]);
 
-// postBond() used about 55,000 units in the fork test (contracts/test/court/LeashDisputeFork.t.sol), before
-// what Arbitrum adds for posting the transaction's data to Ethereum.
+// postBond() is one storage write and one event: about 55,000 units when run against a local copy of the
+// chain, before what Arbitrum adds for posting the transaction's data to Ethereum.
 const POST_BOND_GAS = 120_000n;
 
 const plan: PlannedTx[] = [

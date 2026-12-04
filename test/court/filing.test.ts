@@ -119,8 +119,8 @@ describe('the evidence string', () => {
     const parsed = JSON.parse(courtEvidence('leash-7', ' It held $180. ', evidence)) as { name: string; description: string };
     expect(parsed.name).toBe('Challenge to leash request leash-7');
     expect(parsed.description.startsWith('It held $180.\n\nPublic records:\n\n')).toBe(true);
-    expect(parsed.description).toContain('1. Its deposit of 180 USDC (2026-12-05T09:14:00Z): https://hashscan.io/mainnet/transaction/1');
-    expect(parsed.description).toContain('2. The profile grading the venue C: https://hashscan.io/mainnet/transaction/2');
+    expect(parsed.description).toContain('1. Its deposit of 180 USDC (2026-12-05T09:14:00Z): <https://hashscan.io/mainnet/transaction/1>');
+    expect(parsed.description).toContain('2. The profile grading the venue C: <https://hashscan.io/mainnet/transaction/2>');
   });
 
   it('keeps awkward text intact through JSON', () => {
@@ -133,6 +133,7 @@ describe('the evidence string', () => {
     expect(() => courtEvidence('leash-7', '', evidence)).toThrow(/reason/);
     expect(() => courtEvidence('leash-7', 'r', [{ what: 'a screenshot', url: 'file:///tmp/a.png' }])).toThrow(/https/);
     expect(() => courtEvidence('leash-7', 'r', [{ what: 'plain http', url: 'http://example.org' }])).toThrow(/https/);
+    expect(() => courtEvidence('leash-7', 'r', [{ what: 'two links in one', url: 'https://example.org/a> <https://example.org/b' }])).toThrow(/https/);
     expect(() => courtEvidence('leash-7', 'r', [{ what: ' ', url: 'https://example.org' }])).toThrow(/what its record shows/);
   });
 

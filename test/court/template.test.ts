@@ -107,7 +107,9 @@ describe('the dispute template', () => {
     }
     expect(links).toHaveLength(9);
     // Every address on the page is inside angle brackets: the court's page turns only those into links.
-    expect(page.description.match(/https:\/\//g)).toHaveLength(9);
+    // One more address is a pattern inside a code span, for looking up a transaction by its id.
+    expect(page.description.match(/https:\/\//g)).toHaveLength(10);
+    expect(page.description).toContain('`https://testnet.mirrornode.hedera.com/api/v1/transactions/ID`');
     const links2 = logLinks(REHEARSAL_LOG);
     expect(links2.requestRecord(REHEARSAL_CASE.messageNumber)).toBe(links[7]);
     expect(links2.requestPage(REHEARSAL_CASE.messageTime)).toBe(links[8]);
@@ -125,6 +127,10 @@ describe('the dispute template', () => {
   it('tells the juror how a request is recognised, when it came into force, the burden, the cut-off and when to refuse', () => {
     const d = page.description;
     expect(d).toContain('paid for by the agent account');
+    expect(d).toContain('on the calls and books topics only a message paid for by the agent account counts');
+    expect(d).toContain('The Records links answer with JSON and need no browser.');
+    expect(d).toContain('`links.next`');
+    expect(d).toContain('`0.0.5@1700000000.000000001` is written `0.0.5-1700000000-000000001`');
     expect(d).toContain('Where the challenger\'s lines differ from the log, the log governs.');
     expect(d).toContain('`bypass` message for it with `target` = `challenge-period`, paid for by the owner account');
     expect(d).toContain('the end of its challenge period');

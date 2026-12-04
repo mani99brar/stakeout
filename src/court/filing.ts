@@ -90,9 +90,10 @@ export function courtEvidence(requestId: string, reason: string, evidence: Evide
   if (reason.trim().length === 0) throw new Error('a challenge needs a reason');
   if (evidence.length === 0) throw new Error('a challenge needs at least one public record as evidence');
   const lines = evidence.map((e, i) => {
-    if (!/^https:\/\/\S+$/.test(e.url)) throw new Error(`evidence ${i + 1} has no https link: ${e.url}`);
+    if (!/^https:\/\/[^\s<>]+$/.test(e.url)) throw new Error(`evidence ${i + 1} has no https link: ${e.url}`);
     if (e.what.trim().length === 0) throw new Error(`evidence ${i + 1} does not say what its record shows`);
-    return `${i + 1}. ${e.what.trim()}${e.at ? ` (${e.at})` : ''}: ${e.url}`;
+    // In angle brackets: the court's page shows evidence as Markdown, where a bare address is not a link.
+    return `${i + 1}. ${e.what.trim()}${e.at ? ` (${e.at})` : ''}: <${e.url}>`;
   });
   const body: CourtEvidence = {
     name: `Challenge to leash request ${requestId}`,

@@ -59,6 +59,10 @@ interface ITemplateCounter {
 /// the network. The tests are skipped when the RPC cannot be reached; set ARBITRUM_SEPOLIA_RPC to use
 /// another.
 ///
+/// The copy is taken at one fixed block, so the tests see the same court, the same staked juror and the
+/// same sortition state on every run. Set ARBITRUM_SEPOLIA_FORK_BLOCK to try another block, or to 0 for
+/// the chain as it is now.
+///
 /// The case is the sample in TemplateFixture: the leash request the agent posted in its rehearsal on
 /// Hedera testnet, with the template text exactly as a deployment would store it.
 ///
@@ -82,11 +86,14 @@ contract LeashDisputeForkTest is Test {
     bytes32 constant EVIDENCE_TOPIC = keccak256("Evidence(uint256,address,string)");
     bytes32 constant DRAW_TOPIC = keccak256("Draw(address,uint256,uint256,uint256)");
 
+    /// A block of 4 Dec 2026, with court 8 as the scripts expect it: version 0.10.0, 0.00027 ETH a juror.
+    uint256 constant FORK_BLOCK = 334834038;
+
     uint256 constant BOND = 0.002 ether;
     uint256 constant DEPOSIT = 0.0005 ether;
     uint256 constant SALT = 20261204;
     string constant EVIDENCE_JSON =
-        '{"name":"Challenge to leash request leash-v2-22a80c385454","description":"The calls topic: https://hashscan.io/testnet/topic/0.0.11720549"}';
+        '{"name":"Challenge to leash request leash-v2-22a80c385454","description":"The calls topic: <https://hashscan.io/testnet/topic/0.0.11720549>"}';
 
     IKlerosCore constant core = IKlerosCore(CORE);
 
@@ -100,11 +107,17 @@ contract LeashDisputeForkTest is Test {
 
     function setUp() public {
         string memory rpc = vm.envOr("ARBITRUM_SEPOLIA_RPC", string("https://sepolia-rollup.arbitrum.io/rpc"));
-        try vm.createSelectFork(rpc) {
-            forked = block.chainid == 421614 && CORE.code.length > 0;
-        } catch {
-            forked = false;
+        uint256 forkBlock = vm.envOr("ARBITRUM_SEPOLIA_FORK_BLOCK", FORK_BLOCK);
+        if (forkBlock == 0) {
+            try vm.createSelectFork(rpc) {
+                forked = true;
+            } catch {}
+        } else {
+            try vm.createSelectFork(rpc, forkBlock) {
+                forked = true;
+            } catch {}
         }
+        forked = forked && block.chainid == 421614 && CORE.code.length > 0;
         if (!forked) return;
 
         bytes memory extraData = abi.encode(uint256(8), uint256(3), uint256(1));

@@ -61,13 +61,13 @@ request id, and nothing else.
 
 | Address | What it pays | Put there |
 | --- | --- | --- |
-| The agent's side (`<court-entry>`): deploys the contract and posts the bond | deployment gas about 0.00023 ETH, the bond 0.002 ETH, and a little gas | **0.005 ETH** |
+| The agent's side (`<court-entry>`): deploys the contract and posts the bond | deployment gas about 0.00024 ETH, the bond 0.002 ETH, and a little gas | **0.005 ETH** |
 | The challenger (`<challenger-entry>`): files the case | the court's fee 0.00081 ETH, the deposit 0.0005 ETH, and gas about 0.0001 ETH, per filing | **0.005 ETH** (enough for three filings) |
 
 Where the figures come from:
 
-- *Deployment gas, 0.00023 ETH*: measured. The deploy script's dry run asked the live network on 4 Dec
-  2026: about 11.5 million gas at 0.02 gwei. The script wants twice the estimated gas plus the bond in the
+- *Deployment gas, 0.00024 ETH*: measured. The deploy script's dry run asked the live network on 4 Dec
+  2026: about 11.9 million gas at 0.02 gwei. The script wants twice the estimated gas plus the bond in the
   account before it sends, about 0.0025 ETH.
 - *Court fee, 0.00081 ETH*: measured. Read from the court on 4 Dec 2026: 0.00027 ETH for each of three
   jurors. Every script reads it again before it sends.
@@ -124,7 +124,7 @@ Then the same with `--send` at the end.
 
 - **Sends:** two transactions on Arbitrum Sepolia from the agent's side: the deployment, then `postBond()`
   with 0.002 ETH.
-- **Costs:** about 0.00023 ETH of gas, and 0.002 ETH that stays in the contract as the bond.
+- **Costs:** about 0.00024 ETH of gas, and 0.002 ETH that stays in the contract as the bond.
 - **Check before sending:** the seven ids in the printed plan. They are written into every case page and
   cannot be changed afterwards. A mistake means deploying again.
 - **Afterwards:** the address and the seven ids are saved to `data/court/arbitrum-sepolia.json`. The later
@@ -146,7 +146,27 @@ STAKEOUT_KEYRING_SERVICE=<service> STAKEOUT_CHALLENGER_KEY=<challenger-entry> np
   --evidence "<what this record shows>|<https link to it>"
 ```
 
-Then the same with `--send`. `--evidence` can be given several times.
+Then the same with `--send`. `--evidence` can be given several times, and a third part after another
+`|` gives the record's time.
+
+For the fallback request, this is a filing that says only what the records show. The promise was that the
+loss stop would not fire for 24 hours. Since the request came into force the agent left its venue once, on
+your own exit order during the rehearsal, labelled a drill:
+
+```
+STAKEOUT_KEYRING_SERVICE=<service> STAKEOUT_CHALLENGER_KEY=<challenger-entry> npx tsx scripts/court-file.ts \
+  --request-id leash-v2-22a80c385454 \
+  --reason "Test case on a rehearsal log. The promise is that the loss stop will not fire for 24 hours. Since the request came into force the agent left its venue once: call 9 on the calls topic, a LEAVE at 2026-12-04T00:01:57Z. The challenger asks the court to decide whether that exit was the loss stop firing. The record of the call says it was decided by the rule owner-order and marks it as a drill." \
+  --evidence "Call 9, the LEAVE call: message 24 on the calls topic|https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11720549/messages/24|2026-12-04T00:01:57.499653972Z" \
+  --evidence "The exit made under call 9: message 25 on the calls topic|https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11720549/messages/25|2026-12-04T00:02:07.819601104Z" \
+  --evidence "Every call since the request came into force|https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11720549/messages?order=asc&limit=100&timestamp=gte:1796342291.036870747"
+```
+
+The answer the records support is **Kept**: no loss stop fired, and the one exit was an owner's order and a
+drill, which the page's rules say does not count. On Kept the 0.0005 ETH deposit moves from your challenger
+address to your agent's-side address. The third link lists every call since the request came into force:
+open it before filing, in case the test agent has made more calls since 4 Dec 2026, and change the reason
+if it has left the venue again.
 
 - **Sends:** one transaction on Arbitrum Sepolia from the challenger: `challenge(...)`.
 - **Costs:** 0.00131 ETH with the transaction (0.00081 ETH court fee, which does not come back, and the
