@@ -130,4 +130,21 @@ describe('a token held as a placement', () => {
     expect(BigInt(h.agent.state.bookHbarTinybar)).toBe(0n);
     expect(h.agent.state.stopSale).toBeUndefined();
   });
+
+  it('counts the first entry of a round against the caps of the second', async () => {
+    const h = makeHarness({ usdc: 40_000_000n });
+    h.extraRoutes.push(when([`/api/v1/tokens/${TOKEN}`], tokenRecord(TOKEN, 'OTHER')));
+    // Room for $20 of moving money in all; the pool alone could take it.
+    await h.signLeash({ allowedVenues: [h.venueId, HOLDING], maxMovingUsd: 20 });
+    // HBAR in the book first, so the token could be bought in the same round as the pool.
+    h.agent.state.bookHbarTinybar = String(5n * 100_000_000n);
+    drillBoth(h);
+    h.model(both(ENTER, BUY));
+    const report = await h.round();
+    drillBoth(h);
+    const after = await h.round();
+    const placed = after.positions.filter((p) => p.open).reduce((sum, p) => sum + p.valueUsd, 0);
+    expect(report.moved.length).toBeGreaterThan(0);
+    expect(placed).toBeLessThanOrEqual(20.5);
+  });
 });

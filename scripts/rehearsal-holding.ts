@@ -19,6 +19,8 @@ import { Agent, describe, type RoundReport } from '../src/app/agent.js';
 import { readPolicy, wire } from '../src/app/wire.js';
 import { NETWORKS } from '../src/config.js';
 import { signerFromKeyring, type Signer } from '../src/hedera.js';
+import { BRAINS_DIR, loadActiveJudgement } from '../src/heir/active.js';
+import { BrainStore } from '../src/heir/store.js';
 import { KEY_NAMES } from '../src/keys.js';
 import { buildLeashRequest } from '../src/leash/request.js';
 import { HcsLog, sdkSubmitter } from '../src/log/hcs-log.js';
@@ -43,7 +45,8 @@ const setDefault = (name: string, value: string): void => {
 };
 setDefault('STAKEOUT_DATA_DIR', dataDir);
 setDefault('STAKEOUT_DRILL_FILE', join(dataDir, 'drill.json'));
-setDefault('STAKEOUT_BRAINS_DIR', join(dataDir, 'brains'));
+// Its own store of judgement versions, seeded from the repository's active one (step "judgement").
+setDefault('STAKEOUT_BRAINS_DIR', join(dataDir, 'brains-holding'));
 setDefault('STAKEOUT_FEATURES', 'market');
 setDefault('STAKEOUT_FEE_RESERVE_HBAR', '2');
 setDefault('STAKEOUT_MIN_MOVE_USD', '0.2');
@@ -156,6 +159,19 @@ async function step<T>(name: string, run: () => Promise<T>, opts: { sends?: bool
   save();
   return out;
 }
+
+// The live version of the judgement, with the wait before going back in set to zero so the story fits in
+// one sitting, marked as a rehearsal version. Seeded before the agent is wired, since wiring reads it.
+await step('judgement', async () => {
+  const store = new BrainStore(process.env.STAKEOUT_BRAINS_DIR!);
+  if (store.list().length > 0) return;
+  const live = loadActiveJudgement(BRAINS_DIR).version;
+  const first = store.putFirst(
+    { model: live.model, promptTemplate: live.promptTemplate, thresholds: { ...live.thresholds, reenterAfterHours: 0 } },
+    { createdAt: new Date().toISOString(), writtenBy: 'the owner', note: 'REHEARSAL on testnet: the live version with reenterAfterHours set to 0. Never for mainnet.' },
+  );
+  store.activate(first.hash);
+});
 
 // ---------- the agent, wired as src/run.ts wires it ----------
 process.env.STAKEOUT_OWNER_ACCOUNT = signers.owner.accountId;

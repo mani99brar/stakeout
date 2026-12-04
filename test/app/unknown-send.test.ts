@@ -69,4 +69,32 @@ describe('a send the process never saw the end of', () => {
     await h.round();
     expect(h.agent.state.held).toBeDefined();
   });
+
+  it('stops every other send in the same round once one send ends with its fate unknown', async () => {
+    const h = makeHarness({ usdc: 40_000_000n });
+    await h.signLeash();
+    h.drill('B');
+    h.model(ENTER);
+    await h.round();
+    expect(h.position().open).toBe(true);
+    // The book also holds HBAR, which the loss stop's sale would sell after the exit.
+    h.agent.state.bookHbarTinybar = String(5n * 100_000_000n);
+    // The loss stop fires: its exit ends with no word from the network, so its sale must wait.
+    h.world.setTick(h.poolId, 37524 + 6000);
+    h.drill('B');
+    const sender = h.parts.sender!;
+    const real = sender.contractCall.bind(sender);
+    let sends = 0;
+    sender.contractCall = async (req) => {
+      sends += 1;
+      if (sends === 1) throw new Error('the connection dropped before the receipt came');
+      return real(req);
+    };
+    const report = await h.round();
+    sender.contractCall = real;
+    expect(sends).toBe(1);
+    expect(report.moved).toEqual([]);
+    expect(report.notes.join('\n')).toContain('may or may not have gone through');
+    expect(h.agent.state.unsettled).toMatchObject({ action: 'exit' });
+  });
 });

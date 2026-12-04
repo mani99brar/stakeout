@@ -175,6 +175,8 @@ export class Agent {
   }
 
   private keyLock: KeyLock | null = null;
+  // Entries made in this round, at the room each was given: they count against the caps of the next.
+  private enteredThisRound: { venueId: string; usd: number }[] = [];
 
   /**
    * Takes the lock that keeps a second process from signing with this key (see lock.ts). A dry run signs
@@ -234,6 +236,7 @@ export class Agent {
     await this.start();
     const at = this.parts.now().toISOString();
     this.report = { at, drill: false, leash: null, profiles: [], entryChecks: [], allocation: null, capitalUsd: 0, positions: [], signals: [], said: [], moved: [], wouldDo: [], modelCalls: 0, notes: [] };
+    this.enteredThisRound = [];
     this.drill = loadDrill(this.parts.network, this.parts.drillFile);
     if (this.drill) {
       this.report.drill = true;
@@ -721,6 +724,17 @@ export class Agent {
     return sending;
   }
 
+  /**
+   * True, with a note, when an earlier send's fate is not known yet: nothing else is sent until it is, so
+   * the one mark on disk always names the send in doubt.
+   */
+  private unsettledRefusal(action: Action, seq: number): boolean {
+    const u = this.state.unsettled;
+    if (!u) return false;
+    this.note(`the ${action.kind} under call #${seq} is not sent: the ${u.action} under call #${u.callSeq} may or may not have gone through, and nothing moves until that is known`);
+    return true;
+  }
+
   /** The send under the mark is accounted for: its receipt is on the log, or it provably moved nothing. */
   private settled(): void {
     if (!this.state.unsettled) return;
@@ -827,6 +841,7 @@ export class Agent {
 
   /** Sends one action under a published call and books it. Null when it did not go through. */
   private async runAction(s: Situation, published: PublishedCall, action: Action): Promise<ActionReceipt | null> {
+    if (this.unsettledRefusal(action, published.call.seq)) return null;
     try {
       const receipt = await this.send(published, action, this.moduleNow(s), this.guardCtx(s));
       await this.afterMove(s, receipt, true, published.call);
@@ -1037,8 +1052,13 @@ export class Agent {
         this.note(`the model said RE-ENTER for ${d.venueId}, but ${blocked}; nothing moves`);
         continue;
       }
+      const room = this.roomUsd(s, d.venueId);
       const moved = await this.sayAndAct(s, d);
-      if (moved.length > 0) await this.refreshWallet(s);
+      if (moved.length > 0) {
+        // The next entry of the round is sized on what this one left: in the wallet and under the caps.
+        this.enteredThisRound.push({ venueId: d.venueId, usd: room });
+        await this.refreshWallet(s);
+      }
     }
   }
 
@@ -1268,10 +1288,11 @@ export class Agent {
     const target = this.report.allocation?.targets.find((t) => t.venueId === venueId);
     const profile = s.profiles.find((p) => p.venue.id === venueId);
     if (!leash || !target || !profile || leash.exitOnly) return 0;
-    const open = s.positions.filter((p) => p.open);
-    const valueOf = (id: string): number => open.filter((p) => p.venueId === id).reduce((sum, p) => sum + p.valueUsd, 0);
-    const placed = open.reduce((sum, p) => sum + p.valueUsd, 0);
-    const moving = open.filter((p) => s.refs.find((r) => r.id === p.venueId)?.exposure !== 'steady').reduce((sum, p) => sum + p.valueUsd, 0);
+    // Positions as read at the start of the round, and the entries made since, each at the room it was given.
+    const open = [...s.positions.filter((p) => p.open).map((p) => ({ venueId: p.venueId, usd: p.valueUsd })), ...this.enteredThisRound];
+    const valueOf = (id: string): number => open.filter((p) => p.venueId === id).reduce((sum, p) => sum + p.usd, 0);
+    const placed = open.reduce((sum, p) => sum + p.usd, 0);
+    const moving = open.filter((p) => s.refs.find((r) => r.id === p.venueId)?.exposure !== 'steady').reduce((sum, p) => sum + p.usd, 0);
     const cap = leash.maxUsdByGrade[profile.grade] ?? 0;
     const room = Math.min(
       cap - valueOf(venueId),
@@ -1339,6 +1360,7 @@ export class Agent {
         this.note(`stopping: the ${action.kind} under call #${call.seq} is not sent`);
         return null;
       }
+      if (this.unsettledRefusal(action, call.seq)) return null;
       try {
         const receipt = await this.send(published, action, module, ctx);
         receipts.push(receipt);
