@@ -6,8 +6,8 @@ import { answerSchema } from '../../src/brain/schema.js';
 import { WORDS } from '../../src/config.js';
 import { GENESIS } from '../../src/heir/genesis.js';
 import { checkTemplate, promptHashOf, SLOTS } from '../../src/heir/version.js';
-import { POOL, position, STABLE } from '../leash/fixtures.js';
-import { decisionInput, LINK_FREEZE, LINK_NOTICE, LINK_PROFILE, POLICY, signal, testVersion } from './fixtures.js';
+import { leash, POOL, position, STABLE } from '../leash/fixtures.js';
+import { decisionInput, lastCall, LINK_FREEZE, LINK_NOTICE, LINK_PROFILE, POLICY, signal, testVersion } from './fixtures.js';
 
 const version = testVersion();
 const template = version.promptTemplate;
@@ -158,5 +158,35 @@ describe('what the model may name', () => {
     expect(schema.properties.venueId!.enum).toEqual([POOL, STABLE]);
     expect(schema.properties.kind!.enum).toEqual(['security', 'price', 'allocation']); // never 'owner'
     expect(schema.additionalProperties).toBe(false);
+  });
+});
+
+describe('the leash in force', () => {
+  const data = (text: string): { lastCalls: { seq: number; replaced?: string }[] } =>
+    JSON.parse(/<<<DATA [0-9a-f]+>>>\n(.*)\n<<<END DATA/s.exec(text)![1]!) as { lastCalls: { seq: number; replaced?: string }[] };
+
+  it('is named once by code, with whether it is exit-only, outside the records', () => {
+    const armed = render('screen', decisionInput({ leash: leash({ version: 7, exitOnly: false }) })).text;
+    expect(armed).toContain("In force now: the owner's leash version 7, armed, not exit-only");
+    const closed = render('screen', decisionInput({ leash: leash({ version: 8, exitOnly: true }) })).text;
+    expect(closed).toContain("In force now: the owner's leash version 8, exit-only");
+    expect(closed.indexOf('In force now')).toBeLessThan(closed.indexOf('<<<DATA'));
+  });
+
+  it('marks as replaced a call made under an earlier leash, and one a later call for the same venue followed', () => {
+    // As in the testnet rehearsal: the owner's exit-only order under version 6, then version 7 re-armed.
+    const order = lastCall({ seq: 12, word: 'LEAVE', reason: "The owner's exit-only order.", decidedBy: { by: 'rule', rule: 'owner-order' }, leashVersion: 6 });
+    const older = lastCall({ seq: 10, leashVersion: 7 });
+    const now = lastCall({ seq: 13, leashVersion: 7 });
+    const calls = data(render('screen', decisionInput({ leash: leash({ version: 7 }), lastCalls: [older, order, now] })).text).lastCalls;
+    expect(calls.find((c) => c.seq === 12)!.replaced).toContain('made under leash version 6; version 7 is in force');
+    expect(calls.find((c) => c.seq === 10)!.replaced).toContain('call #13 for this venue came after it');
+    expect(calls.find((c) => c.seq === 13)!.replaced).toBeUndefined();
+  });
+
+  it('keeps the links of a replaced call citable, so the record stays whole', () => {
+    const old = lastCall({ seq: 3, leashVersion: 1 });
+    const input = decisionInput({ leash: leash({ version: 2 }), lastCalls: [old] });
+    expect(render('screen', input).text).toContain(LINK_NOTICE);
   });
 });
