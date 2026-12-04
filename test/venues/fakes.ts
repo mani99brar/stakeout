@@ -80,6 +80,8 @@ export class FakeWorld implements ChainReader {
   fees: { call: bigint; approve: bigint; associate: bigint } = { call: NETWORK_FEE, approve: NETWORK_FEE, associate: NETWORK_FEE };
   /** The gas price in tinybars. A node refuses a contract call at precheck unless the payer holds gas limit x price + value. */
   gasPriceTinybar = 173n;
+  /** Transactions the mirror node lists beside the ones sent here, such as the SDK's payments for queries. */
+  readonly extraTransactions: { transaction_id: string; consensus_timestamp: string; [field: string]: unknown }[] = [];
   /** How many dry runs still see no allowances, standing in for a mirror node that is a few seconds behind. */
   staleDryRuns = 0;
   private state: State = {
@@ -204,7 +206,8 @@ export class FakeWorld implements ChainReader {
           const [sec, nanos] = time.split('.') as [string, string];
           return { transaction_id: `${payer}-${sec}-${nanos}`, name: name[r.kind], result: r.failed ? 'CONTRACT_REVERT_EXECUTED' : 'SUCCESS', consensus_timestamp: `${sec}.${nanos}` };
         });
-      return { transactions, links: { next: null } } as T;
+      const extra = this.extraTransactions.filter((r) => r.transaction_id.startsWith(`${account}-`) && Number(r.consensus_timestamp.split('.')[0]) >= since);
+      return { transactions: [...transactions, ...extra], links: { next: null } } as T;
     }
     if (parts[0] === 'network' && parts[1] === 'exchangerate') return { current_rate: this.rate, next_rate: this.rate } as T;
     if (parts[0] === 'accounts' && parts[1]) {

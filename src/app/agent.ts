@@ -62,6 +62,7 @@ import { HeirFlow } from './heir-flow.js';
 import { KeyLock, lockFile } from './lock.js';
 import { emptyState, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState } from './local.js';
 import { MarketFlow } from './market-flow.js';
+import { movedMoney, type MirrorTxRow } from './money-tx.js';
 import type { Parts } from './parts.js';
 import { LogRecord } from './record.js';
 import { Upkeep } from './upkeep.js';
@@ -803,7 +804,7 @@ export class Agent {
     const account = this.parts.agentAccount;
     // A minute early: the local clock and consensus time need not agree to the second.
     const sinceSec = Math.floor(Date.parse(u.since) / 1000) - 60;
-    let rows: { transaction_id?: string; name?: string; result?: string }[];
+    let rows: MirrorTxRow[];
     try {
       if (!account) throw new Error('no agent account is set');
       rows = [];
@@ -821,7 +822,7 @@ export class Agent {
     }
     const bookedIds = new Set(this.record.receipts.map((r) => txKey(r.txId)));
     const moved = rows.filter(
-      (r) => typeof r.transaction_id === 'string' && r.transaction_id.startsWith(`${account}-`) && MONEY_TX.has(r.name ?? '') && r.result === 'SUCCESS' && !bookedIds.has(txKey(r.transaction_id)),
+      (r) => typeof r.transaction_id === 'string' && r.transaction_id.startsWith(`${account}-`) && movedMoney(r, account!) && !bookedIds.has(txKey(r.transaction_id)),
     );
     if (moved.length > 0) {
       return this.hold(u, `the ${u.action} in ${u.venueId} under call #${u.callSeq} was being sent when the process stopped, and ${moved.length} transaction(s) of the agent went through after it with no receipt on the log: ${moved.map((r) => r.transaction_id).join(', ')}`.slice(0, 1200), moved.map((r) => r.transaction_id!));
@@ -1706,8 +1707,6 @@ export function describe(msg: LogMessage): string {
   }
 }
 
-/** Transactions that can move money; allowances, associations and log messages cannot. */
-const MONEY_TX = new Set(['CONTRACTCALL', 'CRYPTOTRANSFER', 'ETHEREUMTRANSACTION']);
 /** How long after a send its transaction may still reach consensus: the longest valid window, three minutes, and a minute for the mirror node. */
 const TX_SETTLE_MS = 4 * 60_000;
 /** One form for a transaction id: the mirror node writes 0.0.N-secs-nanos, the SDK 0.0.N@secs.nanos. */
