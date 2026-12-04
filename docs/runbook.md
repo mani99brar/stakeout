@@ -246,7 +246,7 @@ What it costs to run:
 - A market: about 0.3 HBAR to open and settle, plus the reward the agent puts in, which is never more
   than `STAKEOUT_MAX_REWARD_USD`.
 - The model: a quiet round asks nothing. Otherwise one quick check, and a deep review only when the
-  quick check asks for one. At least one check an hour.
+  quick check asks for one. How often it is asked is in section 5.
 
 On mainnet every extra part is off unless you name it in `STAKEOUT_FEATURES`: `market`, `heir`, `shop`,
 `leash-requests`.
@@ -357,7 +357,7 @@ Claude plan nothing is billed per call.
   receipt. After `resolved`, HBAR or tokens such a send left in the account are outside the book until a
   later move books them.
 - Exit-only, a missing or different policy fingerprint, and a hold stop the model; while the policy
-  differs or a hold stands, the loss stop does not run either.
+  differs or a hold stands, neither the loss stop nor an exit-only order is carried out.
 - A held token is bought only with money its trading pool takes (HBAR the book holds, or USDC); no swap
   outside the venue prepares an entry.
 - A pool position is never topped up: a second position would not be read. To add money the model
@@ -368,3 +368,7 @@ Claude plan nothing is billed per call.
   does.
 - Idle dollar tokens other than USDC count in the book but are not used to pay for entries.
 - A costly false alarm is known from the agent's own files; a fresh data folder loses the older ones.
+- Moving tokens other than HBAR that sit idle in the account (not as a held-token venue) are not in the
+  book's value, so the loss stop does not measure them, though its sale sells them.
+- Not run live yet: a Kleros "broke" ruling cutting the leash, the `resolved` and `end-market` orders, and a
+  held token's buy and sale (the testnet rehearsal of it ran, but the model kept the money out).
