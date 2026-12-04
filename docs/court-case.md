@@ -258,9 +258,11 @@ In the two weeks before 2 Dec 2026, cases in this court took 55 to 86 minutes fr
 the middle. If no juror votes, every period runs its full length: about two hours, and the result is a
 refusal.
 
-Court 8 has a single staked juror, an AI agent, which is drawn for all three seats. In the same two weeks
-it refused to arbitrate in 7 of its last 20 cases. **A refusal is a likely outcome.** It costs the court
-fee and nothing else. You can file the same request again (step 2), which costs another 0.00081 ETH.
+On 2 Dec 2026 court 8 had a single staked juror, which is drawn for all three seats. It votes at all hours
+and writes long reasons, so it may be automated, but who runs it is not known. In those two weeks it ruled 0
+(refuse to arbitrate) in 3 of 12 cases; over its last 20 cases, back to 1 Nov, in 7. **A refusal is a likely
+outcome.** It costs the court fee and nothing else. You can file the same request again (step 2), which
+costs another 0.00081 ETH.
 
 ## What you will see on the court's site
 
