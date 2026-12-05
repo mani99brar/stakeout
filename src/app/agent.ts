@@ -24,6 +24,7 @@ import { LOOKUPS_MAX } from '../log/schema.js';
 import { type JudgementInput, type PlacementView, venuesInPlay as venuesInPlayOf } from '../brain/prompt.js';
 import { loadActiveJudgement } from '../heir/active.js';
 import { makeGuard } from '../leash/guard.js';
+import type { VenueStateWithDecimals } from '../leash/value.js';
 import { ranStepsOf, readNetworkHbarUsd, unfinishedActionLines } from '../log/book-lines.js';
 import { isLogSlow, type LateOutcome } from '../log/errors.js';
 import type { GovernanceState } from '../log/governance.js';
@@ -1380,7 +1381,7 @@ export class Agent {
       leash,
       profiles: s.profiles,
       positions: s.positions,
-      venues: s.states,
+      venues: s.states.map(shownToModel),
       signals: [...s.waiting, ...s.signals],
       lastCalls: this.record.lastCalls(12),
       openQuestions: this.market.openForBrain(),
@@ -2211,6 +2212,16 @@ function moveCostUsd(s: Situation, venueId: string, kind: string, usd: number, f
   const swapped = kind === 'token-holding' ? 2 * usd : usd / 2;
   const fee = typeof feePips === 'number' && feePips > 0 ? feePips / 1_000_000 : 0.003;
   return feesUsd + swapped * fee;
+}
+
+/**
+ * A venue state as the model is shown it: without the decimals of its tokens. Those are for code to value
+ * amounts with; the model names no amount, and what it is shown, and a trial's fingerprint of it, stay as
+ * they were.
+ */
+function shownToModel(state: VenueStateWithDecimals): VenueState {
+  const { decimals: _decimals, ...shown } = state;
+  return shown;
 }
 
 /** The dollars that sit idle and free to place: the account's USDC and the book's own HBAR. */
