@@ -6,7 +6,9 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Network } from '../config.js';
 import type { BrainTrace } from '../brain/claude-brain.js';
+import { lookupWords } from '../brain/lookups.js';
 import type { PlacementView } from '../brain/prompt.js';
+import type { Lookup } from '../types.js';
 
 export const answersFileName = (network: Network): string => `model-answers.${network}.jsonl`;
 export const answersFile = (dataDir: string, network: Network): string => join(dataDir, answersFileName(network));
@@ -28,7 +30,15 @@ export interface AnswerRecord {
   decidedBy: string; // "model", or the rule that stood in, or "nobody" when no word for the venue stands
   problem?: string; // why the model's answer was not used, as the brain recorded it
   needsDeepReview?: boolean;
-  costUsd: number; // what the CLI reported for the call
+  costUsd: number; // what the CLI reported for the call, a dropped try with lookups and the reading of fetched pages included
+  /**
+   * Every lookup the model made in this call (the tool, the address or the words searched, the time, its
+   * fate). `lookupsUsed`: the answer on this record came from the try that made them. `lookupProblem`: why
+   * that try was dropped and the model asked again without tools, or why none was tried.
+   */
+  lookups?: Lookup[];
+  lookupsUsed?: boolean;
+  lookupProblem?: string;
   seconds: number;
   attempts: number;
   drill: boolean;
@@ -71,6 +81,8 @@ export function answerRecords(o: { at: string; asked: string; drill: boolean; tr
       ...(problem ? { problem: oneLine(problem) } : {}),
       ...(trace.needsDeepReview !== undefined ? { needsDeepReview: trace.needsDeepReview } : {}),
       costUsd: trace.costUsd,
+      ...(trace.lookups.length > 0 ? { lookups: trace.lookups, lookupsUsed: trace.lookupsUsed } : {}),
+      ...(trace.lookupProblem ? { lookupProblem: oneLine(trace.lookupProblem) } : {}),
       seconds: Math.round(trace.seconds * 10) / 10,
       attempts: trace.attempts,
       drill: o.drill,
@@ -89,7 +101,9 @@ export function answerNote(r: AnswerRecord): string {
   const reason = r.reason ? `: "${oneLine(r.reason)}"` : '';
   const problem = r.problem ? `; NOT USED: ${r.problem}` : '';
   const unsure = r.unsure ? `; unsure: "${oneLine(r.unsure.question)}" (${r.unsure.chancePct}%)` : '';
-  return `${head}: ${r.venueId} ${said}${reason}${unsure}${problem}${shown}`;
+  const looked = r.lookups?.length ? ` [looked up${r.lookupsUsed ? '' : ', in a try that was dropped'}: ${r.lookups.map(lookupWords).join('; ')}]` : '';
+  const lookupProblem = r.lookupProblem ? ` [lookups: ${r.lookupProblem}]` : '';
+  return `${head}: ${r.venueId} ${said}${reason}${unsure}${problem}${shown}${looked}${lookupProblem}`;
 }
 
 /** Adds the records to the end of the answers file, one JSON line each. */

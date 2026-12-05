@@ -23,6 +23,36 @@ export interface BrainSettings {
    * answer names the model that gave it. Undefined: the version's own model for both.
    */
   screenModel?: string;
+  /**
+   * Which roles may look things up (web fetch on the allowed hosts, web search), read-only, each lookup
+   * logged with the call: the deep review and the heir's writer, by the owner's ruling. The quick check has
+   * no entry here: it never gets a tool.
+   */
+  lookups: { review: boolean; writer: boolean };
+  /**
+   * The most time a deep review may spend on its try with lookups. What is left of the review's own limit
+   * is kept for the answer without them, so a slow lookup never makes the review late. Undefined: six
+   * tenths of the review's limit. Never more than eight tenths, whatever is set.
+   */
+  lookupTimeoutMs?: number;
+}
+
+/** How long the try with lookups may run, out of a whole limit of `totalMs`. */
+export function lookupBudgetMs(totalMs: number, setMs?: number): number {
+  return Math.max(1, Math.round(Math.min(setMs ?? totalMs * 0.6, totalMs * 0.8)));
+}
+
+const LOOKUP_ROLES = ['review', 'writer'] as const;
+/** Reads STAKEOUT_LOOKUPS: a list of roles (review, writer), or "none". Blank means both. */
+export function lookupRoles(value: string | undefined): BrainSettings['lookups'] {
+  const v = (value ?? '').trim();
+  if (v === '') return { review: true, writer: true };
+  if (v === 'none') return { review: false, writer: false };
+  const named = v.split(',').map((x) => x.trim());
+  const unknown = named.filter((x) => !(LOOKUP_ROLES as readonly string[]).includes(x));
+  // The quick check is not a choice here: a typed "screen" must stop the start, not be passed over.
+  if (unknown.length) throw new Error(`STAKEOUT_LOOKUPS must be none, or a list of: ${LOOKUP_ROLES.join(', ')} (the quick check never looks things up)`);
+  return { review: named.includes('review'), writer: named.includes('writer') };
 }
 
 /** The models a quick check may run on. */
@@ -36,6 +66,7 @@ export const DEFAULT_SETTINGS: BrainSettings = {
   reviewTimeoutMs: 300_000,
   login: 'token',
   ask: { marketCostUsd: 0.5, rewardShare: 0.5, maxRewardUsd: 25 },
+  lookups: { review: true, writer: true },
 };
 
 /**
@@ -67,6 +98,8 @@ export function settingsFromEnv(env: Record<string, string | undefined> = proces
     screenTimeoutMs: num(env.STAKEOUT_SCREEN_TIMEOUT_MS, d.screenTimeoutMs),
     reviewTimeoutMs: num(env.STAKEOUT_REVIEW_TIMEOUT_MS, d.reviewTimeoutMs),
     login: login ?? d.login,
+    lookups: lookupRoles(env.STAKEOUT_LOOKUPS),
+    ...(env.STAKEOUT_LOOKUP_TIMEOUT_MS?.trim() ? { lookupTimeoutMs: num(env.STAKEOUT_LOOKUP_TIMEOUT_MS, 0) || undefined } : {}),
     ask: {
       marketCostUsd: numOrZero(env.STAKEOUT_MARKET_COST_USD, d.ask.marketCostUsd),
       rewardShare: numOrZero(env.STAKEOUT_REWARD_SHARE, d.ask.rewardShare),
