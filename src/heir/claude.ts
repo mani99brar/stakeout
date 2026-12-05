@@ -2,7 +2,9 @@
 //
 // The call is boxed in on every side:
 //   - the prompt travels on stdin, never on the command line;
-//   - the model gets no tools, no MCP servers, no settings files, no project instructions, no saved session;
+//   - the model gets no tools, no MCP servers, no settings files, no project instructions, no saved session
+//     (with `lookups`, by the owner's ruling, it gets web fetch to a short list of hosts and web search and
+//     nothing else; every lookup is read from the tool's own event stream and returned with the answer);
 //   - the child runs in a new empty folder and sees only a short allow-list of environment variables,
 //     so nothing the parent process knows (keyring names, tokens, paths) leaks into it;
 //   - it has a deadline, and the whole process group is killed when the deadline passes;
@@ -13,6 +15,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
+import { lookupFault, lookupFlags } from '../brain/lookups.js';
+import { readStream } from '../brain/runner.js';
+import type { Lookup } from '../types.js';
 
 export interface ClaudeAsk {
   prompt: string;
@@ -29,6 +34,8 @@ export interface ClaudeAsk {
    * login is used; the flags below still keep every customization of that login out of the call.
    */
   configDir?: string;
+  /** Read-only lookups: web fetch on the allowed hosts and web search, and no other tool. Default: no tools. */
+  lookups?: boolean;
 }
 
 export interface ClaudeAnswer {
@@ -36,12 +43,14 @@ export interface ClaudeAnswer {
   models: string[]; // the model ids the tool reports having used
   durationMs: number;
   costUsd: number; // the tool's own estimate; on a subscription plan nothing is billed per call
+  lookups?: Lookup[]; // every lookup the model made, in order; absent in a call without tools
 }
 
 export class ClaudeError extends Error {
   constructor(
-    readonly kind: 'spawn' | 'timeout' | 'too-large' | 'exit' | 'not-json' | 'refused' | 'no-object',
+    readonly kind: 'spawn' | 'timeout' | 'too-large' | 'exit' | 'not-json' | 'refused' | 'no-object' | 'lookups',
     message: string,
+    readonly lookups: Lookup[] = [], // what a call with lookups had looked up before it failed
   ) {
     super(message);
     this.name = 'ClaudeError';
@@ -61,15 +70,14 @@ export function claudeArgs(ask: ClaudeAsk): string[] {
   const args = [
     '-p',
     '--safe-mode',
-    '--tools',
-    '',
+    ...(ask.lookups ? lookupFlags() : ['--tools', '']),
     '--strict-mcp-config',
     '--setting-sources',
     '',
     '--no-session-persistence',
     '--disable-slash-commands',
-    '--output-format',
-    'json',
+    // With lookups the reply is read as a stream of events: only there does each tool call show.
+    ...(ask.lookups ? ['--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']),
     '--json-schema',
     JSON.stringify(ask.schema),
     '--system-prompt',
@@ -120,6 +128,28 @@ export function readEnvelope(stdout: string): ClaudeAnswer {
   };
 }
 
+/**
+ * Reads the reply of a call with lookups: the stream of events the tool printed. The answer counts only when
+ * the run stayed inside the fence (see lookupFault). The lookups are returned either way: with the answer, or
+ * on the error. Exported for tests.
+ */
+export function readLookupReply(stdout: string, now: () => Date = () => new Date()): ClaudeAnswer {
+  const report = readStream(stdout);
+  const at = now().toISOString();
+  const lookups = report.lookups.map((l) => ({ ...l, at: l.at || at }));
+  const results = stdout.split('\n').filter((line) => line.trim().startsWith('{') && /"type"\s*:\s*"result"/.test(line));
+  try {
+    if (results.length !== 1) throw new ClaudeError('not-json', 'the claude tool printed no result, or more than one');
+    const answer = readEnvelope(results[0] as string);
+    const fault = lookupFault(report) ?? report.conflict ?? null;
+    if (fault) throw new ClaudeError('lookups', `the call with lookups cannot be used: ${fault}`);
+    return { ...answer, lookups };
+  } catch (err) {
+    if (err instanceof ClaudeError) throw new ClaudeError(err.kind, err.message, lookups);
+    throw err;
+  }
+}
+
 export const askClaude: AskClaude = (ask) => {
   const timeoutMs = ask.timeoutMs ?? 5 * 60_000;
   const maxBytes = ask.maxOutputBytes ?? 4 * 1024 * 1024;
@@ -162,7 +192,9 @@ export const askClaude: AskClaude = (ask) => {
     };
     const timer = setTimeout(() => {
       stop();
-      finish(new ClaudeError('timeout', `the claude tool gave no answer within ${timeoutMs} ms`));
+      // What a call with lookups had looked up before it ran out of time stays on record.
+      const made = ask.lookups ? readStream(Buffer.concat(chunks).toString('utf8')).lookups.map((l) => ({ ...l, at: l.at || new Date().toISOString() })) : [];
+      finish(new ClaudeError('timeout', `the claude tool gave no answer within ${timeoutMs} ms`, made));
     }, timeoutMs);
 
     child.on('error', (err) => finish(new ClaudeError('spawn', `the claude tool could not start: ${err.message}`)));
@@ -179,7 +211,8 @@ export const askClaude: AskClaude = (ask) => {
       if (settled) return;
       let answer: ClaudeAnswer;
       try {
-        answer = readEnvelope(Buffer.concat(chunks).toString('utf8'));
+        const printed = Buffer.concat(chunks).toString('utf8');
+        answer = ask.lookups ? readLookupReply(printed) : readEnvelope(printed);
       } catch (err) {
         // A failed call exits non-zero and still prints an envelope that says why; prefer that reason.
         if (err instanceof ClaudeError && (err.kind !== 'not-json' || code === 0)) finish(err);
