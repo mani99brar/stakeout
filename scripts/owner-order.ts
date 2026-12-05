@@ -5,8 +5,8 @@
 //   owner-order.ts re-arm <note>             ends exit-only; the loss stop is measured afresh
 //   owner-order.ts policy                    puts the fingerprint (sha256) of POLICY.md, or of the file
 //                                            STAKEOUT_POLICY_FILE names, on the governance topic; the agent
-//                                            only watches until it matches the policy it runs under
-//   owner-order.ts resolved <note>           ends a hold: the agent held every money move after a send
+//                                            enters nothing until it matches the policy it runs under
+//   owner-order.ts resolved <note>           ends a hold: the agent held entries and sales after a send
 //                                            whose fate it could not learn; say in the note what was found
 //   owner-order.ts bypass <proposal id> <note>     lets a waiting proposal through before its
 //                                                  challenge period ends

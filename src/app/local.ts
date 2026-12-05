@@ -6,6 +6,15 @@ import { dirname } from 'node:path';
 import type { SteadyGrade } from '../profile/steady.js';
 import type { CandidateRecord, LogRef, Signal } from '../types.js';
 
+/** The mark a send leaves on disk from just before it goes out until it is accounted for. */
+export interface SendMark {
+  callSeq: number;
+  venueId: string;
+  action: string;
+  since: string;
+  before?: number;
+}
+
 export interface LocalState {
   // The loss stop's measure: the book's dollar value when the leash now in force was armed.
   armed?: { since: string; startUsd: number; book: string }; // `book` is the starting book, as JSON with bigints as strings
@@ -32,7 +41,10 @@ export interface LocalState {
   // stops before it is accounted for; the next start learns its fate before money moves again.
   // `before`: how many receipts of the same call, action and venue were on the log when it went out, so a
   // receipt of an earlier slice under the same call never stands for this one.
-  unsettled?: { callSeq: number; venueId: string; action: string; since: string; before?: number };
+  unsettled?: SendMark;
+  // Further sends in doubt, oldest first. An exit may go out while an earlier send's fate is unknown; when
+  // that exit's own fate is unknown too, its mark waits here behind the first.
+  unsettledMore?: SendMark[];
   // Money moves held after a send whose fate is unknown, until the owner marks it resolved on the log.
   held?: { since: string; why: string; txIds: string[]; reported: boolean; venueId: string };
   // The leash cuts published for costly false alarms: the public record a clean-record promise reads.
