@@ -1,29 +1,44 @@
 // The shop inside the agent's own process: paid risk reads over x402, sold from the profiles the
-// agent itself graded this round, with the leash's floor behind the pre-deposit check and every
-// sale going into the same books. It holds no key: payments land in the agent's account and the
+// agent itself graded this round and the alarms of its watchers that still stand, with the leash's
+// floor behind the pre-deposit check and every sale going into the same books. It holds no key: payments land in the agent's account and the
 // facilitator settles them.
 import { createServer, type Server } from 'node:http';
 import { HTTPFacilitatorClient } from '@x402/core/server';
 import type { FacilitatorClient } from '@x402/core/server';
 import type { TeamWallets } from '../log/team-wallets.js';
+import { standingFor, type KeptAlarm } from '../shop/alarms.js';
 import { mirrorConfirmer, networkHbarUsd } from '../shop/confirm.js';
 import { x402Network } from '../shop/pricing.js';
-import { DEFAULT_CHECK_RULES, type ProfileSource } from '../shop/reads.js';
+import { DEFAULT_CHECK_RULES, type ProfileSource, type ReadContext } from '../shop/reads.js';
 import { FACILITATOR_URL, createShop, type Shop, type ShopDeps } from '../shop/server.js';
 import { makeXray } from '../shop/xray.js';
 import type { RiskProfile, VenueState } from '../types.js';
 import type { Agent } from './agent.js';
 
-/** What the shop sells: the profiles and venue states of the agent's latest round. */
+/** What the agent hands the shop beside its profiles each round (Agent.forShop). */
+export interface ShopNotes {
+  alarms: readonly KeptAlarm[]; // the alarms it keeps for the shop, on disk between rounds and restarts
+  alarmHours: number; // how long one stands: the active judgement's reenterAfterHours
+  drill: { note: string; venues: readonly string[] } | null; // the venues whose grade a drill stated this round
+}
+
+/** What the shop sells: the profiles and venue states of the agent's latest round, and its alarms that stand. */
 export class LiveProfiles implements ProfileSource {
   private profiles: RiskProfile[] = [];
   private states: VenueState[] = [];
+  private notes: ShopNotes = { alarms: [], alarmHours: 0, drill: null };
   securityFloor: number | null = null;
 
-  update(profiles: RiskProfile[], states: VenueState[], securityFloor: number | null): void {
+  update(profiles: RiskProfile[], states: VenueState[], securityFloor: number | null, notes: ShopNotes): void {
     this.profiles = profiles;
     this.states = states;
     this.securityFloor = securityFloor;
+    this.notes = { alarms: [...notes.alarms], alarmHours: notes.alarmHours, drill: notes.drill };
+  }
+  /** The alarms that stand for a venue at `now`, and the drill's note where its grade is stated. */
+  context(venueId: string, now: Date): ReadContext {
+    const { alarms, alarmHours, drill } = this.notes;
+    return { alarms: standingFor(alarms, venueId, now, alarmHours), ...(drill?.venues.includes(venueId) ? { drill: drill.note } : {}) };
   }
   async get(venueId: string): Promise<RiskProfile | undefined> {
     return this.profiles.find((p) => p.venue.id === venueId);
@@ -72,6 +87,7 @@ export async function buildShop(opts: ShopOptions): Promise<Shop> {
     // The pre-deposit check uses the floor of the leash in force; with none in force, the shop's own default.
     checkRules: async () => ({ ...DEFAULT_CHECK_RULES, ...(live.securityFloor === null ? {} : { securityFloor: live.securityFloor }) }),
     venueState: async (venueId) => live.state(venueId),
+    context: async (venueId, now) => live.context(venueId, now),
     log: parts.say,
     ...opts.overrides,
   });

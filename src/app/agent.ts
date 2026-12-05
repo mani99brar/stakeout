@@ -34,6 +34,7 @@ import { collectFacts, watchTargetFor } from '../profile/collect.js';
 import { scoreVenue } from '../profile/score.js';
 import { forMoney, steadyFromLetter, steadyGrade, type SteadyGrade } from '../profile/steady.js';
 import { capsRule, floorRule, logSlowRule, plainRules } from '../rules/plain.js';
+import { KEPT_ALARMS_MAX, keepAlarms } from '../shop/alarms.js';
 import type {
   Action,
   ActionReceipt,
@@ -70,6 +71,7 @@ import { MarketFlow } from './market-flow.js';
 import { chainEffect, movedMoney, txKey, type MirrorTxRow } from './money-tx.js';
 import type { Parts } from './parts.js';
 import { LogRecord } from './record.js';
+import type { ShopNotes } from './shop.js';
 import { Upkeep } from './upkeep.js';
 import { hbarUsd, idleDollarsUsd, priceOf, Venues, type AgentAdapter } from './venues.js';
 
@@ -140,6 +142,10 @@ export class Agent {
   lastFloor: number | null = null;
   /** The venue states read in the latest round. */
   lastStates: VenueState[] = [];
+  /** How long an alarm stands for the shop: the active judgement's reenterAfterHours, as read in the latest round. */
+  lastAlarmHours = 0;
+  /** The venues whose grade the drill stated in the latest round, with its note; null when the round was no drill. */
+  lastStated: { note: string; venues: string[] } | null = null;
   private readonly guard = makeGuard();
   private readonly stateFile: string;
   private readonly steadyFile: string;
@@ -422,6 +428,7 @@ export class Agent {
     const readers = { ...parts.readers, positions: read.positions };
     const profiles: RiskProfile[] = [];
     const targets: WatchTarget[] = [];
+    const stated: string[] = []; // venues whose grade the drill states this round, for the shop to say so
     for (const ref of read.refs) {
       try {
         const facts = await collectFacts(ref, readers);
@@ -439,6 +446,7 @@ export class Agent {
         const standing = drilled ? unwaivedBlocking(acted, drilled) : [];
         if (standing.length > 0) this.note(`the drill's grade for ${ref.id} is not used this round: a real blocking finding stands (${standing.map((f) => f.key).join(', ')})`);
         if (drilled) acted = drillProfile(acted, drilled);
+        if (drilled && standing.length === 0) stated.push(ref.id);
         profiles.push(acted);
       } catch (err) {
         this.note(`venue ${ref.id} could not be graded: ${err instanceof Error ? err.message : String(err)}`);
@@ -479,6 +487,8 @@ export class Agent {
     if (this.drill) signals.push(...this.seen.fresh(this.drill.signals));
     for (const sig of signals) this.state.seenSignals.push(sig.id);
     const waiting = this.keepWaiting(signals);
+    this.keepShopAlarms(signals, at, judgement.thresholds.reenterAfterHours);
+    this.lastStated = this.drill ? { note: this.drill.note, venues: stated } : null;
 
     void whbar;
     return {
@@ -530,6 +540,24 @@ export class Agent {
     const carried = waiting.filter((s) => !now.has(s.id));
     if (carried.length > 0) this.note(`${carried.length} earlier signal(s) wait to be shown to the model`);
     return carried;
+  }
+
+  /**
+   * Keeps, for the shop, every signal of this round that is not routine and names a venue, with this round's
+   * time, while it stands: the active judgement's reenterAfterHours from this round (src/shop/alarms.ts). The
+   * list lives in the state on disk, so a restart inside that time forgets none, and it is bounded like the
+   * waiting signals. It moves nothing: only the shop's answers read it.
+   */
+  private keepShopAlarms(fresh: Signal[], at: string, hours: number): void {
+    const { kept, dropped } = keepAlarms(this.state.shopAlarms, fresh, at, hours);
+    if (dropped.length > 0) this.note(`${dropped.length} alarm(s) kept for the shop were dropped, the oldest first, to keep at most ${KEPT_ALARMS_MAX}: ${dropped.join(', ')}`);
+    this.state.shopAlarms = kept;
+    this.lastAlarmHours = hours;
+  }
+
+  /** What the shop sells beside the latest round's profiles: the alarms that stand, and the venues a drill stated. */
+  forShop(): ShopNotes {
+    return { alarms: this.state.shopAlarms ?? [], alarmHours: this.lastAlarmHours, drill: this.lastStated };
   }
 
   /**

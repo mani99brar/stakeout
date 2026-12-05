@@ -165,7 +165,7 @@ try {
     failed = false;
     try {
       const report = await agent.round();
-      live.update(report.profiles, agent.lastStates, agent.lastFloor);
+      live.update(report.profiles, agent.lastStates, agent.lastFloor, agent.forShop());
       heartbeat(report);
       if (once) print(report);
     } catch (err) {

@@ -22,7 +22,7 @@ describe('the shop in the agent process', () => {
     h.model({}, {});
     const report = await h.round();
     const live = new LiveProfiles();
-    live.update(report.profiles, h.agent.lastStates, h.agent.lastFloor);
+    live.update(report.profiles, h.agent.lastStates, h.agent.lastFloor, h.agent.forShop());
     expect(live.securityFloor).toBe(90);
 
     const ledger = makeLedger();

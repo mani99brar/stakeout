@@ -590,7 +590,7 @@ try {
     const live = new LiveProfiles();
     drill('rehearsal: the shop sells what the agent graded');
     const report = await round('shop');
-    live.update(report.profiles, agent.lastStates, agent.lastFloor);
+    live.update(report.profiles, agent.lastStates, agent.lastFloor, agent.forShop());
     const shop = await buildShop({ agent, team: wired.team, live });
     const port = Number(process.env.STAKEOUT_SHOP_PORT);
     const served = await serveShop(shop, port, '127.0.0.1');

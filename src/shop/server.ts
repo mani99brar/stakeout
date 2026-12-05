@@ -1,7 +1,8 @@
 // The shop: what the agent sells over x402, and the free routes beside it.
 //
-// Paid:  GET  /read/:venueId            a venue's risk read
-//        POST /check                    a pre-deposit check: { venueId, amountUsd } in, yes or no out
+// Paid:  GET  /read/:venueId            a venue's risk read, with the agent's alarms that stand for it
+//        POST /check                    a pre-deposit check: { venueId, amountUsd } in, yes or no out;
+//                                       no while an alarm of the agent's stands for the venue
 //        GET  /read/external/:protocol  reads on a protocol on another chain
 // Free:  GET  /xray/:accountId          an account's SaucerSwap positions and who controls their tokens
 //        GET  /                         the discovery document
@@ -19,7 +20,7 @@ import type { PayerKind, TeamWallets } from '../log/team-wallets.js';
 import { bookEntryFor, bookEntryToJson, payersOf, txUrl, type BookSink, type Sale } from './book.js';
 import type { PaymentConfirmer } from './confirm.js';
 import { formatPrice, isEntityId, priceFor, x402Network, type ShopPrice } from './pricing.js';
-import { DEFAULT_CHECK_RULES, externalProfiles, externalRead, preDepositCheck, venueRead, type CheckRules, type ProfileSource } from './reads.js';
+import { DEFAULT_CHECK_RULES, externalProfiles, externalRead, preDepositCheck, venueRead, type CheckRules, type ProfileSource, type ReadContext } from './reads.js';
 import { XrayError, type XrayReport } from './xray.js';
 
 /** The facilitator that settles Hedera payments for the shop. */
@@ -41,6 +42,10 @@ export interface ShopDeps {
   price?: ShopPrice;
   checkRules?: () => Promise<CheckRules>; // the floor and size limit the pre-deposit check uses
   venueState?: (venueId: string) => Promise<VenueState | undefined>; // the venue's size, for the check
+  // What the agent knows of a venue beside its profile: the alarms that stand at `now`, and whether its grade
+  // is stated for a rehearsal. Leave out for a shop that runs apart from the agent: its answers then say
+  // nothing about alarms either way, and the check says it could not look.
+  context?: (venueId: string, now: Date) => Promise<ReadContext>;
   now?: () => Date;
   log?: (line: string) => void;
   xrayPerMinute?: number; // free calls allowed per client address per minute
@@ -86,9 +91,29 @@ export function createShop(deps: ShopDeps): Shop {
   };
   const describe: Record<string, string> = {
     [PAID.external]: 'Risk reads for one protocol on a chain other than Hedera.',
-    [PAID.read]: "A venue's risk read: grade, four scores, evidence, and whether the agent's own money is there.",
-    [PAID.check]: 'A pre-deposit check: send { venueId, amountUsd }, get yes or no with reasons.',
+    [PAID.read]: deps.context
+      ? "A venue's risk read: grade, four scores, evidence, the alarms of the agent's watchers that stand for the venue, and whether the agent's own money is there."
+      : "A venue's risk read: grade, four scores, evidence, and whether the agent's own money is there.",
+    [PAID.check]: deps.context
+      ? 'A pre-deposit check: send { venueId, amountUsd }, get yes or no with reasons. While an alarm stands for the venue the answer is no.'
+      : 'A pre-deposit check: send { venueId, amountUsd }, get yes or no with reasons.',
   };
+  // The fields of a read and a check that come from the agent beside the profile, for the discovery document.
+  const fields = deps.context
+    ? {
+        alarms: {
+          holds:
+            "Every signal of the agent's watchers that is not routine, names this venue and still stands, the latest first: watcher, severity, reportedAt (the agent's round that reported it), standsUntil, summary and evidence as the watcher wrote them, with its id and its own time (at). An empty list when none stands.",
+          standsFor:
+            "From reportedAt for as long as the agent's own wait after an alarm before money goes back in (reenterAfterHours of its active judgement). A later report by the same watcher is a new alarm and stands from its own round.",
+          leftOut: 'Routine signals, and network-wide signals, which name no venue.',
+          check: 'While one stands the pre-deposit check says no, and its reasons name each with its time and summary; its evidence carries their records.',
+        },
+        ...(network === 'testnet'
+          ? { drill: "Present only when the venue's grade and scores are stated for a labelled rehearsal on this test network, not earned on its record: the rehearsal's note. The check says so among its reasons." }
+          : {}),
+      }
+    : { alarms: { holds: "This shop runs apart from the agent's watchers: its reads and checks carry no alarms, and the check says it could not look." } };
   const routes: RoutesConfig = Object.fromEntries(
     Object.values(PAID).map((pattern) => [pattern, { accepts, description: describe[pattern]!, mimeType: 'application/json' }]),
   );
@@ -239,6 +264,22 @@ export function createShop(deps: ShopDeps): Shop {
       fn(req, res, next).catch(next);
     };
 
+  /**
+   * What the agent knows of each venue beside its profile, read before payment and kept for the paid answer.
+   * A source that cannot answer stops the sale here: nothing was charged. Null when it has answered the request.
+   */
+  async function contextsFor(venueIds: string[], res: Response): Promise<Map<string, ReadContext> | null> {
+    const out = new Map<string, ReadContext>();
+    if (!deps.context) return out;
+    try {
+      for (const id of venueIds) out.set(id, await deps.context(id, now()));
+    } catch {
+      res.status(503).json({ error: 'alarms_unavailable', why: "the agent's alarms could not be read just now; nothing was charged" });
+      return null;
+    }
+    return out;
+  }
+
   // -- paid: reads on other chains (declared before /read/:venueId so "external" is never taken for a venue id)
   app.get(
     '/read/external/:protocol',
@@ -249,13 +290,16 @@ export function createShop(deps: ShopDeps): Shop {
         res.status(404).json({ error: 'unknown_protocol', protocol });
         return;
       }
-      externalRead(protocol, found, now().toISOString()); // built once before payment: see the note on /check
+      const contexts = await contextsFor(found.map((p) => p.venue.id), res);
+      if (!contexts) return;
+      externalRead(protocol, found, now().toISOString(), contexts); // built once before payment: see the note on /check
       res.locals.protocol = protocol;
       res.locals.profiles = found;
+      res.locals.contexts = contexts;
       next();
     }),
     mustPay,
-    serve((res, servedAt) => externalRead(res.locals.protocol as string, res.locals.profiles as RiskProfile[], servedAt)),
+    serve((res, servedAt) => externalRead(res.locals.protocol as string, res.locals.profiles as RiskProfile[], servedAt, res.locals.contexts as Map<string, ReadContext>)),
   );
 
   // -- paid: a venue's risk read
@@ -268,12 +312,16 @@ export function createShop(deps: ShopDeps): Shop {
         res.status(404).json({ error: 'unknown_venue', venueId });
         return;
       }
-      venueRead(profile, now().toISOString()); // built once before payment: see the note on /check
+      const contexts = await contextsFor([venueId], res);
+      if (!contexts) return;
+      const context = contexts.get(venueId);
+      venueRead(profile, now().toISOString(), context); // built once before payment: see the note on /check
       res.locals.profile = profile;
+      res.locals.context = context;
       next();
     }),
     mustPay,
-    serve((res, servedAt) => venueRead(res.locals.profile as RiskProfile, servedAt)),
+    serve((res, servedAt) => venueRead(res.locals.profile as RiskProfile, servedAt, res.locals.context as ReadContext | undefined)),
   );
 
   // -- paid: the pre-deposit check
@@ -313,7 +361,9 @@ export function createShop(deps: ShopDeps): Shop {
           return;
         }
       }
-      const check = { profile, amountUsd, rules, ...(state ? { state } : {}) };
+      const contexts = await contextsFor([venueId], res);
+      if (!contexts) return;
+      const check = { profile, amountUsd, rules, ...(state ? { state } : {}), ...contexts.get(venueId) };
       // The answer is built once here, before any money is asked for. If the profile cannot be
       // read into an answer, the request fails now and the buyer has paid nothing.
       preDepositCheck({ ...check, servedAt: now().toISOString() });
@@ -367,6 +417,7 @@ export function createShop(deps: ShopDeps): Shop {
           { method: 'POST', path: '/check', price: display, description: describe[PAID.check], body: { venueId: 'string', amountUsd: 'number' } },
           { method: 'GET', path: '/read/external/:protocol', price: display, description: describe[PAID.external] },
         ],
+        fields,
         free: [
           { method: 'GET', path: '/xray/:accountId', description: "An account's SaucerSwap positions and who can freeze, wipe or mint the tokens in them." },
           { method: 'GET', path: '/', description: 'This document.' },
