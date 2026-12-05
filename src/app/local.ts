@@ -47,6 +47,8 @@ export interface LocalState {
   unsettledMore?: SendMark[];
   // Money moves held after a send whose fate is unknown, until the owner marks it resolved on the log.
   held?: { since: string; why: string; txIds: string[]; reported: boolean; venueId: string };
+  // The transactions of earlier holds that the owner marked resolved (the newest 200): they never hold a later send.
+  resolvedTxIds?: string[];
   // The leash cuts published for costly false alarms: the public record a clean-record promise reads.
   falseAlarmCuts?: { seq: number; ref: LogRef }[];
   // Grants whose promise code could not settle, already put to the arbitrator on the log.

@@ -4,7 +4,7 @@
 import { writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { tokenRecord, when } from '../watch/fake.js';
-import { ENTER, makeHarness, type Harness, type ModelAnswer } from './harness.js';
+import { ENTER, POLICY_HASH, makeHarness, type Harness, type ModelAnswer } from './harness.js';
 
 const FREEZE = 'https://hashscan.io/testnet/transaction/0.0.1234-1796083200-000000000';
 const OTHER_POLICY = `sha256:${'cd'.repeat(32)}`;
@@ -30,12 +30,17 @@ async function policyChanged(h: Harness): Promise<void> {
  * What a process that died while sending leaves behind: the mark on disk, and on the chain a transaction of
  * the agent's that moved money and has no receipt on the log. The next process finds both and holds.
  */
-function diedWhileSending(h: Harness, action: 'swap' | 'exit', venueId = h.venueId): void {
+function diedWhileSending(h: Harness, action: 'swap' | 'exit' | 'collect', venueId = h.venueId): void {
   const sec = Math.floor(h.now().getTime() / 1000);
   h.agent.state.unsettled = { callSeq: 900, venueId, action, since: h.now().toISOString(), before: 0 };
   h.agent.save();
   h.world.extraTransactions.push({ transaction_id: `${h.account.id}-${sec}-000000001`, name: 'CONTRACTCALL', result: 'SUCCESS', consensus_timestamp: `${sec}.000000002` });
   h.restart();
+}
+
+/** Fees wait in the position, enough to be worth collecting. */
+function feesOwed(h: Harness): void {
+  for (const p of h.world.positionsOf(h.account.evm)) p.owed = [5_000_000n, 5_000_000n];
 }
 
 const receipts = async (h: Harness, action: string): Promise<number> => (await h.messages()).filter((m) => m.type === 'receipt' && m.action === action).length;
@@ -195,14 +200,6 @@ describe('the model says RE-ENTER while entries are blocked', () => {
     else process.env.STAKEOUT_TOKEN_POOLS = saved;
   });
 
-  it('goes in when nothing blocks it (the control for the two tests below)', async () => {
-    const h = await holdingTokenBesideAnEmptyPool();
-    drillBoth(h);
-    h.model(both(ENTER, STAY));
-    await h.round();
-    expect(h.position().open).toBe(true);
-  });
-
   it('under a policy that differs: no call is said and nothing goes in', async () => {
     const h = await holdingTokenBesideAnEmptyPool();
     const sentBefore = h.world.sent.length;
@@ -217,6 +214,14 @@ describe('the model says RE-ENTER while entries are blocked', () => {
     expect(report.moved).toEqual([]);
     expect(h.world.sent.length).toBe(sentBefore);
     expect(h.position().open).toBe(false);
+
+    // The owner publishes the agent's own policy again: the same answer now goes in.
+    await h.ownerLog.publish({ v: 1, type: 'policy', hash: POLICY_HASH, at: h.now().toISOString() });
+    h.advance(7 * 3_600_000);
+    drillBoth(h);
+    h.model(both(ENTER, STAY));
+    await h.round();
+    expect(h.position().open).toBe(true);
   });
 
   it('under a hold: no call is said and nothing goes in', async () => {
@@ -234,6 +239,15 @@ describe('the model says RE-ENTER while entries are blocked', () => {
     expect(report.moved).toEqual([]);
     expect(h.world.sent.length).toBe(sentBefore);
     expect(h.position().open).toBe(false);
+
+    // The owner marks it resolved: the same answer now goes in.
+    await resolve(h);
+    h.advance(7 * 3_600_000);
+    drillBoth(h);
+    h.model(both(ENTER, STAY));
+    await h.round();
+    expect(h.agent.state.held).toBeUndefined();
+    expect(h.position().open).toBe(true);
   });
 });
 
@@ -282,6 +296,32 @@ describe('a send whose fate is unknown: positions are still left', () => {
     expect(await receipts(h, 'exit')).toBe(1);
     // The HBAR that came out was counted into the book once, and the sale took it out again.
     expect(BigInt(h.agent.state.bookHbarTinybar)).toBe(0n);
+  });
+
+  it("carries out the model's LEAVE on an alarm under a hold", async () => {
+    const h = await entered();
+    diedWhileSending(h, 'swap');
+    h.drill('B', [{ id: 'freeze', severity: 'alarm', summary: 'USDC was frozen in the pool account', evidence: [{ what: 'The freeze transaction', url: FREEZE }] }]);
+    h.model({ word: 'LEAVE', kind: 'security', reason: 'A record shows USDC frozen in the pool account, so the money there can be locked.', evidence: [FREEZE] });
+    const report = await h.round();
+    expect(h.agent.state.held).toBeDefined();
+    expect(report.moved.map((r) => r.action)).toEqual(['exit']);
+    expect(h.position().open).toBe(false);
+    expect((await h.calls()).at(-1)!.decidedBy.by).toBe('model');
+  });
+
+  it('collects fees under a hold', async () => {
+    const h = await entered();
+    feesOwed(h);
+    diedWhileSending(h, 'swap');
+    h.advance(2 * 3_600_000); // the hourly check is due
+    h.drill('B');
+    h.model(STAY);
+    const report = await h.round();
+    expect(h.agent.state.held).toBeDefined();
+    expect(report.moved.map((r) => r.action)).toEqual(['collect']);
+    expect(await receipts(h, 'collect')).toBe(1);
+    expect(h.position().open).toBe(true);
   });
 
   it('still measures no loss stop under a hold when nothing is placed: a sale would wait anyway', async () => {
@@ -345,34 +385,71 @@ describe('a send whose fate is unknown: the same action on the same venue', () =
     expect(await receipts(h, 'exit')).toBe(1);
   });
 
-  it('is not repeated when the first went through unseen: the position reads closed, and the hold keeps the sale waiting', async () => {
-    const { h, sends } = await exitInDoubt(true);
-    expect(h.position().open).toBe(false);
-    h.advance(5 * 60_000);
-    h.drill('B');
-    const report = await h.round();
-    expect(h.agent.state.held).toBeDefined();
-    expect(report.moved).toEqual([]);
-    expect(sends()).toBe(1);
-    expect(await receipts(h, 'exit')).toBe(0); // the unseen exit is never booked by a guess
-  });
-
-  it('is not sent ahead of a slow log either while the first may still land', async () => {
-    const delay = { ms: 0 };
-    const h = await entered({ submitDelayMs: () => delay.ms, tune: { publishDeadlineMs: 60, lateWaitMs: 3_000 } });
+  it('is not said again while the first may still land: no call without a receipt, round after round', async () => {
+    const h = await entered();
     // As a process that died while sending the exit leaves it; the mirror node shows nothing of it yet.
     h.agent.state.unsettled = { callSeq: 900, venueId: h.venueId, action: 'exit', since: h.now().toISOString(), before: 0 };
     h.agent.save();
     h.restart();
+    const callsBefore = (await h.calls()).length;
     const sentBefore = h.world.sent.length;
+    for (let i = 0; i < 2; i++) {
+      h.drill('D');
+      const report = await h.round();
+      expect(report.notes.join('\n')).toContain('is not said');
+      expect(report.notes.join('\n')).toContain('a second one could act twice while the first may still land');
+    }
+    expect((await h.calls()).length).toBe(callsBefore);
+    expect(h.world.sent.length).toBe(sentBefore);
+    expect(h.position().open).toBe(true);
+  });
+
+  it('leaves a mark when it went ahead of a slow log and ended unknown, and is not sent again while it may still land', async () => {
+    const delay = { ms: 0 };
+    const h = await entered({ submitDelayMs: () => delay.ms, tune: { publishDeadlineMs: 60, lateWaitMs: 3_000 } });
+    const sender = h.parts.sender!;
+    let sends = 0;
+    sender.contractCall = async () => {
+      sends += 1;
+      throw new Error('the connection dropped before the receipt came');
+    };
     h.drill('D');
     delay.ms = 400;
     const report = await h.round();
     delay.ms = 0;
     expect(report.notes.join('\n')).toContain('the log is slow');
-    expect(report.notes.join('\n')).toContain('a second one could act twice while the first may still land');
-    expect(h.world.sent.length).toBe(sentBefore);
+    expect(sends).toBe(1);
+    expect(h.agent.state.unsettled).toMatchObject({ action: 'exit', venueId: h.venueId });
+
+    // A new process on the same disk: the exit is due again, and waits for the first.
+    h.restart();
+    h.parts.sender!.contractCall = async () => {
+      sends += 1;
+      throw new Error('not expected');
+    };
+    h.drill('D');
+    const next = await h.round();
+    expect(sends).toBe(1);
+    expect(next.notes.join('\n')).toContain('a second one could act twice while the first may still land');
     expect(h.position().open).toBe(true);
+  });
+
+  it('keeps no mark once an exit ahead of a slow log has its receipt on the log', async () => {
+    const delay = { ms: 0 };
+    const h = await entered({ submitDelayMs: () => delay.ms, tune: { publishDeadlineMs: 60, lateWaitMs: 3_000 } });
+    h.drill('D');
+    delay.ms = 400;
+    const report = await h.round();
+    delay.ms = 0;
+    expect(report.notes.join('\n')).toContain('the log is slow');
+    expect(report.moved.map((r) => r.action)).toEqual(['exit']);
+    expect(await receipts(h, 'exit')).toBe(1);
+    expect(h.agent.state.unsettled).toBeUndefined();
+    h.drill('D');
+    await h.round();
+    expect(await receipts(h, 'exit')).toBe(1);
+    expect(h.agent.state.unsettled).toBeUndefined();
+    expect(h.agent.state.held).toBeUndefined();
   });
 
   it('leaves its own mark behind the first when an exit sent under a hold ends unknown too', async () => {
@@ -432,11 +509,17 @@ describe('a send whose fate is unknown: the same action on the same venue', () =
     diedWhileSending(h, 'exit');
     h.advance(5 * 60_000);
     // The grade slips to C, whose cap is under what the position holds: the leash rule says PARTIAL.
-    h.drill('C');
-    const report = await h.round();
-    expect((await h.calls()).at(-1)!.word).toBe('PARTIAL');
-    expect(report.notes.join('\n')).toContain('only a full exit may follow it until that is known');
-    expect(report.moved).toEqual([]);
+    const callsBefore = (await h.calls()).length;
+    // Round after round the rule is due and waits, and it is not said: no call goes on the log with no receipt.
+    for (let i = 0; i < 3; i++) {
+      h.drill('C');
+      const report = await h.round();
+      expect(report.notes.join('\n')).toContain('the PARTIAL for');
+      expect(report.notes.join('\n')).toContain('only a full exit may follow it until that is known');
+      expect(report.moved).toEqual([]);
+      expect(report.said.some((m) => m.type === 'call')).toBe(false);
+    }
+    expect((await h.calls()).length).toBe(callsBefore);
     expect(h.position().liquidity).toBe(before);
 
     await resolve(h);
@@ -444,5 +527,132 @@ describe('a send whose fate is unknown: the same action on the same venue', () =
     const freed = await h.round();
     expect(freed.moved.map((r) => r.action)).toEqual(['exit']);
     expect(h.position().liquidity).toBeLessThan(before);
+  });
+
+  it('may be a second collect once the first can no longer land', async () => {
+    const h = await entered();
+    feesOwed(h);
+    diedWhileSending(h, 'collect');
+    h.advance(2 * 3_600_000);
+    h.drill('B');
+    h.model(STAY);
+    const report = await h.round();
+    expect(h.agent.state.held).toBeDefined();
+    expect(report.moved.map((r) => r.action)).toEqual(['collect']);
+  });
+
+  it('is not a second collect while the first may still land', async () => {
+    const h = await entered();
+    feesOwed(h);
+    h.advance(2 * 3_600_000);
+    h.agent.state.unsettled = { callSeq: 900, venueId: h.venueId, action: 'collect', since: h.now().toISOString(), before: 0 };
+    h.agent.save();
+    h.restart();
+    h.drill('B');
+    h.model(STAY);
+    const report = await h.round();
+    expect(report.notes.join('\n')).toContain('a second one could act twice while the first may still land');
+    expect(report.moved).toEqual([]);
+  });
+});
+
+describe("the owner's `resolved` and a hold's report", () => {
+  it('`resolved` does not cover an exit sent under the hold: its mark stays, its fate is learned, and nothing books it', async () => {
+    const h = await entered({}, { maxUsdByGrade: { A: 500, B: 300, C: 10, D: 0 } });
+    const before = h.position().liquidity;
+    diedWhileSending(h, 'swap');
+    // Under the hold the grade slips: the part above the cap comes out. It lands, and no word comes back.
+    const sender = h.parts.sender!;
+    const real = sender.contractCall.bind(sender);
+    let sends = 0;
+    sender.contractCall = async (req) => {
+      sends += 1;
+      if (sends > 1) return real(req);
+      await real(req);
+      throw new Error('the connection dropped before the receipt came');
+    };
+    h.drill('C');
+    await h.round();
+    expect(sends).toBe(1);
+    const after = h.position().liquidity;
+    expect(after).toBeLessThan(before);
+    expect(h.agent.state.unsettledMore).toMatchObject([{ action: 'exit', venueId: h.venueId }]);
+    const firstHold = h.agent.state.held!.since;
+
+    // The owner marks the first hold resolved. The exit sent under it was never reported to him.
+    await resolve(h);
+    h.drill('C');
+    const report = await h.round();
+    expect(report.notes.join('\n')).toContain('the owner marked the unknown send resolved');
+    // Its fate is learned from the mirror node: it went through with no receipt, so a new hold names it.
+    expect(h.agent.state.held).toBeDefined();
+    expect(h.agent.state.held!.since > firstHold).toBe(true);
+    expect(h.agent.state.held!.why).toContain(`the exit in ${h.venueId}`);
+    expect(h.agent.state.held!.why).not.toContain('the swap');
+    expect(h.agent.state.held!.txIds).toHaveLength(1);
+    expect(h.agent.state.unsettled).toMatchObject({ action: 'exit', venueId: h.venueId });
+    expect((await h.messages()).filter((m) => m.type === 'incident' && m.what.startsWith('Money moves are held')).length).toBe(2);
+    // Nothing is sent again and nothing books the unseen exit.
+    expect(sends).toBe(1);
+    expect(report.moved).toEqual([]);
+    expect(h.position().liquidity).toBe(after);
+    expect(await receipts(h, 'exit')).toBe(0);
+
+    // The owner looks at that one too: the hold ends and no mark is left.
+    await resolve(h);
+    h.drill('C');
+    await h.round();
+    expect(h.agent.state.held).toBeUndefined();
+    expect(h.agent.state.unsettled).toBeUndefined();
+  });
+
+  it('`resolved` soon after an exit sent under the hold: the same partial exit still waits while the first may land', async () => {
+    const h = await entered({}, { maxUsdByGrade: { A: 500, B: 300, C: 10, D: 0 } });
+    const before = h.position().liquidity;
+    diedWhileSending(h, 'swap');
+    const sender = h.parts.sender!;
+    const real = sender.contractCall.bind(sender);
+    let sends = 0;
+    sender.contractCall = async (req) => {
+      sends += 1;
+      if (sends > 1) return real(req);
+      throw new Error('the connection dropped before the receipt came');
+    };
+    h.drill('C');
+    await h.round();
+    expect(sends).toBe(1);
+    await resolve(h);
+    h.drill('C');
+    const report = await h.round();
+    expect(h.agent.state.held).toBeUndefined();
+    expect(report.notes.join('\n')).toContain('a second one could act twice while the first may still land');
+    expect(sends).toBe(1);
+    expect(h.position().liquidity).toBe(before);
+
+    // Once the first can no longer land and the mirror node shows nothing of it, the part comes out, once.
+    h.advance(5 * 60_000);
+    h.drill('C');
+    const later = await h.round();
+    expect(later.moved.map((r) => r.action)).toEqual(['exit']);
+    expect(sends).toBe(2);
+  });
+
+  it('a hold names every send in doubt, not only the oldest', async () => {
+    const h = await entered();
+    const other = 'hedera:saucerswap-v2:0.0.777';
+    const sec = Math.floor(h.now().getTime() / 1000);
+    h.agent.state.unsettled = { callSeq: 900, venueId: h.venueId, action: 'enter', since: h.now().toISOString(), before: 0 };
+    h.agent.state.unsettledMore = [{ callSeq: 901, venueId: other, action: 'exit', since: new Date(h.now().getTime() + 1000).toISOString(), before: 0 }];
+    h.agent.save();
+    h.world.extraTransactions.push({ transaction_id: `${h.account.id}-${sec + 2}-000000001`, name: 'CONTRACTCALL', result: 'SUCCESS', consensus_timestamp: `${sec + 2}.000000002` });
+    h.advance(3000);
+    h.restart();
+    h.drill('B');
+    await h.round();
+    const why = h.agent.state.held!.why;
+    expect(why).toContain('2 sends were in doubt');
+    expect(why).toContain(`the enter in ${h.venueId} under call #900`);
+    expect(why).toContain(`the exit in ${other} under call #901`);
+    expect(why).toContain('which send each belongs to is not known');
   });
 });

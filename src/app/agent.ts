@@ -941,7 +941,7 @@ export class Agent {
    * the send's fate from the mirror node before it sends that action again (see checkUnsettled).
    */
   private async send(published: PublishedCall, action: Action, module: ActionModule, ctx: ReturnType<Agent['guardCtx']>): Promise<{ mark: SendMark | null; receipt: ActionReceipt }> {
-    const mark = this.markSend(published, action);
+    const mark = this.markSend(published.call, action);
     try {
       const sending = module.execute(published, action, this.guard, ctx);
       this.inFlight = sending.catch(() => undefined);
@@ -952,10 +952,10 @@ export class Agent {
     }
   }
 
-  private markSend(published: PublishedCall, action: Action): SendMark | null {
+  private markSend(call: Call, action: Action): SendMark | null {
     if (this.parts.dryRun) return null;
-    const before = this.record.receipts.filter((r) => r.callSeq === published.call.seq && r.action === action.kind && r.venueId === action.venueId).length;
-    const mark: SendMark = { callSeq: published.call.seq, venueId: action.venueId, action: action.kind, since: this.parts.now().toISOString(), before };
+    const before = this.record.receipts.filter((r) => r.callSeq === call.seq && r.action === action.kind && r.venueId === action.venueId).length;
+    const mark: SendMark = { callSeq: call.seq, venueId: action.venueId, action: action.kind, since: this.parts.now().toISOString(), before };
     this.setMarks([...this.marks(), mark]);
     this.save();
     return mark;
@@ -973,32 +973,31 @@ export class Agent {
    *     planned from this round's read of the position;
    *   - but the same action on the same venue as the send in doubt waits. One exception: once the first
    *     can no longer land, a full exit planned from a read made after that takes out only what is still
-   *     there, so it cannot act twice. A partial exit could take its share a second time, and waits.
+   *     there, and a collect only what is owed, so neither can act twice. A partial exit could take its
+   *     share a second time, and waits.
    */
   private doubtRefusal(s: Situation, action: Action, seq: number): boolean {
+    const why = this.doubtWhy(s, action.kind, action.venueId, action.kind === 'exit' ? action.fractionBps : undefined);
+    if (why) this.note(`the ${action.kind} under call #${seq} is not sent: ${why}`);
+    return why !== null;
+  }
+
+  /** Why this action must wait for a send in doubt, or null when it may go (see doubtRefusal). Says nothing. */
+  private doubtWhy(s: Situation, kind: Action['kind'], venueId: string, fractionBps?: number): string | null {
     const marks = this.marks();
     const first = marks[0];
-    if (!first) {
-      if (!this.state.held || action.kind === 'exit' || action.kind === 'collect') return false;
-      this.note(`the ${action.kind} under call #${seq} is not sent: money moves are held, and only leaving a position or collecting fees goes ahead`);
-      return true;
-    }
-    const doubt = `the ${first.action} under call #${first.callSeq} may or may not have gone through`;
-    if (action.kind !== 'exit' && action.kind !== 'collect') {
-      this.note(`the ${action.kind} under call #${seq} is not sent: ${doubt}, and only leaving a position or collecting fees goes ahead until that is known`);
-      return true;
-    }
-    const same = marks.filter((m) => m.action === action.kind && m.venueId === action.venueId);
-    if (same.length === 0) return false;
+    const leaves = kind === 'exit' || kind === 'collect';
+    if (!first) return !this.state.held || leaves ? null : 'money moves are held, and only leaving a position or collecting fees goes ahead';
+    if (!leaves) return `the ${first.action} under call #${first.callSeq} may or may not have gone through, and only leaving a position or collecting fees goes ahead until that is known`;
+    const same = marks.filter((m) => m.action === kind && m.venueId === venueId);
+    if (same.length === 0) return null;
     const fixed = same.every((m) => Date.parse(s.at) - Date.parse(m.since) >= TX_SETTLE_MS);
-    if (fixed && action.kind === 'exit' && action.fractionBps === FULL) return false;
+    // A collect takes only what is owed: a second one after the first can no longer land cannot act twice.
+    if (fixed && (kind === 'collect' || fractionBps === FULL)) return null;
     const m = same[0]!;
-    this.note(
-      `the ${action.kind} under call #${seq} is not sent: the ${m.action} in ${m.venueId} under call #${m.callSeq} may or may not have gone through, and ${
-        fixed ? 'only a full exit may follow it until that is known' : 'a second one could act twice while the first may still land'
-      }`,
-    );
-    return true;
+    return `the ${m.action} in ${m.venueId} under call #${m.callSeq} may or may not have gone through, and ${
+      fixed ? 'only a full exit may follow it until that is known' : 'a second one could act twice while the first may still land'
+    }`;
   }
 
   /** The send under this mark is accounted for: its receipt is on the log, or it provably moved nothing. */
@@ -1028,8 +1027,11 @@ export class Agent {
         return true;
       }
       this.state.held = undefined;
-      // A send that went out after the owner's order is not covered by it.
-      this.setMarks(this.marks().filter((m) => m.since > resolved.ref.consensusAt));
+      // The owner looked at what the hold reported. A send that went out after the hold began (an exit sent
+      // under it) is not covered: its mark stays, and its fate is learned below like any other. The
+      // transactions the hold listed are the owner's now, and never hold a later send.
+      this.state.resolvedTxIds = [...(this.state.resolvedTxIds ?? []), ...held.txIds.map(txKey)].slice(-200);
+      this.setMarks(this.marks().filter((m) => m.since > held.since));
       this.note(`the owner marked the unknown send resolved on the log (message #${resolved.ref.sequenceNumber}): money moves again`);
       this.save();
     }
@@ -1067,16 +1069,22 @@ export class Agent {
         path = page.links?.next ?? null;
       }
     } catch (err) {
-      await this.hold(u, `the ${u.action} in ${u.venueId} under call #${u.callSeq} was being sent when the process stopped, and the mirror node could not say what became of it (${err instanceof Error ? err.message : String(err)})`);
+      await this.hold(u, `${this.inDoubtText(this.marks())}, and the mirror node could not say what became of ${this.marks().length > 1 ? 'them' : 'it'} (${err instanceof Error ? err.message : String(err)})`);
       return 'held';
     }
     // The receipts on the log, and the moves this process made whose receipt could not be published.
-    const bookedIds = new Set([...this.record.receipts, ...this.movedHere].map((r) => txKey(r.txId)));
+    // And the transactions of an earlier hold that the owner marked resolved.
+    const bookedIds = new Set([...[...this.record.receipts, ...this.movedHere].map((r) => txKey(r.txId)), ...(this.state.resolvedTxIds ?? [])]);
     const moved = rows.filter(
       (r) => typeof r.transaction_id === 'string' && r.transaction_id.startsWith(`${account}-`) && movedMoney(r, account!) && !bookedIds.has(txKey(r.transaction_id)),
     );
     if (moved.length > 0) {
-      await this.hold(u, `the ${u.action} in ${u.venueId} under call #${u.callSeq} was being sent when the process stopped, and ${moved.length} transaction(s) of the agent went through after it with no receipt on the log: ${moved.map((r) => r.transaction_id).join(', ')}`.slice(0, 1200), moved.map((r) => r.transaction_id!));
+      // Any send in doubt that went out before the last of these transactions may be the one that made it:
+      // the report names them all, not only the oldest.
+      const lastSec = Math.max(...moved.map((r) => Number(r.consensus_timestamp ?? r.transaction_id!.split('-')[1])));
+      const could = this.marks().filter((m) => m === u || !(Date.parse(m.since) / 1000 - 60 > lastSec));
+      const after = could.length > 1 ? 'them; which send each belongs to is not known' : 'it';
+      await this.hold(u, `${this.inDoubtText(could)}, and ${moved.length} transaction(s) of the agent went through after ${after}, with no receipt on the log: ${moved.map((r) => r.transaction_id).join(', ')}`.slice(0, 1200), moved.map((r) => r.transaction_id!));
       return 'held';
     }
     if (this.parts.now().getTime() - Date.parse(u.since) < TX_SETTLE_MS) {
@@ -1085,6 +1093,13 @@ export class Agent {
     }
     this.note(`the ${u.action} under call #${u.callSeq} was being sent when the process stopped; the mirror node shows nothing of the agent's that moved money since, so it did not go through`);
     return 'known';
+  }
+
+  /** The sends in doubt, as a hold's report names them. */
+  private inDoubtText(marks: SendMark[]): string {
+    const name = (m: SendMark): string => `the ${m.action} in ${m.venueId} under call #${m.callSeq}`;
+    if (marks.length === 1) return `${name(marks[0]!)} was being sent when the process stopped`;
+    return `${marks.length} sends were in doubt (${marks.map(name).join('; ')})`;
   }
 
   private async hold(u: SendMark, why: string, txIds: string[] = []): Promise<true> {
@@ -1481,6 +1496,17 @@ export class Agent {
       this.note('an earlier call is still on its way to the log; nothing new is said until its fate is known');
       return [];
     }
+    // An exit that a send in doubt would hold back is not said: a call with no receipt, round after round,
+    // costs a log fee each time and restarts the wait before a re-entry.
+    if ((decision.word === 'LEAVE' || decision.word === 'PARTIAL') && s.positions.some((p) => p.venueId === decision.venueId && p.open)) {
+      const wait = this.doubtWhy(s, 'exit', decision.venueId, decision.word === 'LEAVE' ? FULL : (decision.fractionBps ?? 0));
+      if (wait) {
+        this.note(`the ${decision.word} for ${decision.venueId} is not said: ${wait}`);
+        // The model's LEAVE is asked for again next round: it may go once the first can no longer land.
+        if (decision.word === 'LEAVE' && decision.decidedBy.by === 'model') this.state.lastModelPrint = undefined;
+        return [];
+      }
+    }
     const bar = decision.word === 'RE-ENTER' ? this.entryBar() : null;
     if (bar) {
       this.note(`the RE-ENTER for ${decision.venueId} is not said: ${bar}`);
@@ -1568,6 +1594,7 @@ export class Agent {
       const incident = logSlowRule({ ...missed, landed: settled.ref });
       if (incident.outcome === 'exit') await this.publish(incident.incident).catch((e: unknown) => this.note(`the late-call report could not be published: ${String(e)}`));
       for (const r of receipts) await this.publishReceipt(s, r);
+      this.settleLateMarks();
     } else {
       // Not known yet: the report and the receipts follow at the start of the next round, once the topic was read.
       this.pendingReport = { missed, receipts };
@@ -1576,6 +1603,13 @@ export class Agent {
   }
 
   private pendingReport: { missed: { decision: Decision; seq: number; deadlineMs: number; at: string }; receipts: ActionReceipt[] } | null = null;
+
+  /** The marks of exits that went ahead of a slow log and came back with a receipt, until that receipt is published. */
+  private lateMarks: SendMark[] = [];
+
+  private settleLateMarks(): void {
+    for (const mark of this.lateMarks.splice(0)) this.settled(mark);
+  }
 
   /** At the start of a round: find out what became of a call that was late, before anything new is said. */
   private async settleLateCall(): Promise<void> {
@@ -1600,6 +1634,7 @@ export class Agent {
       this.report.drill = this.report.drill || pending.call.drill === true;
       if (incident.outcome === 'exit') await this.publish(incident.incident).catch((e: unknown) => this.note(`the late-call report could not be published: ${String(e)}`));
       for (const r of report.receipts) await this.publishReceipt(null, r);
+      this.settleLateMarks();
       return;
     }
     if (!landed) {
@@ -1895,10 +1930,21 @@ export class Agent {
       }
       for (const action of exits) {
         if (this.doubtRefusal(s, action, call.seq)) continue;
-        const sending = module.executeLateExit(call, { topicId: this.parts.log!.topics.calls }, action, this.guard, this.guardCtx(s));
-        this.inFlight = sending.catch(() => undefined);
-        const receipt = await sending;
+        // The same mark as any other send (see send): an exit ahead of its call whose fate is unknown must
+        // not be sent a second time, and nothing goes in after it until that is known. The mark stays until
+        // the exit's receipt is on the log, which is after the late call landed.
+        const mark = this.markSend(call, action);
+        let receipt: ActionReceipt;
+        try {
+          const sending = module.executeLateExit(call, { topicId: this.parts.log!.topics.calls }, action, this.guard, this.guardCtx(s));
+          this.inFlight = sending.catch(() => undefined);
+          receipt = await sending;
+        } catch (err) {
+          if (outcomeKnown(err)) this.settled(mark);
+          throw err;
+        }
         receipts.push(receipt);
+        if (mark) this.lateMarks.push(mark);
         await this.afterMove(s, receipt, false, call);
       }
     } catch (err) {
