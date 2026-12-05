@@ -365,6 +365,9 @@ for (const r of reports) {
 }
 write('moves.csv', csv([['label', 'at', 'venue', 'action', 'call_round', 'tokens_in', 'tokens_out', 'network_fee_hbar', 'sale_cost_usd', 'value_before_usd', 'value_after_usd'], ...moveRows]));
 
+// Each round's own notes, as the agent wrote them: why it asked, what it read and could not read, what it did.
+write('notes.jsonl', reports.map((r) => JSON.stringify({ label, at: r.at, notes: r.notes })).join('\n') + '\n');
+
 write('rules.csv', csv([
   ['label', 'at', 'venue', 'rule', 'value_usd'],
   ...rules.events.map((e) => [label, e.at, e.decision?.venueId ?? '', e.rule, rules.points.find((p) => p.at >= e.at)?.valueUsd ?? '']),
@@ -390,6 +393,11 @@ const commit = (() => {
 })();
 const signalsPerWatcher: Record<string, number> = {};
 for (const r of reports) for (const s of r.signals) signalsPerWatcher[s.watcher] = (signalsPerWatcher[s.watcher] ?? 0) + 1;
+// Rounds in which a watcher could not read all it asked for (src/app/agent.ts notes each one).
+const watcherFailures: Record<string, number> = {};
+for (const r of reports) {
+  for (const n of new Set(r.notes.flatMap((x) => /^watcher (\S+) could not read/.exec(x)?.[1] ?? []))) watcherFailures[n] = (watcherFailures[n] ?? 0) + 1;
+}
 const last = agentRows.length - 1;
 const summary = {
   label,
@@ -416,6 +424,7 @@ const summary = {
   moves: moveRows.length,
   network_fees_usd: networkFeesUsd,
   signals_per_watcher: signalsPerWatcher,
+  rounds_a_watcher_could_not_read: watcherFailures,
   held_inputs: [...history.heldUsed].sort(),
   unread_inputs: [...history.refused.entries()].map(([shape, n]) => `${shape} (refused ${n} times: not pinned)`).sort(),
   input_file_hashes: Object.fromEntries(['held', 'held-extra', 'candles', 'slots', 'slot0', 'balances', 'tokens', 'rates', 'llama', 'watch'].map((n) => [`${n}.jsonl`, fileHash(join(histDir, `${n}.jsonl`))])),
