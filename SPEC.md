@@ -18,8 +18,9 @@ decision: staying earns fees and carries the risk, leaving earns nothing and car
    something it weighs changes, at most hourly if only scores or the money placed moved, and every six hours
    when nothing changed (details in [docs/runbook.md](docs/runbook.md), section 5). A quick check runs on the
    `STAKEOUT_SCREEN_MODEL` model; a deep review, when the quick check asks for one or says RE-ENTER for any
-   venue, on the active version's model. Money goes in only on the deep review's RE-ENTER. In one call the model answers every venue the leash allows with one of four words: STAY, PARTIAL,
-   LEAVE, RE-ENTER. It follows the owner's written policy.
+   venue, on the active version's model. Money goes in only on the deep review's RE-ENTER. The deep review
+   may look things up first (rule 14). In one call the model answers every venue the leash allows with one of
+   four words: STAY, PARTIAL, LEAVE, RE-ENTER. It follows the owner's written policy.
 4. **Say it.** The call goes on a Hedera Consensus Service topic in plain words, with evidence links.
 5. **Move.** Seconds later a fixed action module builds the transactions that call allows. The model never
    sees a key and cannot name a destination or an amount: code sizes every move, and money only returns to
@@ -32,10 +33,12 @@ decision: staying earns fees and carries the risk, leaving earns nothing and car
 ## The leash
 
 The owner signs one message on the approvals topic: which venues the agent may enter, the most money all
-positions may hold, the most a venue of each grade may hold, and whether the loss stop is on. The action
-module checks every action against the latest signed leash and refuses anything outside it. A stop, a guilty
-ruling or the owner's order puts the agent in exit-only mode: every placement is left, whatever the cause,
-and nothing goes in until the owner re-arms.
+positions may hold, the most a venue of each grade may hold, whether the loss stop is on, and the lookup
+tools each model role may use. The action module checks every action against the latest signed leash and
+refuses anything outside it. The leash grows in tiers the agent earns by its record, and a cut drops it one
+tier ([POLICY.md](POLICY.md), section 5; the code is rule 15). The owner's exit-only order, or a cut on the
+lowest tier, puts the agent in exit-only mode: every placement is left, whatever the cause, and nothing goes
+in until the owner re-arms.
 
 The leash is enforced off-chain, by the agent's own code. The money sits in the agent's own Hedera account
 under one key, and the agent obeys the leash, the owner's orders and the court's rulings because its code
@@ -51,9 +54,14 @@ to itself, and takes the owner's orders and the court's rulings directly (owner,
   stop percent below its value when the leash was last armed: leave every placement, then sell the moving
   tokens held as capital for USDC in slices with a minimum out, never the HBAR kept for fees. The sale is
   kept on disk and goes on round by round, after a restart too. The stop runs once per arming, on whole
-  reads of the book.
+  reads of the book. After a stop that dropped the leash one tier, the stop is measured afresh from the book
+  as its sale left it.
 - A venue the leash no longer lists, or whose grade the leash funds with nothing: leave. A grade that slipped:
   take out the part above the lower grade's cap.
+- More placed than the leash's cap on moving money or on the total: take out the part above, the moving cap
+  first, then the total; lowest grade first, then the largest placement. An excess under the smallest move is
+  left, and so is a placement another rule spoke for in the round or a market holds. It runs every round
+  (`capsRule` in `src/rules/plain.ts`).
 - A call cannot reach the log quickly: an exit goes ahead anyway and the agent reports the late call (rule 5).
 - The model cannot answer: run on these rules alone and enter nothing; the calls of that round name the rule.
 
@@ -97,7 +105,11 @@ These rules hold wherever two parts meet. Each part is tested against them.
    scored (each an hour on, against the same position left alone; a rule's or a ghost's call is not in the
    record, and a drill round's call only on a test network, marked as a drill), or at once on the owner's
    `draft-heir` order. A kept draft is announced on the log, tried as a ghost, and takes the seat only through
-   the handover.
+   the handover. The order's note is the owner's direction ([POLICY.md](POLICY.md), section 6): its first 1000
+   characters go to the writer between marks, as public text that changes none of the rules. Of several
+   pending orders the latest is used. The kept draft's meta and its `heir-candidate` message open with the
+   order and the direction they answer. A draft equal to a version already in the store is dropped. A
+   version's `meta.json` may also list the lookup tools it asks for (rule 16).
 3. **HBAR.** `HBAR` means the native coin in actions, holdings and receipts. A pool pairs the wrapped token.
    Code that matches a holding to a pool treats the two as one asset. The loss stop sells HBAR and any other
    moving token the book holds as capital.
@@ -132,13 +144,75 @@ These rules hold wherever two parts meet. Each part is tested against them.
     waits for the LEAVE. A question whose market was never opened is closed void at the next start. The
     answer is published only when the contract and the log agree (the owner's `end-market` order ends both
     challenge periods). A contract whose roles do not match the agent's settings is not used that run.
-11. **A send whose fate is unknown.** Each send leaves a mark on disk until its receipt is on the log; while
-    one is open nothing else is sent. If money moved with no receipt, or the mirror node cannot say, every
-    money move is held (the loss stop too), the agent says so on the log and waits for the owner's `resolved`.
-12. **The policy on the log.** While the owner's sha256 of `POLICY.md` on the governance topic is missing or
-    differs from the agent's file, the agent only watches: nothing moves, the loss stop and exit-only too.
+11. **A send whose fate is unknown.** What runs and what waits is in [POLICY.md](POLICY.md), section 5. Each
+    send leaves a mark on disk until its receipt is on the log, an exit that goes ahead of a slow log
+    included; several marks may be open at once. Once a send can no longer land (4 minutes), a full exit or a
+    collect may follow one of its own kind on the same venue, a partial exit never. An exit that would wait is
+    not said; a model LEAVE that waits is asked for again next round. While a send is in doubt the loss stop
+    is measured only when there is a placement it would leave, and its sale waits on disk. If money moved
+    with no receipt, or the mirror node cannot say, the agent holds: an incident on the log names the sends
+    in doubt that may have made it, and it waits for the owner's `resolved`. A send that went out under the hold keeps its mark, and
+    if it went through with no receipt a new hold names it. Nothing books money that moved with no receipt.
+12. **The policy on the log.** The rule is at the top of [POLICY.md](POLICY.md): it holds while the owner's
+    sha256 of `POLICY.md` on the governance topic is missing or differs from the agent's file. A model
+    RE-ENTER is then not said, no market is opened, no leash request is made and an heir's trial does not move
+    on. With nothing placed the model is not asked, here or while a send is in doubt. Any edit to `POLICY.md`
+    changes its sha256.
 13. **Court rulings.** A Kleros "broke" ruling about one of its requests, relayed to the governance topic by
-    the arbitrator account, puts the agent in exit-only unless the owner re-armed since. Not run live yet.
+    the arbitrator account, cuts the leash ([POLICY.md](POLICY.md), section 5) unless the owner re-armed
+    since. A later ruling is acted on too. Not run live yet.
+14. **Lookups.** The rule is in [POLICY.md](POLICY.md), section 4; the code is `src/brain/lookups.ts`. A run
+    with lookups starts the child with `--tools` naming only what the grant gives (WebFetch, WebSearch),
+    `--allowedTools` for web search and each granted host, `--disallowedTools` for each of the CLI's own
+    documentation hosts the grant does not name (`CLI_OWN_HOSTS`, read from claude 2.1.337),
+    `--permission-mode dontAsk` and `--permission-prompts none`. Every other flag and the child's environment
+    are as for a call without tools. After the run, code reads the CLI's event stream and drops the answer if
+    the child had any other tool or a tool server, called any other tool, made more than 12 lookups, fetched a
+    host outside the grant without being refused, gave two different answers, loaded a command, skill or
+    plugin, or if a model other than the one asked wrote a turn.
+    The deep review makes one try with lookups on a third of `STAKEOUT_REVIEW_TIMEOUT_MS` (never more than
+    half). If it fails in any way, the review is asked again without tools on the time left; if that fails,
+    the plain rules stand. Records that are not from the present (a replay) get no lookups. When the answer
+    with lookups says RE-ENTER and at least one lookup was made, the review is asked once more without tools:
+    RE-ENTER stands only for venues where that answer says it too, and the other words of the answer with
+    lookups stand. The heir's writer makes one call with lookups on six tenths of its limit, then one without
+    tools if it fails; the cost of a dropped call is booked on its own line. A trial candidate is shown a live
+    case only after the live answer has been said and acted on.
+    On the log, `Call` and the `heir-candidate` message carry optional `lookups` and `lookupsDropped`, each at
+    most 12 of `{ tool: 'fetch' | 'search', target, at, outcome: 'ok' | 'refused' | 'failed' }`, a target at
+    most 500 bytes. `lookups` informed the answer; `lookupsDropped` were made in a try whose answer was not
+    used. In `model-answers.<network>.jsonl` each deep review carries `lookups`, `lookupsUsed` and
+    `lookupProblem`, and `costUsd` adds up every start of the child.
+15. **Tiers.** The ladder, the record and the cuts are in [POLICY.md](POLICY.md), section 5; the code is
+    `src/leash/tiers.ts` (pure) and `src/app/upkeep.ts`. A leash stands on the highest tier whose total it
+    reaches. With `leash-requests` on and a leash that is not exit-only, the record is judged at most once an
+    hour, never in a round in which money moved, and a request is made at most once a window. It asks for
+    exactly the next tier (`tierWish`), and its reason states the three figures with the model's cost and the
+    other costs beside them. Each hour the agent notes which test failed. A drop is the agent's own leash
+    message that lowers the money caps only (`dropOneTier`), so the log takes it as a cut at once; the lookup
+    tools stay. The leash sent for a cause is kept on disk before it is sent (`cutOwed`). A send whose fate is
+    unknown is looked for on the log before anything is cut again, and a cut that is not on the log is tried
+    again every round. A cut decided before the owner last re-armed is dropped. Local state: `tierSamples`
+    (the capital lines of each published books), `tierExits` (each exit's score, null when it could not be
+    scored, and its own fee), `tierBlemishes` (what the agent found that cuts the leash), `cutOwed`,
+    `stopRebasedAt` and `tierCheckedAt`. Its two settings, `STAKEOUT_TIER_WINDOW_HOURS` and
+    `STAKEOUT_TIER_SCALE`, are read in `src/leash/tiers.ts`, not in `src/config.ts`
+    ([docs/runbook.md](docs/runbook.md), section 4).
+16. **Tools on the leash.** The rule is in [POLICY.md](POLICY.md), sections 4 and 6; the code is
+    `src/leash/tools.ts`. `Leash.tools` holds a list for the deep review and one for the heir's writer. An
+    entry is `fetch:<host>` or `search`; any other is refused with a note and gives nothing, and
+    `lookupFlags` checks the grant again. A leash with no `tools` gives the fixed set to both roles. A later
+    leash message that names no `tools` keeps the lists in force, and the leash in force then carries the note
+    "this message names no tools: the lists in force stay"; `scripts/owner-leash.ts` prints a `tools:` line
+    before it signs. `STAKEOUT_LOOKUPS` can switch a role's tools off below the leash, never add one. A tier
+    request carries the tools owed to the version in the seat as far as that tier may (`toolsForTier`; the
+    fixed set on any tier) and the lists have room (at most 40 a role, `toolsThatFit`). A tool that waits for a
+    later tier or does not fit is named in the agent's notes, and the caps are still asked for. There is no
+    request for a tool alone. A draft's wish is kept in its `meta.json` as `tools` (at most 8 a role, not part
+    of its hash). Its ghost run adds the deep review's entries, and `heir-candidate.toolsTried` names exactly
+    those (`writer` is always empty): no ghost call is a writer's call. The handover's `toolsOwed` names the
+    tools of both roles that the leash did not give when the comparison was made. In the seat the version
+    uses none of them until a leash in force lists it.
 
 ## Layout
 
@@ -155,6 +229,6 @@ These rules hold wherever two parts meet. Each part is tested against them.
 | `src/heir/`, `brains/` | Versions of the judgement, ghost runs and handovers |
 | `src/court/` | The dispute template, the juror brief and court helpers |
 | `src/chains/base/` | A lending placement on Base, built and switched off |
-| `src/brain/`, `src/leash/`, `src/allocator/` | Model calls, leash checks, the room each grade leaves |
+| `src/brain/`, `src/leash/`, `src/allocator/` | Model calls and their lookups, leash checks, tiers and tools, the room each grade leaves |
 | `src/app/` | The running agent: the round, upkeep, the market flow, the key lock |
 | `contracts/` | The market contract and the Kleros arbitrable contract (Foundry) |
