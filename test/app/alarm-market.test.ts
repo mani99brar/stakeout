@@ -220,6 +220,42 @@ describe('market loose ends', () => {
     expect(Date.parse(question.closesAt) - Date.parse(question.opensAt)).toBeLessThanOrEqual(h.parts.tune.marketWindowMs);
   });
 
+  it('caps the reward by the leash in force: a cut between two markets lowers the second one\'s cap', async () => {
+    const h = await entered(['market']); // the harness's leash: $500 in all
+    h.drill('B', talk);
+    h.model(UNSURE);
+    const first = await h.round();
+    const q1 = first.said.flatMap((m) => (m.type === 'question' ? [m.question] : []))[0]!;
+    // $40 at risk x 40% is about $16 of value: the share of it would be about $8, and the leash caps it at $2.00.
+    expect(q1.rewardUsd).toBe(2);
+    expect(q1.rewardUsd).toBeLessThan(q1.answerValueUsd);
+    expect(q1.valueNote).toContain('Reward offered: $2.00, less than the value. The cap under this leash ($500.00 in all) is $2.00.');
+    expect(first.notes).toContain(`question ${q1.id}: a reward of $2.00, under a cap of $2.00 for this leash`);
+    expect(h.fakeMarket.sent.map((s) => s.fn)).toEqual(['open']);
+
+    // The first market closes with no bets: nothing is forced, and the question is no longer running.
+    h.advance(3_600_000 + 60_000);
+    h.drill('B');
+    await h.round();
+    expect(h.agent.market.holds(h.venueId)).toBe(false);
+
+    // The owner cuts the leash to $250 in all. The next doubt's market is capped at $1.00.
+    await h.signLeash({ version: 2, maxTotalUsd: 250, maxUsdByGrade: { A: 250, B: 150, C: 50, D: 0 }, maxMovingUsd: 150 });
+    h.drill('B', [{ ...talk[0]!, id: 'talk-again' }]);
+    h.model(UNSURE);
+    const second = await h.round();
+    expect(second.leash?.version).toBe(2);
+    const q2 = second.said.flatMap((m) => (m.type === 'question' ? [m.question] : []))[0]!;
+    expect(q2.id).not.toBe(q1.id);
+    expect(q2.rewardUsd).toBe(1);
+    expect(q2.rewardUsd).toBeLessThan(q2.answerValueUsd);
+    expect(q2.valueNote).toContain('The cap under this leash ($250.00 in all) is $1.00.');
+    // What went into the pots, in tinybars: the second is half the first, at the same HBAR price.
+    const pots = h.fakeMarket.sent.filter((s) => s.fn === 'open').map((s) => s.valueWei / WEI);
+    expect(pots).toHaveLength(2);
+    expect(pots[0]! - pots[1]! * 2n >= 0n && pots[0]! - pots[1]! * 2n <= 1n).toBe(true);
+  });
+
   it('a question published by a process that stopped before opening its market is closed void at the next start', async () => {
     const h = await entered(['market']);
     h.drill('B', talk);

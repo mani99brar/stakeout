@@ -72,6 +72,8 @@ export class MarketFlow {
 
     // 1. The question, with its rule, before anything else.
     await a.publish({ v: 1, type: 'question', question });
+    // The cap that applied, in the round's notes too: the question's value note states it on the public log.
+    if (decision.askPlan) a.note(`question ${question.id}: a reward of $${question.rewardUsd.toFixed(2)}, under a cap of $${decision.askPlan.rewardCapUsd.toFixed(2)} for this leash`);
     if (parts.dryRun || !parts.sender) {
       a.note(`would open a market on ${parts.market.contractId} with a reward of ${rewardTinybar} tinybars`);
     } else {
