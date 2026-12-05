@@ -6,6 +6,7 @@ import { bigJson } from '../../src/app/local.js';
 import { readGovernance } from '../../src/log/standing.js';
 import type { ClaudeAnswer, ClaudeAsk } from '../../src/heir/claude.js';
 import { BrainStore } from '../../src/heir/store.js';
+import { directionLine } from '../../src/heir/writer.js';
 import type { Book } from '../../src/score/book.js';
 import type { Call, LogMessage } from '../../src/types.js';
 import { ENTER, type Harness, makeHarness } from './harness.js';
@@ -283,6 +284,100 @@ describe('the agent drafts its own heir', () => {
     const [draft] = await drafts(h);
     expect(draft).toMatchObject({ order: order.sequenceNumber, why: 'Exits on quiet signals cost fees; a wider unsure band asks a market before leaving.' });
     expect(new BrainStore(h.parts.brainsDir).get(draft!.hash).meta.note).toBe(draft!.why);
+  });
+
+  it("tries the owner's direction when every scored call was right, and asks no model for a blank order there", async () => {
+    let h!: Harness;
+    const w = writer(() => h);
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
+    const first = await h.round();
+    await seedCalls(h, first.at, ['STAY', 'STAY']); // prices do not move: both score right
+    h.advance(HOUR);
+    await hourOn(h);
+
+    await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: ' ', at: h.now().toISOString() });
+    h.advance(1000);
+    await hourOn(h);
+    expect(w.asked).toHaveLength(0); // a blank order on a clean record: as before, nothing to learn from
+    expect(await drafts(h)).toHaveLength(0);
+
+    const note = 'Wait longer before going back in.';
+    const order = await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note, at: h.now().toISOString() });
+    h.advance(1000);
+    await hourOn(h);
+    expect(w.asked).toHaveLength(1);
+    expect(w.asked[0]!.prompt).toContain(`<owner-direction>\n${note}\n</owner-direction>`);
+    expect(w.asked[0]!.prompt).toContain('0 misses, 0 false alarms.');
+    const [draft] = await drafts(h);
+    expect(draft!.order).toBe(order.sequenceNumber);
+    expect(draft!.why.startsWith(directionLine({ order: order.sequenceNumber, note }))).toBe(true);
+    // Still only on trial.
+    expect(new BrainStore(h.parts.brainsDir).activeHash()).toBe(draft!.parentHash);
+  });
+
+  it('says in the refusal that the direction was not tried and is not kept, and quotes it', async () => {
+    let h!: Harness;
+    const w = writer(() => h);
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash({ exitOnly: true });
+    const first = await h.round();
+    await seedCalls(h, first.at, ['LEAVE']);
+    h.advance(HOUR);
+    await hourOn(h);
+    await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: 'an earlier thought', at: h.now().toISOString() });
+    h.advance(1000);
+    const order = await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: 'Weigh liquidity\nbefore price.', at: h.now().toISOString() });
+    h.advance(1000);
+    const notes = await hourOn(h);
+    expect(notes.find((n) => n.includes('order to draft'))).toContain(
+      `(message #${order.sequenceNumber}, the latest of 2 pending) is refused: the leash is exit-only. ` +
+        'Its direction was not tried and is not kept for later; send the order again to have it tried: "Weigh liquidity before price."',
+    );
+    expect(w.asked).toHaveLength(0);
+    // A blank order has no direction to lose, and its refusal says nothing of one.
+    await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: ' ', at: h.now().toISOString() });
+    h.advance(1000);
+    const blank = (await hourOn(h)).find((n) => n.includes('order to draft'));
+    expect(blank).toMatch(/is refused: the leash is exit-only\.$/);
+  });
+
+  it("cuts a long public message after the direction line, and never through an emoji", async () => {
+    let h!: Harness;
+    const note = 'Weigh liquidity leaving a pool before price.';
+    const asked: ClaudeAsk[] = [];
+    let front = '';
+    h = makeHarness({
+      features: ['heir'],
+      heirAsk: async (a: ClaudeAsk): Promise<ClaudeAnswer> => {
+        asked.push(a);
+        const live = new BrainStore(h.parts.brainsDir).active();
+        return {
+          output: {
+            promptTemplate: live.promptTemplate,
+            thresholds: { ...live.thresholds, unsureBand: live.thresholds.unsureBand + 1 },
+            // The emoji sits across character 1497 of direction line plus reason.
+            why: 'w'.repeat(1496 - front.length) + '😀' + 'x'.repeat(200),
+          },
+          models: [live.model],
+          durationMs: 1,
+          costUsd: 0,
+        };
+      },
+    });
+    await h.signLeash();
+    const first = await h.round();
+    await seedCalls(h, first.at, ['LEAVE']);
+    h.advance(HOUR);
+    await hourOn(h);
+    const ownerSeq = (await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note, at: h.now().toISOString() })).sequenceNumber;
+    front = `${directionLine({ order: ownerSeq, note })} `;
+    h.advance(1000);
+    await hourOn(h);
+    expect(asked).toHaveLength(1);
+    const [draft] = await drafts(h);
+    expect(draft!.why).toBe(`${front}${'w'.repeat(1496 - front.length)}...`);
+    expect(draft!.why.length).toBeLessThanOrEqual(1500);
   });
 
   it('refuses an order when none of the live version’s calls is scored, says why, and does not apply it later', async () => {

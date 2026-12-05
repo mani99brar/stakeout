@@ -6,7 +6,7 @@
 // version's calls are scored and some were wrong, it asks the writer for a candidate from that record, keeps
 // it, and says so on the public log; the next step then starts its ghost run. The owner's public order
 // `draft-heir` asks for a draft at once, without the day's wait or the count, and its note is the owner's
-// direction for that draft: the writer is shown it and must try it.
+// direction for that draft: the writer is shown it and must try it, also when every scored call was right.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +19,7 @@ import { HeirCycle } from '../heir/cycle.js';
 import { type BuiltRecord, buildTrackRecord, recordCounts, takenOut } from '../heir/record.js';
 import { BrainStore, type StoredVersion } from '../heir/store.js';
 import { changedParts } from '../heir/version.js';
-import { type OwnerDirection, writeCandidate } from '../heir/writer.js';
+import { type OwnerDirection, clip, directionQuote, writeCandidate } from '../heir/writer.js';
 import { proposalStanding } from '../log/governance.js';
 import { bookFromPositions, bookValueUsd, ghostLine, type SeriesPoint, type TokenTable } from '../score/index.js';
 import type { Decision, DecisionInput, CandidateRecord, PositionState, ProposalState } from '../types.js';
@@ -131,7 +131,8 @@ export class HeirFlow {
     // The owner's orders since the agent began keeping drafts, not yet applied. Several count as one: the latest
     // is the one answered and its note the direction; the earlier are folded into it. They are marked applied on
     // disk before anything else is done, so each causes at most one draft, across a restart; an order that
-    // cannot be acted on now is answered with the reason and not kept for later.
+    // cannot be acted on now is answered with the reason and not kept for later: its direction is lost with it,
+    // and the note says so, so the owner knows to send it again.
     const orders = (s.gov?.ownerNotes ?? []).filter(
       (n) => n.what === 'draft-heir' && n.ref.sequenceNumber > (d.ordersThrough ?? 0) && Date.parse(n.ref.consensusAt) >= Date.parse(d.since),
     );
@@ -141,7 +142,16 @@ export class HeirFlow {
       this.agent.save();
     }
     const refuse = (why: string): void => {
-      if (order) this.agent.note(`heir: the owner's order to draft (message #${order.ref.sequenceNumber}) is refused: ${why}`);
+      if (!order) return;
+      const directed = order.note.trim().length > 0;
+      this.agent.note(
+        `heir: the owner's order to draft (message #${order.ref.sequenceNumber}` +
+          (orders.length > 1 ? `, the latest of ${orders.length} pending` : '') +
+          `) is refused: ${why}.` +
+          (directed
+            ? ` Its direction was not tried and is not kept for later; send the order again to have it tried: ${directionQuote(order.note)}`
+            : ''),
+      );
     };
 
     if (d.unannounced && !(await this.announce(s))) return refuse('a kept draft is not on the public log yet');
@@ -244,7 +254,7 @@ export class HeirFlow {
     if (kept) {
       // On disk before anything else can fail, so a kept draft is never tried before its message is public.
       const hash = result.stored!.hash;
-      d.last = { at: s.at, ok: true, why: result.why.slice(0, 1000), hash };
+      d.last = { at: s.at, ok: true, why: clip(result.why, 1000), hash };
       // The public message opens with the order and direction the draft answers, as its meta does.
       const why = result.answers ? `${result.answers} ${result.why}` : result.why;
       d.unannounced = { hash, why, record: counts, changed: result.changed, ...(order !== undefined ? { order } : {}) };
@@ -259,7 +269,7 @@ export class HeirFlow {
     }
     if (!result.ok || !result.stored) {
       const why = result.ok ? 'the draft was not kept' : result.dropped.join('; ');
-      d.last = { at: s.at, ok: false, why: why.slice(0, 1000) };
+      d.last = { at: s.at, ok: false, why: clip(why, 1000) };
       agent.save();
       agent.note(`heir: no draft this time, and none is tried again before the next order or the next day: ${why}`);
       return;
@@ -304,7 +314,7 @@ export class HeirFlow {
         type: 'heir-candidate',
         version: draft.config,
         parent: parent.config,
-        why: pending.why.length > 1500 ? pending.why.slice(0, 1497) + '...' : pending.why,
+        why: clip(pending.why, 1500),
         record,
         ...(pending.order !== undefined ? { order: pending.order } : {}),
         at: s.at,

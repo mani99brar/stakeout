@@ -20,9 +20,12 @@
 //                                            calls. The note is your direction for the draft: the writer is
 //                                            shown it (its first 1000 characters) and must try it, inside the
 //                                            policy, the leash and the four words. Of several pending orders
-//                                            the latest is used. Each order is applied once; with no scored
-//                                            call of the live version it is refused with a note. The draft only
-//                                            goes on trial: it takes the seat only through the public handover
+//                                            the latest is used. A direction is tried even when every
+//                                            scored call was right; a blank note is not. Each order is applied
+//                                            once; with no scored call of the live version it is refused with a
+//                                            note, and a refused order's direction is not kept: send it again.
+//                                            The draft only goes on trial: it takes the seat only through the
+//                                            public handover
 //   owner-order.ts state                     prints what is in force and signs nothing
 //
 //   STAKEOUT_NETWORK=mainnet STAKEOUT_CONFIRM_MAINNET=yes STAKEOUT_KEYRING_SERVICE=<service> \
