@@ -165,9 +165,9 @@ export function bookRecorder(): { entries: LedgerEntry[]; sink: (entry: LedgerEn
 
 // ---------- a local server ----------
 
-/** Listens on the first free port of the range this project keeps for the shop's tests. */
-export async function listen(app: Express): Promise<{ url: string; close: () => Promise<void> }> {
-  for (let port = 4412; port <= 4419; port++) {
+/** Listens on the first free port of a range this project keeps for the shop's tests (4412-4419 unless given). */
+export async function listen(app: Express, ports: { from: number; to: number } = { from: 4412, to: 4419 }): Promise<{ url: string; close: () => Promise<void> }> {
+  for (let port = ports.from; port <= ports.to; port++) {
     const server = await new Promise<Server | undefined>((resolve, reject) => {
       // Each test gets a fresh server on a reused port, so no connection may outlive its test.
       const s = createServer((req, res) => {
@@ -188,5 +188,5 @@ export async function listen(app: Express): Promise<{ url: string; close: () => 
       };
     }
   }
-  throw new Error('no free port between 4412 and 4419');
+  throw new Error(`no free port between ${ports.from} and ${ports.to}`);
 }

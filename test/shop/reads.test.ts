@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CHECK_RULES, externalProfiles, externalRead, preDepositCheck, protocolOf, venueRead } from '../../src/shop/reads.js';
+import type { StandingAlarm } from '../../src/shop/alarms.js';
+import { DEFAULT_CHECK_RULES, drillSentence, externalProfiles, externalRead, preDepositCheck, protocolOf, venueRead } from '../../src/shop/reads.js';
 import type { RiskFactor } from '../../src/types.js';
 import { profile } from './helpers.js';
 
@@ -129,6 +130,84 @@ describe('pre-deposit check', () => {
     const out = preDepositCheck({ profile: profile(), amountUsd: 5, servedAt: AT, rules: { securityFloor: 90, maxShareOfVenuePct: 1 } });
     expect(out.answer).toBe('no');
     expect(out.decidedBy.rules.securityFloor).toBe(90);
+  });
+});
+
+describe('the alarms that stand', () => {
+  const alarm = (over: Partial<StandingAlarm> = {}): StandingAlarm => ({
+    watcher: 'swap-activity',
+    severity: 'unusual',
+    reportedAt: '2026-12-04T01:05:00.000Z',
+    standsUntil: '2026-12-04T07:05:00.000Z',
+    summary: 'In the 60 minutes to 2026-12-04T01:05:00.000Z, the pool took 10 swaps, paid for by 3 accounts.',
+    evidence: [{ what: "The pool's Swap events in that time on the mirror node", url: 'https://testnet.mirrornode.hedera.com/api/v1/contracts/0.0.9283328/results/logs' }],
+    id: 'swap-activity:0.0.9283328:2026-12-04T01:00:00.000Z',
+    at: '2026-12-04T01:03:12.000Z',
+    venueId: 'hedera:saucerswap-v2:USDC-HBAR-1500',
+    ...over,
+  });
+
+  it('are carried by the read as they are, and an empty list when none stands', () => {
+    expect(venueRead(profile(), AT, { alarms: [alarm()] }).alarms).toEqual([alarm()]);
+    expect(venueRead(profile(), AT, { alarms: [] }).alarms).toEqual([]);
+    // A shop with no watchers to ask says nothing about alarms either way.
+    expect('alarms' in venueRead(profile(), AT)).toBe(false);
+  });
+
+  it('turn the check to no, unusual ones too, and each is named with its time, its summary and its records', () => {
+    const second = alarm({ watcher: 'drill', severity: 'alarm', reportedAt: '2026-12-04T00:05:00.000Z', standsUntil: '2026-12-04T06:05:00.000Z', summary: 'the pool account was frozen', evidence: [{ what: 'freeze', url: 'https://hashscan.io/testnet/transaction/1' }], id: 'drill:frozen' });
+    const out = preDepositCheck({ profile: profile(), amountUsd: 500, servedAt: AT, state: { venueId: 'v', at: AT, priceUsd: {}, tvlUsd: 1_000_000 }, alarms: [alarm(), second] });
+    expect(out.answer).toBe('no');
+    expect(out.decidedBy).toEqual({ by: 'rule', rules: DEFAULT_CHECK_RULES });
+    expect(out.checks.map((c) => [c.rule, c.pass])).toEqual([
+      ['grade', true],
+      ['security-floor', true],
+      ['blocking-finding', true],
+      ['paused-now', true],
+      ['standing-alarm', false],
+      ['size', true],
+    ]);
+    expect(out.reasons).toEqual([
+      "2 alarms the agent's watchers reported for this venue stand now.",
+      `swap-activity (unusual), reported 2026-12-04T01:05:00.000Z, stands until 2026-12-04T07:05:00.000Z: ${alarm().summary}`,
+      'drill (alarm), reported 2026-12-04T00:05:00.000Z, stands until 2026-12-04T06:05:00.000Z: the pool account was frozen',
+    ]);
+    expect(out.evidence).toEqual([...alarm().evidence, ...second.evidence]);
+    expect(out.alarms).toEqual([alarm(), second]);
+  });
+
+  it('let the check say yes when none stands, and say so when the shop could not look', () => {
+    const none = preDepositCheck({ profile: profile(), amountUsd: 500, servedAt: AT, state: { venueId: 'v', at: AT, priceUsd: {}, tvlUsd: 1_000_000 }, alarms: [] });
+    expect(none.answer).toBe('yes');
+    expect(none.reasons).toEqual(['All 6 checks passed.']);
+    expect(none.checks.find((c) => c.rule === 'standing-alarm')).toEqual({ rule: 'standing-alarm', pass: true, detail: "No alarm the agent's watchers reported for this venue stands now." });
+    expect(none.alarms).toEqual([]);
+    const unwatched = preDepositCheck({ profile: profile(), amountUsd: 500, servedAt: AT, state: { venueId: 'v', at: AT, priceUsd: {}, tvlUsd: 1_000_000 } });
+    expect(unwatched.answer).toBe('yes');
+    expect(unwatched.checks.some((c) => c.rule === 'standing-alarm')).toBe(false);
+    expect(unwatched.reasons).toContain("The agent's alarms were not available to this shop, so the deposit was not checked against them.");
+    expect('alarms' in unwatched).toBe(false);
+  });
+
+  it('are carried by each read on another chain', () => {
+    const p = profile({ id: 'base:aave-v3:USDC', chain: 'base' });
+    const q = profile({ id: 'base:aave-v3:USDT', chain: 'base' });
+    const out = externalRead('aave-v3', [p, q], AT, new Map([[p.venue.id, { alarms: [alarm({ venueId: p.venue.id })] }], [q.venue.id, { alarms: [] }]]));
+    expect(out.reads.map((r) => r.alarms?.length)).toEqual([1, 0]);
+  });
+});
+
+describe('a grade stated for a rehearsal', () => {
+  it('is marked in the read and in the check, with the rehearsal note', () => {
+    const note = 'Staged on testnet, 5 Dec 2026';
+    expect(venueRead(profile(), AT, { alarms: [], drill: note }).drill).toBe(note);
+    const out = preDepositCheck({ profile: profile(), amountUsd: 5, servedAt: AT, alarms: [], drill: note });
+    expect(out.drill).toBe(note);
+    expect(out.reasons).toContain(drillSentence(note));
+    expect(drillSentence(note)).toBe(`The grade and scores are stated for a labelled rehearsal on a test network, not earned on the venue's record: ${note}`);
+    // An earned grade carries no mark.
+    expect('drill' in venueRead(profile(), AT, { alarms: [] })).toBe(false);
+    expect(preDepositCheck({ profile: profile(), amountUsd: 5, servedAt: AT, alarms: [] }).reasons.join(' ')).not.toContain('rehearsal');
   });
 });
 

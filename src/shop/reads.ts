@@ -1,11 +1,22 @@
 // What a buyer gets for a paid call. Every function here is pure: a profile goes in, a plain
 // JSON body comes out. Nothing in this file grades a venue; grades come from the profile source.
 import type { Evidence, Grade, RiskFactor, RiskProfile, Scores, VenueRef, VenueState } from '../types.js';
+import type { StandingAlarm } from './alarms.js';
 
 /** Where profiles come from. The grading side implements it; the shop only reads. */
 export interface ProfileSource {
   get(venueId: string): Promise<RiskProfile | undefined>;
   list(): Promise<RiskProfile[]>;
+}
+
+/** What the agent knows of a venue beside its profile, for one answer. */
+export interface ReadContext {
+  // The alarms of the agent's watchers that stand for the venue (src/shop/alarms.ts). Absent where the shop
+  // runs apart from the agent and has no watchers to ask: then nothing is said about alarms either way.
+  alarms?: StandingAlarm[];
+  // Present only when the venue's grade and scores are stated for a labelled rehearsal on a test network
+  // rather than earned on its record: the rehearsal's own note.
+  drill?: string;
 }
 
 export interface VenueRead {
@@ -18,8 +29,10 @@ export interface VenueRead {
   scores: Scores;
   summary: string;
   evidence: RiskFactor[]; // each finding with the public records behind it
+  alarms?: StandingAlarm[]; // the alarms that stand for the venue now; an empty list when none does
   hasStake: boolean; // true only where the agent's own money is in this venue right now
   stakeNote: string;
+  drill?: string; // the grade and scores are stated for a rehearsal, not earned: the rehearsal's note
 }
 
 /** What every read and check says where the agent's own money is not in the venue. */
@@ -33,7 +46,11 @@ export function stakeNoteOf(profile: RiskProfile): string {
   return profile.hasStake ? profile.stakeNote : NO_STAKE_NOTE;
 }
 
-export function venueRead(profile: RiskProfile, servedAt: string): VenueRead {
+/** The sentence a check gives for a grade stated for a rehearsal. */
+export const drillSentence = (note: string): string =>
+  `The grade and scores are stated for a labelled rehearsal on a test network, not earned on the venue's record: ${note}`;
+
+export function venueRead(profile: RiskProfile, servedAt: string, context: ReadContext = {}): VenueRead {
   return {
     kind: 'venue-read',
     venueId: profile.venue.id,
@@ -44,8 +61,10 @@ export function venueRead(profile: RiskProfile, servedAt: string): VenueRead {
     scores: profile.scores,
     summary: profile.summary,
     evidence: profile.factors,
+    ...(context.alarms ? { alarms: context.alarms } : {}),
     hasStake: profile.hasStake,
     stakeNote: stakeNoteOf(profile),
+    ...(context.drill ? { drill: context.drill } : {}),
   };
 }
 
@@ -60,7 +79,7 @@ export interface CheckRules {
 export const DEFAULT_CHECK_RULES: CheckRules = { securityFloor: 60, maxShareOfVenuePct: 20 };
 
 export interface CheckLine {
-  rule: 'grade' | 'security-floor' | 'blocking-finding' | 'paused-now' | 'size';
+  rule: 'grade' | 'security-floor' | 'blocking-finding' | 'paused-now' | 'standing-alarm' | 'size';
   pass: boolean;
   detail: string;
 }
@@ -78,11 +97,13 @@ export interface PreDepositCheck {
   gradedAt: string;
   servedAt: string;
   evidence: Evidence[]; // the records behind every failed check and every caution
+  alarms?: StandingAlarm[]; // as in the read: the alarms that stand for the venue now
   hasStake: boolean;
   stakeNote: string;
+  drill?: string; // as in the read
 }
 
-export interface CheckInput {
+export interface CheckInput extends ReadContext {
   profile: RiskProfile;
   amountUsd: number;
   servedAt: string;
@@ -90,13 +111,18 @@ export interface CheckInput {
   state?: VenueState; // the venue's size, when a reader for it is wired in
 }
 
+/** One reason line for a standing alarm: who reported it, when, until when it stands, and what it says. */
+const alarmReason = (a: StandingAlarm): string =>
+  `${a.watcher} (${a.severity}), reported ${a.reportedAt}, stands until ${a.standsUntil}: ${a.summary}`;
+
 /**
- * Answers "should this many dollars go into this venue now?" from the venue's profile.
+ * Answers "should this many dollars go into this venue now?" from the venue's profile and the agent's alarms.
  * It says no when the grade is D, security is under the floor, a finding is marked blocking,
- * something in the venue is paused or frozen now, or the deposit would be too large a share of the venue.
+ * something in the venue is paused or frozen now, an alarm of the agent's stands for the venue, or the
+ * deposit would be too large a share of the venue.
  */
 export function preDepositCheck(input: CheckInput): PreDepositCheck {
-  const { profile, amountUsd, servedAt, state } = input;
+  const { profile, amountUsd, servedAt, state, alarms, drill } = input;
   const rules = input.rules ?? DEFAULT_CHECK_RULES;
   const checks: CheckLine[] = [];
   const evidence: Evidence[] = [];
@@ -130,6 +156,21 @@ export function preDepositCheck(input: CheckInput): PreDepositCheck {
   });
   for (const f of paused) if (f.concern !== 'blocking') evidence.push(...f.evidence);
 
+  if (alarms) {
+    const n = alarms.length;
+    checks.push({
+      rule: 'standing-alarm',
+      pass: n === 0,
+      detail:
+        n === 0
+          ? "No alarm the agent's watchers reported for this venue stands now."
+          : `${n} ${n === 1 ? 'alarm' : 'alarms'} the agent's watchers reported for this venue ${n === 1 ? 'stands' : 'stand'} now.`,
+    });
+    for (const a of alarms) evidence.push(...a.evidence);
+  } else {
+    cautions.push("The agent's alarms were not available to this shop, so the deposit was not checked against them.");
+  }
+
   if (state && state.tvlUsd > 0) {
     const sharePct = (amountUsd / state.tvlUsd) * 100;
     checks.push({
@@ -158,8 +199,13 @@ export function preDepositCheck(input: CheckInput): PreDepositCheck {
 
   const failed = checks.filter((c) => !c.pass);
   const answer = failed.length === 0 ? 'yes' : 'no';
-  const reasons = answer === 'no' ? failed.map((c) => c.detail) : [`All ${checks.length} checks passed.`, ...cautions];
-  if (answer === 'no') reasons.push(...cautions);
+  // A failed alarm check is followed by one line for each alarm that stands, so every one is named.
+  const reasons =
+    answer === 'no'
+      ? failed.flatMap((c) => (c.rule === 'standing-alarm' ? [c.detail, ...(alarms ?? []).map(alarmReason)] : [c.detail]))
+      : [`All ${checks.length} checks passed.`];
+  if (drill) reasons.push(drillSentence(drill));
+  reasons.push(...cautions);
 
   return {
     kind: 'pre-deposit-check',
@@ -174,8 +220,10 @@ export function preDepositCheck(input: CheckInput): PreDepositCheck {
     gradedAt: profile.at,
     servedAt,
     evidence: dedupe(evidence),
+    ...(alarms ? { alarms } : {}),
     hasStake: profile.hasStake,
     stakeNote: stakeNoteOf(profile),
+    ...(drill ? { drill } : {}),
   };
 }
 
@@ -210,13 +258,14 @@ export function externalProfiles(all: RiskProfile[], protocol: string): RiskProf
   return all.filter((p) => p.venue.chain !== 'hedera' && protocolOf(p.venue.id) === wanted);
 }
 
-export function externalRead(protocol: string, profiles: RiskProfile[], servedAt: string): ExternalRead {
+/** `contexts`: what the agent knows beside each profile, by venue id. */
+export function externalRead(protocol: string, profiles: RiskProfile[], servedAt: string, contexts: ReadonlyMap<string, ReadContext> = new Map()): ExternalRead {
   const staked = profiles.some((p) => p.hasStake);
   return {
     kind: 'external-read',
     protocol: protocol.toLowerCase(),
     servedAt,
-    reads: profiles.map((p) => venueRead(p, servedAt)),
+    reads: profiles.map((p) => venueRead(p, servedAt, contexts.get(p.venue.id))),
     note: staked
       ? 'The agent has its own money in at least one of these venues; see hasStake on each read.'
       : 'The agent has no money in these venues: these are reads, not stakes.',

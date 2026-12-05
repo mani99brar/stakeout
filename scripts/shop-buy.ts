@@ -1,7 +1,13 @@
-// Buys one risk read from a shop over x402, on Hedera testnet.
+// Buys one risk read, or one pre-deposit check, from a shop over x402, on Hedera testnet.
 //
 //   STAKEOUT_NETWORK=testnet STAKEOUT_KEYRING_SERVICE=<service> STAKEOUT_AGENT_KEY=<entry> \
 //     npx tsx scripts/shop-buy.ts --seller 0.0.N [--shop http://127.0.0.1:4410] [--venue <id>] [--max <smallest units>]
+//
+// With --check <amountUsd> (and --venue <id>, which it needs) it buys POST /check with the body
+// { venueId, amountUsd } instead of GET /read/<id>, under the same limits:
+//
+//   STAKEOUT_NETWORK=testnet STAKEOUT_KEYRING_SERVICE=<service> STAKEOUT_AGENT_KEY=<entry> \
+//     npx tsx scripts/shop-buy.ts --seller 0.0.N [--shop http://127.0.0.1:4410] --venue <id> --check 250 [--max <smallest units>]
 //
 // The buyer's key is the keyring entry named by STAKEOUT_AGENT_KEY. It pays only the account
 // given as --seller, only the asset and amount the shop's price list shows for this network,
@@ -30,6 +36,12 @@ if (!isEntityId(seller)) throw new Error('pass --seller with the account id you 
 const shopUrl = (arg('shop') ?? 'http://127.0.0.1:4410').replace(/\/+$/, '');
 const price = priceFor(network);
 const maxAmount = BigInt(arg('max') ?? price.amount.toString());
+// --check <amountUsd> asks whether a deposit of that many dollars may go to the venue; it is refused here, before anything is signed, unless it is a number above 0.
+const amountUsd = process.argv.includes('--check') ? Number(arg('check')) : undefined;
+if (amountUsd !== undefined && !(Number.isFinite(amountUsd) && amountUsd > 0)) {
+  throw new Error(`--check takes the deposit in dollars, a number above 0, not ${JSON.stringify(arg('check') ?? null)}`);
+}
+if (amountUsd !== undefined && arg('venue') === undefined) throw new Error('--check needs --venue with the id of the venue the deposit would go to');
 
 // What the shop says it sells, read before any money is involved.
 const discovery: unknown = await (await fetch(`${shopUrl}/`)).json();
@@ -53,12 +65,15 @@ const pay = makeBuyer({
   maxAmount,
 });
 
-const url = `${shopUrl}/read/${venue}`;
+const read = { route: 'GET /read/:venueId', path: `/read/${venue}` };
+const check = amountUsd === undefined ? undefined : { route: 'POST /check', path: '/check', body: JSON.stringify({ venueId: venue, amountUsd }) };
+const bought = check ?? read;
+const url = `${shopUrl}${bought.path}`;
 console.log(`buyer   ${signer.accountId}`);
 console.log(`seller  ${seller}`);
-console.log(`buying  GET ${url} for at most ${formatPrice({ ...price, amount: maxAmount })}`);
+console.log(`buying  ${check ? `POST ${url} ${check.body}` : `GET ${url}`} for at most ${formatPrice({ ...price, amount: maxAmount })}`);
 
-const res = await pay(url);
+const res = check ? await pay(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: check.body }) : await pay(url);
 const bodyText = await res.text();
 console.log(`status  ${res.status}`);
 const receipt = res.headers.get('payment-response');
@@ -66,7 +81,7 @@ if (receipt) {
   const settle = decodePaymentResponseHeader(receipt);
   console.log(`paid    transaction ${settle.transaction} (payer ${settle.payer ?? 'unknown'}, ${settle.network})`);
   // The mirror node shows the transfer a few seconds after consensus; its record is the proof.
-  const record = await mirrorConfirmer(network)({ route: 'GET /read/:venueId', path: `/read/${venue}`, txId: settle.transaction, payTo: seller, price, settledAt: new Date().toISOString() });
+  const record = await mirrorConfirmer(network)({ route: bought.route, path: bought.path, txId: settle.transaction, payTo: seller, price, settledAt: new Date().toISOString() });
   if (record) {
     console.log(`record  consensus ${record.consensusAt}: ${record.credited} of ${price.asset} reached ${seller} from ${record.payers.join(', ')}`);
     console.log(`link    ${txUrl(network, settle.transaction, record.consensusTimestamp)}`);

@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SteadyGrade } from '../profile/steady.js';
+import type { KeptAlarm } from '../shop/alarms.js';
 import type { CandidateRecord, Leash, LogRef, Lookup, Signal } from '../types.js';
 import type { ActivityTally } from '../watch/activity.js';
 
@@ -88,6 +89,10 @@ export interface LocalState {
   // Signals that are not routine and that no check which answered has been shown yet, oldest first. They are
   // shown at the next check, and the model is asked at the next round while any wait.
   waitingSignals?: Signal[];
+  // Signals that are not routine and name a venue, kept for the shop with the round that reported each, while
+  // they stand (the active judgement's reenterAfterHours from that round); at most KEPT_ALARMS_MAX
+  // (src/shop/alarms.ts). They move nothing: the shop's read and check carry them.
+  shopAlarms?: KeptAlarm[];
   // The last look of the watchers that compare two looks, so that a restart loses no change.
   baselines?: WatchBaselines;
   // The books kept at the model's own calls (an exit's before and after, a STAY's before), so the heir's record
