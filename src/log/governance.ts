@@ -30,6 +30,7 @@
 // 6. A market answer or a handover counts only as a proposal that came into force. A bare `answer`
 //    or `handover` message puts nothing in force.
 import type { Network } from '../config.js';
+import { longerOnTools } from '../leash/tools.js';
 import type { Evidence, Handover, Leash, LogRef, Proposal, ProposalState, SignedLeash } from '../types.js';
 import { hashOf } from './codec.js';
 import { LogMessageSchema } from './schema.js';
@@ -134,6 +135,8 @@ export function longerOn(next: Leash, current: Leash): string[] {
   if (next.securityFloor < current.securityFloor) longer.push('securityFloor');
   if (next.dataBudgetUsdPerDay > current.dataBudgetUsdPerDay) longer.push('dataBudgetUsdPerDay');
   if (next.paidSources.some((source) => !current.paidSources.includes(source))) longer.push('paidSources');
+  // A tool the leash in force does not give, for either role. A leash without lists gives the fixed set.
+  if (longerOnTools(next, current)) longer.push('tools');
   if (current.lossStopPct !== null && (next.lossStopPct === null || next.lossStopPct > current.lossStopPct)) {
     longer.push('lossStopPct');
   }
@@ -288,8 +291,12 @@ export function reduceGovernance(entries: readonly GovernanceEntry[], config: Go
       }
 
       case 'leash': {
-        const posted = msg.leash;
-        if (posted.network !== config.network) return ignore(entry, `this leash is for ${posted.network}`, msg.type);
+        if (msg.leash.network !== config.network) return ignore(entry, `this leash is for ${msg.leash.network}`, msg.type);
+        // A later leash message that names no tools keeps the lists in force. Without this, a cap cut written
+        // from an old file would be refused as longer after a tool cut (no lists reads as the fixed set), or
+        // would quietly take granted tools back. To change the tools, a message names its lists.
+        const keptTools = leash !== null && msg.leash.tools === undefined && leash.leash.tools !== undefined;
+        const posted = keptTools ? { ...msg.leash, tools: leash!.leash.tools } : msg.leash;
         if (!leash) {
           if (payer !== config.owner) return ignore(entry, 'the first leash must come from the owner', msg.type);
           setLeash({ leash: posted, signedBy: payer, logRef: entry.ref, since: at, via: 'first-leash' }, atNs);
@@ -302,7 +309,10 @@ export function reduceGovernance(entries: readonly GovernanceEntry[], config: Go
         const version = versionAfter(posted.version);
         const longer = longerOn(posted, leash.leash);
         if (longer.length === 0) {
-          setLeash({ leash: { ...posted, version }, signedBy: payer, logRef: entry.ref, since: at, via: 'cut' }, atNs);
+          setLeash(
+            { leash: { ...posted, version }, signedBy: payer, logRef: entry.ref, since: at, via: 'cut', ...(keptTools ? { note: 'this message names no tools: the lists in force stay' } : {}) },
+            atNs,
+          );
           return;
         }
         // No account lengthens the leash with a leash message, the owner included: after the first

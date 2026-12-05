@@ -12,6 +12,16 @@
 // A test network uses the same ladder scaled down. What a tier adds beyond its caps is written here in words
 // only: venues and paid data still come through a request that names them.
 //
+// Lookup tools are the one thing beyond caps the ladder rules on in code (see toolsForTier below). A tool only
+// reads: web fetch of a host, or web search. The fixed set needs no tier. Beyond it:
+//
+//   tier 1 and under   no tool may be asked for
+//   tier 2             more hosts for the heir's writer (its draft moves nothing and is tried as a ghost first)
+//   tier 3 and up      more hosts for the deep review too, with no ceiling on how many
+//
+// A tool is asked for in the request for a tier, so it is tied to the same record. A drop of one tier after a
+// cut lowers the money caps only: the tools the leash lists stay.
+//
 // The next tier is earned over a window (six hours unless set longer) by three tests, all of which must hold:
 //   1. it beat just holding: the book gained on the hold line of the books, with every dollar that came in from
 //      outside its placements left out (the owner's money, a sale of the shop, a payment nobody can name);
@@ -27,7 +37,8 @@
 //
 // This module is pure: it reads no clock, no file and no network. The settings live here.
 import type { Network } from '../config.js';
-import type { Leash } from '../types.js';
+import type { Leash, LeashTools } from '../types.js';
+import { TOOL_ROLES, type ToolRole, defaultTools, readTool } from './tools.js';
 
 // ---------- the settings ----------
 
@@ -163,6 +174,36 @@ export function dropOneTier(leash: Leash, settings: TierSettings): Leash | null 
     },
     maxMovingUsd: Math.min(leash.maxMovingUsd, lower.maxMovingUsd),
   };
+}
+
+// ---------- the tools a tier may ask for ----------
+
+/** The lowest tier whose request may ask for a tool beyond the fixed set, by role. */
+export const TOOL_TIER: Record<ToolRole, number> = { writer: 2, review: 3 };
+
+/** The lowest tier whose request may carry this tool for this role, or null for an entry that is no tool. */
+export function tierForTool(role: ToolRole, entry: string): number | null {
+  if (!readTool(entry).ok) return null;
+  // What the fixed set gives is never above any tier: a leash that lost it may ask for it back on any record.
+  return defaultTools()[role].includes(entry) ? 0 : TOOL_TIER[role];
+}
+
+/**
+ * Splits the tools the agent would ask for into those a request for tier `n` may carry and those it may not
+ * yet, each with the tier that may. An entry that is no tool is in neither: it is never asked for.
+ */
+export function toolsForTier(n: number, wanted: LeashTools | undefined): { ask: LeashTools | undefined; notYet: { role: ToolRole; entry: string; tier: number }[] } {
+  const ask: LeashTools = { review: [], writer: [] };
+  const notYet: { role: ToolRole; entry: string; tier: number }[] = [];
+  for (const role of TOOL_ROLES) {
+    for (const entry of wanted?.[role] ?? []) {
+      const tier = tierForTool(role, entry);
+      if (tier === null) continue;
+      if (n >= tier) ask[role].push(entry);
+      else notYet.push({ role, entry, tier });
+    }
+  }
+  return { ask: ask.review.length + ask.writer.length > 0 ? ask : undefined, notYet };
 }
 
 // ---------- the record ----------

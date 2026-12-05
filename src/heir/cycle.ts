@@ -9,7 +9,7 @@
 // outcomes and a way to ask what state a proposal is in.
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { Brain, Decision, DecisionInput, Proposal, PublicLog } from '../types.js';
+import type { Brain, Decision, DecisionInput, LeashTools, Proposal, PublicLog } from '../types.js';
 import { canonical, fromCanonical } from './canon.js';
 import { CHALLENGE_MS, type Comparison, type OutcomeSource, type Scorer, compareVersions, publishProposal } from './compare.js';
 import { GHOST_RUN_MS, GhostRun, type Start, type TrialCase } from './ghost.js';
@@ -27,6 +27,11 @@ export interface CycleDeps {
    * tried on exactly the code and settings it would run with.
    */
   brainFor: (version: BrainVersion) => Brain;
+  /**
+   * The lookup tools a candidate asks for that the leash in force does not give, read when the comparison is
+   * made. They go into the handover as owed. Absent: the comparison names none.
+   */
+  toolsOwed?: (candidateHash: string) => LeashTools | undefined;
   outcomes: OutcomeSource; // outcomes of live cases; replays bring their own
   stateOf: ProposalStateOf;
   stateFile: string; // where the cycle keeps its place, e.g. data/heir/cycle.json
@@ -187,6 +192,7 @@ export class HeirCycle {
         scorer: this.deps.scorer,
         challengeMs: this.deps.challengeMs,
         now,
+        toolsOwed: this.deps.toolsOwed?.(run.candidate.hash),
       });
       const settleUntil = run.endsAt.getTime() + (this.deps.settleMs ?? 60 * 60_000);
       if (comparison.pending.length > 0 && (now ?? (() => new Date()))().getTime() < settleUntil) {

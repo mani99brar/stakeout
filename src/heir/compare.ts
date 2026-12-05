@@ -1,6 +1,6 @@
 // The comparison: after a ghost run, both versions are scored over the same cases, and the better one is
 // put forward. This module only proposes. A proposal changes nothing until it is in force; see takeover.ts.
-import type { Decision, DecisionInput, Handover, LogRef, Proposal, PublicLog } from '../types.js';
+import type { Decision, DecisionInput, Handover, LeashTools, LogRef, Proposal, PublicLog } from '../types.js';
 import { hashOf } from './canon.js';
 import type { GhostRun, TrialCase } from './ghost.js';
 
@@ -118,6 +118,12 @@ export interface CompareOptions {
   challengeMs?: number; // default four hours
   approvedBy?: Handover['approvedBy'];
   allowUnfinished?: boolean; // tests only: compare before the run's period is over
+  /**
+   * The tools the candidate asks for that the leash does not give (its ghost run used the deep review's; the
+   * writer's were only asked for). The handover says them, so the comparison on the log names what is owed
+   * before the heir may use it.
+   */
+  toolsOwed?: LeashTools;
 }
 
 /**
@@ -207,6 +213,7 @@ export async function compareVersions(opts: CompareOptions): Promise<Comparison>
       scoreTo,
     },
     approvedBy: opts.approvedBy ?? 'owner',
+    ...(opts.toolsOwed && opts.toolsOwed.review.length + opts.toolsOwed.writer.length > 0 ? { toolsOwed: opts.toolsOwed } : {}),
   };
   const proposal: Proposal | null = better
     ? {

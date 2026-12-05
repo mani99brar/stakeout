@@ -15,7 +15,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
-import { lookupFault, lookupFlags, strangerFault } from '../brain/lookups.js';
+import { DEFAULT_GRANT, type LookupGrant, lookupFault, lookupFlags, strangerFault } from '../brain/lookups.js';
 import { readStream } from '../brain/runner.js';
 import type { Lookup } from '../types.js';
 
@@ -34,9 +34,15 @@ export interface ClaudeAsk {
    * login is used; the flags below still keep every customization of that login out of the call.
    */
   configDir?: string;
-  /** Read-only lookups: web fetch on the allowed hosts and web search, and no other tool. Default: no tools. */
-  lookups?: boolean;
+  /**
+   * Read-only lookups: web fetch on the granted hosts and web search if granted, and no other tool. `true`
+   * stands for the fixed set; the agent hands in the grant it read from the leash. Default: no tools.
+   */
+  lookups?: boolean | LookupGrant;
 }
+
+/** The grant a call runs under, or undefined for a call without tools. */
+const grantOf = (ask: Pick<ClaudeAsk, 'lookups'>): LookupGrant | undefined => (ask.lookups === true ? DEFAULT_GRANT : ask.lookups || undefined);
 
 export interface ClaudeAnswer {
   output: Record<string, unknown>;
@@ -72,7 +78,7 @@ export function claudeArgs(ask: ClaudeAsk): string[] {
   const args = [
     '-p',
     '--safe-mode',
-    ...(ask.lookups ? lookupFlags() : ['--tools', '']),
+    ...(ask.lookups ? lookupFlags(grantOf(ask)) : ['--tools', '']),
     '--strict-mcp-config',
     '--setting-sources',
     '',
@@ -136,7 +142,7 @@ export function readEnvelope(stdout: string): ClaudeAnswer {
  * answer (see strangerFault), as the deep review requires of its run. The lookups are returned either way:
  * with the answer, or on the error, which also carries what the failed call cost. Exported for tests.
  */
-export function readLookupReply(stdout: string, now: () => Date = () => new Date(), model?: string): ClaudeAnswer {
+export function readLookupReply(stdout: string, now: () => Date = () => new Date(), model?: string, grant: LookupGrant = DEFAULT_GRANT): ClaudeAnswer {
   const report = readStream(stdout);
   const at = now().toISOString();
   const lookups = report.lookups.map((l) => ({ ...l, at: l.at || at }));
@@ -144,7 +150,7 @@ export function readLookupReply(stdout: string, now: () => Date = () => new Date
   try {
     if (results.length !== 1) throw new ClaudeError('not-json', 'the claude tool printed no result, or more than one');
     const answer = readEnvelope(results[0] as string);
-    const fault = lookupFault(report) ?? report.conflict ?? (model === undefined ? null : strangerFault(report, model));
+    const fault = lookupFault(report, grant) ?? report.conflict ?? (model === undefined ? null : strangerFault(report, model));
     if (fault) throw new ClaudeError('lookups', `the call with lookups cannot be used: ${fault}`);
     return { ...answer, lookups };
   } catch (err) {
@@ -232,7 +238,7 @@ export const askClaude: AskClaude = (ask) => {
       let answer: ClaudeAnswer;
       try {
         const printed = Buffer.concat(chunks).toString('utf8');
-        answer = ask.lookups ? readLookupReply(printed, undefined, ask.model) : readEnvelope(printed);
+        answer = ask.lookups ? readLookupReply(printed, undefined, ask.model, grantOf(ask)) : readEnvelope(printed);
       } catch (err) {
         // A failed call exits non-zero and still prints an envelope that says why; prefer that reason.
         if (err instanceof ClaudeError && (err.kind !== 'not-json' || code === 0)) finish(err);

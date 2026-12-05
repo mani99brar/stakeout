@@ -10,7 +10,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { brainFromVersion } from '../brain/claude-brain.js';
+import { type ClaudeBrain, brainFromVersion, ghostBrainFromVersion } from '../brain/claude-brain.js';
 import { DEFAULT_SETTINGS } from '../brain/settings.js';
 import { LIMITS, NETWORKS } from '../config.js';
 import { type AskClaude, type ClaudeAnswer, askClaude } from '../heir/claude.js';
@@ -18,13 +18,14 @@ import type { CaseOutcome } from '../heir/compare.js';
 import { HeirCycle } from '../heir/cycle.js';
 import { type BuiltRecord, buildTrackRecord, recordCounts, takenOut } from '../heir/record.js';
 import { BrainStore, type StoredVersion } from '../heir/store.js';
-import { changedParts } from '../heir/version.js';
+import { type BrainVersion, changedParts } from '../heir/version.js';
 import { type OwnerDirection, clip, directionQuote, writeCandidate } from '../heir/writer.js';
-import { lookupWords } from '../brain/lookups.js';
+import { grantIsEmpty, lookupWords } from '../brain/lookups.js';
+import { ROLE_WORDS, lookupGrant, owedTools, toolsInForce, toolWords, trialTools } from '../leash/tools.js';
 import { LOOKUPS_MAX } from '../log/schema.js';
 import { proposalStanding } from '../log/governance.js';
 import { bookFromPositions, bookValueUsd, ghostLine, type SeriesPoint, type TokenTable } from '../score/index.js';
-import type { Decision, DecisionInput, CandidateRecord, PositionState, ProposalState } from '../types.js';
+import type { Decision, DecisionInput, CandidateRecord, LeashTools, PositionState, ProposalState } from '../types.js';
 import type { Agent, Situation } from './agent.js';
 import type { Parts } from './parts.js';
 
@@ -44,10 +45,12 @@ export class HeirFlow {
       publish: (msg: Parameters<Agent['publish']>[0]) => this.agent.publish(msg),
       read: parts.log.read.bind(parts.log),
     };
+    const store = new BrainStore(parts.brainsDir);
     this.cycle = new HeirCycle({
-      store: new BrainStore(parts.brainsDir),
+      store,
       log,
-      brainFor: (version) => brainFromVersion(version, parts.brain),
+      brainFor: (version) => this.trialBrain(store, version),
+      toolsOwed: (hash) => owedTools(this.wishOf(store, hash), this.latest?.leash),
       outcomes: async (trialCase) => this.outcome(trialCase.input),
       stateOf: async (proposalId): Promise<ProposalState> => {
         const standing = this.latest?.gov ? proposalStanding(this.latest.gov, proposalId) : undefined;
@@ -60,6 +63,37 @@ export class HeirFlow {
     });
     if (this.cycle.droppedOnStart) this.agent.note(`heir: ${this.cycle.droppedOnStart}`);
     return this.cycle;
+  }
+
+  /**
+   * The Brain a version answers with inside a trial. A candidate's ghost run may use the tools it asks for
+   * for the deep review. The version in the seat gets none of its own, in a trial's replays too. Nothing
+   * built here ever answers for the live agent: that brain is built in the round, from the leash alone.
+   */
+  trialBrain(store: BrainStore, version: BrainVersion): ClaudeBrain {
+    const { parts } = this.agent;
+    if (version.hash === store.activeHash()) return brainFromVersion(version, parts.brain);
+    return ghostBrainFromVersion(version, parts.brain, trialTools(this.wishOf(store, version.hash)));
+  }
+
+  /** The tools a stored version asks for, or nothing when it asks for none or cannot be read. */
+  private wishOf(store: BrainStore, hash: string): LeashTools | undefined {
+    try {
+      return store.get(hash).meta.tools;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The tools the version in the seat asks for and the leash does not give: owed. Its ghost run used the deep
+   * review's; the writer's were only asked for. The live brain reads its tools from the leash alone, so none of
+   * these is used before a leash in force lists it.
+   */
+  toolsOwed(s: Pick<Situation, 'leash'>): LeashTools | undefined {
+    const store = new BrainStore(this.agent.parts.brainsDir);
+    const live = store.activeHash();
+    return live === null ? undefined : owedTools(this.wishOf(store, live), s.leash);
   }
 
   private async outcome(input: DecisionInput): Promise<CaseOutcome[] | null> {
@@ -106,6 +140,12 @@ export class HeirFlow {
       const result = await cycle.tick();
       if (result.did === 'waiting' && result.phase === 'ghost') return;
       this.agent.note(`heir: ${result.did}${'comparison' in result ? ` (live ${result.comparison.scoreFrom.toFixed(2)}, candidate ${result.comparison.scoreTo.toFixed(2)}, ${result.comparison.scored.length} case(s) scored)` : ''}${'result' in result && !result.result.switched ? `: ${result.result.why}` : ''}`);
+      const beyond = 'comparison' in result ? result.comparison.handover.toolsOwed : undefined;
+      if (beyond) this.agent.note(`heir: the candidate ${owedWords(beyond)}. The leash does not give that; the comparison says so`);
+      if ('result' in result && result.result.switched) {
+        const owed = this.toolsOwed(s);
+        if (owed) this.agent.note(`heir: the version now in the seat ${owedWords(owed)}. The leash does not give that: the grant is owed (the handover on the log says so), it is asked for with the next tier, and it is not used before a leash in force lists it`);
+      }
     } catch (err) {
       this.agent.note(`heir: the cycle could not move on: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -235,7 +275,11 @@ export class HeirFlow {
     const ask = parts.heirAsk ?? writerAsk(parts);
     let answer: ClaudeAnswer | undefined;
     let asked = 0;
-    const lookups = (parts.brain.settings?.lookups ?? DEFAULT_SETTINGS.lookups).writer;
+    // What the writer may look up: the leash's list for it, read now. The setting can only take it away.
+    const writerOn = (parts.brain.settings?.lookups ?? DEFAULT_SETTINGS.lookups).writer;
+    const read = lookupGrant(s.leash, 'writer');
+    for (const why of writerOn ? read.refused : []) agent.note(`heir: a tool on the leash is refused and gives the writer nothing: ${why}`);
+    const lookups = writerOn && !grantIsEmpty(read.grant) ? read.grant : false;
     const result = await writeCandidate({
       parent: live,
       record: built.record,
@@ -248,6 +292,7 @@ export class HeirFlow {
       timeoutMs: parts.brain.settings?.reviewTimeoutMs ?? DEFAULT_SETTINGS.reviewTimeoutMs,
       // The writer may look things up, read-only, in one first call; code records each lookup.
       lookups,
+      toolsNow: toolsInForce(s.leash),
       ask: async (a) => {
         asked += 1;
         answer = await ask(a);
@@ -258,6 +303,7 @@ export class HeirFlow {
     if (result.lookupProblem) agent.note(`heir: the writer's call with lookups was dropped and it was asked again without them: ${result.lookupProblem}`);
     const looked = [...(result.droppedLookups ?? []), ...result.lookups];
     if (looked.length > 0) agent.note(`heir: the writer looked up${result.lookups.length > 0 ? '' : ', in the call that was dropped'}: ${looked.map(lookupWords).join('; ')}`);
+    for (const why of result.toolsRefused ?? []) agent.note(`heir: the draft asked for something that is no tool, and it is left out: ${why}`);
     const kept = result.ok && result.stored !== undefined;
     if (kept) {
       // On disk before anything else can fail, so a kept draft is never tried before its message is public.
@@ -302,6 +348,8 @@ export class HeirFlow {
     }
     const hash = result.stored.hash;
     agent.note(`heir: kept the draft ${hash.slice(0, 12)} (${result.changed.join(', ')} changed)${directed ? `, written to the owner's direction in message #${order}` : ''}: ${result.why}`);
+    const wish = owedTools(result.tools, s.leash);
+    if (wish) agent.note(`heir: the draft asks for ${toolWords(wish)}, which the leash does not give. Its ghost run may use the deep review's; in the seat it uses none before a leash in force lists it`);
     await this.announce(s);
   }
 
@@ -349,6 +397,10 @@ export class HeirFlow {
         changed: pending.changed ?? changedParts(parent.config, draft.config),
         ...(pending.lookups && pending.lookups.length > 0 ? { lookups: pending.lookups } : {}),
         ...(pending.lookupsDropped && pending.lookupsDropped.length > 0 ? { lookupsDropped: pending.lookupsDropped } : {}),
+        // The tools its ghost run adds for the deep review are said with the draft, before the run starts: the
+        // very list the ghost brain is built from, whatever the leash gives now. What the draft asks for the
+        // writer is not tried by any ghost call, so it is not named here; the handover names it as owed.
+        ...(trialTools(draft.meta.tools).length > 0 ? { toolsTried: { review: trialTools(draft.meta.tools), writer: [] } } : {}),
       });
     } catch (err) {
       agent.note(`heir: the draft ${pending.hash.slice(0, 12)} is kept but its message did not reach the log; tried again at the next pass: ${err instanceof Error ? err.message : String(err)}`);
@@ -449,6 +501,17 @@ export function outcomesSince(input: DecisionInput, latest: Pick<Situation, 'at'
     outcomes.push({ venueId: then.venueId, inPnlUsd: v.inPnlUsd, outPnlUsd: v.outPnlUsd, moveCostUsd: 0.25, horizonHours: hours, basis: v.basis, estimate: true });
   }
   return outcomes;
+}
+
+/**
+ * Owed tools in words that keep tried and asked apart: a ghost run uses the deep review's entries only, so the
+ * writer's were asked for and never tried.
+ */
+export function owedWords(owed: LeashTools): string {
+  const parts: string[] = [];
+  if (owed.review.length > 0) parts.push(`was tried with ${owed.review.join(', ')} for ${ROLE_WORDS.review}`);
+  if (owed.writer.length > 0) parts.push(`asks for ${owed.writer.join(', ')} for ${ROLE_WORDS.writer} (asked for only: no ghost call used it)`);
+  return parts.join(' and ');
 }
 
 /** The writer's way to the model: the `claude` tool, with the same login choice as the brain. */

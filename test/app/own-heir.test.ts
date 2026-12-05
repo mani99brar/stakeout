@@ -1,5 +1,6 @@
 // The agent drafts its own heir: at the hourly pass, after a day, from enough scored calls of the live
 // version; at once on the owner's public order; never twice on the same record; never in a dry run.
+import { DEFAULT_GRANT } from '../../src/brain/lookups.js';
 import { describe, expect, it } from 'vitest';
 import { Agent } from '../../src/app/agent.js';
 import { bigJson } from '../../src/app/local.js';
@@ -14,7 +15,7 @@ import { ENTER, type Harness, makeHarness } from './harness.js';
 const HOUR = 3_600_000;
 
 /** The writer's model, as the CLI answers: a changed set of thresholds and a reason. */
-function writer(h: () => Harness, opts: { fail?: boolean; looked?: Lookup[]; lookupCallDropped?: Lookup[] } = {}) {
+function writer(h: () => Harness, opts: { fail?: boolean; looked?: Lookup[]; lookupCallDropped?: Lookup[]; tools?: unknown } = {}) {
   const asked: ClaudeAsk[] = [];
   const ask = async (a: ClaudeAsk): Promise<ClaudeAnswer> => {
     asked.push(a);
@@ -27,6 +28,7 @@ function writer(h: () => Harness, opts: { fail?: boolean; looked?: Lookup[]; loo
         promptTemplate: live.promptTemplate,
         thresholds: { ...live.thresholds, unsureBand: live.thresholds.unsureBand + 1 },
         why: 'Exits on quiet signals cost fees; a wider unsure band asks a market before leaving.',
+        ...(opts.tools !== undefined ? { tools: opts.tools } : {}),
       },
       models: [live.model],
       durationMs: 42_000,
@@ -108,7 +110,8 @@ describe('the agent drafts its own heir', () => {
     const notes = await hourOn(h); // the sixth is scored: the draft is due
     expect(w.asked).toHaveLength(1);
     // The writer may look things up, read-only; what it looked up is announced with the draft.
-    expect(w.asked[0]!.lookups).toBe(true);
+    // The grant is read from the leash; this leash carries no list, so it is the fixed set.
+    expect(w.asked[0]!.lookups).toEqual(DEFAULT_GRANT);
     expect(w.asked[0]!.prompt).toContain('You have two tools and no others: web fetch and web search.');
     expect(w.asked[0]!.prompt).toContain('6 calls');
     expect(w.asked[0]!.prompt).toContain('1 false alarms');
@@ -146,7 +149,7 @@ describe('the agent drafts its own heir', () => {
     h.advance(HOUR);
     let notes: string[] = [];
     for (let i = 0; i < 25 && w.asked.length === 0; i++) notes = await hourOn(h);
-    expect(w.asked.map((x) => x.lookups === true)).toEqual([true, false]);
+    expect(w.asked.map((x) => Boolean(x.lookups))).toEqual([true, false]);
 
     // Two calls were made and both are in the books: the dropped one on its own line.
     const lines = h.parts.books!.all().filter((l) => /heir's writer/.test(l.note ?? ''));
@@ -170,7 +173,7 @@ describe('the agent drafts its own heir', () => {
     h.advance(HOUR);
     for (let i = 0; i < 24; i++) await hourOn(h);
     // One attempt is two calls: the one with lookups failed, so the writer was asked once more without them.
-    expect(w.asked.map((x) => x.lookups === true)).toEqual([true, false]);
+    expect(w.asked.map((x) => Boolean(x.lookups))).toEqual([true, false]);
     expect(h.lines.some((l) => l.includes('no draft this time'))).toBe(true);
     expect(await drafts(h)).toEqual([]);
 
@@ -413,6 +416,46 @@ describe('the agent drafts its own heir', () => {
     const [draft] = await drafts(h);
     expect(draft!.why).toBe(`${front}${'w'.repeat(1496 - front.length)}...`);
     expect(draft!.why.length).toBeLessThanOrEqual(1500);
+  });
+
+  it('the writer gets the tools the leash lists for it, and a draft that asks for a tool is announced with it; what is no tool is left out with a note', async () => {
+    let h!: Harness;
+    const w = writer(() => h, { tools: { review: ['fetch:api.coingecko.com', 'bash'], writer: ['fetch:hashscan.io'] } });
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    // This leash gives the writer one host and no web search, and the deep review the fixed hosts.
+    await h.signLeash({ tools: { review: ['fetch:hashscan.io', 'search'], writer: ['fetch:hashscan.io', 'shell'] } });
+    const first = await h.round();
+    await seedCalls(h, first.at, ['LEAVE']);
+    h.advance(HOUR);
+    await hourOn(h);
+    await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: 'draft one now', at: h.now().toISOString() });
+    h.advance(1000);
+    const notes = await hourOn(h);
+    expect(w.asked).toHaveLength(1);
+    expect(w.asked[0]!.lookups).toEqual({ hosts: ['hashscan.io'], search: false });
+    expect(w.asked[0]!.prompt).toContain('You have one tool and no other: web fetch.');
+    expect(w.asked[0]!.prompt).toContain("The owner's leash gives now: fetch:hashscan.io, search for the deep review; fetch:hashscan.io, shell for the heir's writer.");
+    expect(notes.some((n) => n.includes('a tool on the leash is refused and gives the writer nothing: "shell" is not a tool that can be granted'))).toBe(true);
+    expect(notes.some((n) => n.includes('the draft asked for something that is no tool, and it is left out: "bash"'))).toBe(true);
+    expect(notes.some((n) => n.includes('the draft asks for fetch:api.coingecko.com for the deep review, which the leash does not give'))).toBe(true);
+    // The writer's host is on the leash already: only the deep review's is beyond it.
+    expect((await drafts(h))[0]!.toolsTried).toEqual({ review: ['fetch:api.coingecko.com'], writer: [] });
+  });
+
+  it('a leash that lists no tool for the writer: it is asked without tools, whatever the setting says', async () => {
+    let h!: Harness;
+    const w = writer(() => h);
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash({ tools: { review: ['search'], writer: [] } });
+    const first = await h.round();
+    await seedCalls(h, first.at, ['LEAVE']);
+    h.advance(HOUR);
+    await hourOn(h);
+    await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: 'draft one now', at: h.now().toISOString() });
+    h.advance(1000);
+    await hourOn(h);
+    expect(w.asked.map((a) => a.lookups ?? false)).toEqual([false]);
+    expect((await drafts(h))[0]!.toolsTried).toBeUndefined();
   });
 
   it('refuses an order when none of the live version’s calls is scored, says why, and does not apply it later', async () => {

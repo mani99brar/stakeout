@@ -1425,6 +1425,8 @@ export class Agent {
         this.note(`the model's answers could not be written to disk: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    // An entry of the leash's tool list that is no tool gave the review nothing: said once a round.
+    for (const why of new Set(traces.flatMap((t) => t.toolsRefused))) this.note(`a tool on the leash is refused and gives the deep review nothing: ${why}`);
     for (const t of traces) {
       await this.upkeep.bookModelCall(s, t);
       if (t.detail && !t.cause) this.note(`the model's answer: ${t.detail}`);

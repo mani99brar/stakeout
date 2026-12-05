@@ -6,9 +6,10 @@
 // When the owner ordered the draft, the order's note is the owner's direction: the writer is shown it and must
 // try it, also when every scored call was right. The agent still writes the draft, and the ghost run and the
 // challenge still decide.
-import { lookupNotice } from '../brain/lookups.js';
+import { DEFAULT_GRANT, type LookupGrant, lookupNotice } from '../brain/lookups.js';
+import { cleanTools, toolWords } from '../leash/tools.js';
 import { writerLookupBudgetMs } from '../brain/settings.js';
-import type { Call, Evidence, Lookup } from '../types.js';
+import type { Call, Evidence, LeashTools, Lookup } from '../types.js';
 import { type AskClaude, askClaude, ClaudeError } from './claude.js';
 import type { BrainStore, StoredVersion } from './store.js';
 import {
@@ -93,9 +94,10 @@ export function directionLine(direction: OwnerDirection): string {
  * draft came from the call without lookups. `lookupProblem`: why the call with lookups was dropped and the
  * writer asked again without them; `droppedLookups` is what that dropped call had looked up, and
  * `droppedCall` what the tool said it cost (absent when the call printed no result, as one stopped for
- * running late does).
+ * running late does). `tools`: the lookup tools the draft asks for (kept with it; a wish, no grant);
+ * `toolsRefused`: entries of its list that are no tool, each with why. They are left out and the draft stands.
  */
-export type WriteResult = { lookups: Lookup[]; lookupProblem?: string; droppedLookups?: Lookup[]; droppedCall?: { costUsd: number; durationMs: number; models: string[] } } & (
+export type WriteResult = { lookups: Lookup[]; tools?: LeashTools; toolsRefused?: string[]; lookupProblem?: string; droppedLookups?: Lookup[]; droppedCall?: { costUsd: number; durationMs: number; models: string[] } } & (
   | {
       ok: true;
       candidate: BrainVersion;
@@ -124,8 +126,11 @@ export interface WriteOptions {
   /**
    * Lets the writer look things up, read-only (web fetch on the allowed hosts, web search), in one first
    * call. If that call fails, the writer is asked once more without tools, inside the same time limit.
+   * `true` stands for the fixed set; the agent hands in the grant it read from the leash.
    */
-  lookups?: boolean;
+  lookups?: boolean | LookupGrant;
+  /** The lookup tools the leash gives now, by role, shown to the writer so that it asks only for what is missing. */
+  toolsNow?: LeashTools;
 }
 
 const NUMBER = { type: 'number' } as const;
@@ -159,6 +164,12 @@ export const WRITER_SCHEMA: Record<string, unknown> = {
       },
     },
     why: { type: 'string' },
+    // Optional: read-only sources the next version asks for. Code keeps only "fetch:<host>" and "search".
+    tools: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { review: { type: 'array', items: { type: 'string' } }, writer: { type: 'array', items: { type: 'string' } } },
+    },
   },
 };
 
@@ -228,7 +239,7 @@ export function pickOutcomes(record: TrackRecord, max: number): { shown: CallOut
 }
 
 /** The prompt sent to the writer. Exported so a test, or a reader, can see exactly what it is told. */
-export function writerPrompt(opts: Pick<WriteOptions, 'parent' | 'record' | 'policy' | 'maxOutcomes' | 'direction' | 'lookups'>): string {
+export function writerPrompt(opts: Pick<WriteOptions, 'parent' | 'record' | 'policy' | 'maxOutcomes' | 'direction' | 'lookups' | 'toolsNow'>): string {
   const { parent, record, policy } = opts;
   const direction = directionOf(opts);
   const { shown, leftOut } = pickOutcomes(record, opts.maxOutcomes ?? 200);
@@ -241,6 +252,7 @@ export function writerPrompt(opts: Pick<WriteOptions, 'parent' | 'record' | 'pol
     'to draft the next version of that judgement from the record of the current one.',
     '',
     'What you may change: the wording of the prompt template, and the numbers in the thresholds. Nothing else.',
+    'You may also ask for a read-only source (see "Asking for a source" below); asking changes nothing by itself.',
     'The draft will run beside the current version for several hours without touching money, and replaces it',
     'only if it scores better. A draft that breaks a rule below is thrown away unread.',
     '',
@@ -269,11 +281,23 @@ export function writerPrompt(opts: Pick<WriteOptions, 'parent' | 'record' | 'pol
     '- Return the full new template, the full thresholds (changed or not), and in "why" two to four plain',
     '  sentences on what you changed and which calls led you to it.',
     '',
+    'Asking for a source:',
+    '- In "tools" you may name read-only sources the next version should have, and only these two kinds:',
+    '  "fetch:<host>" (reading one public host over https, the bare host name in lower case) and "search"',
+    '  (searching the web). Under "review" for its deep review, under "writer" for the drafting of the version after it.',
+    '  Anything else you write there is thrown away. No source can run a command, read a file or move money.',
+    ...(opts.toolsNow ? [`- The owner's leash gives now: ${toolWords(opts.toolsNow) || 'no source'}. Ask only for what is missing.`] : []),
+    '- Ask only for a source that a miss or a false alarm of the record shows was needed, and say which in "why".',
+    '  Most drafts need none: leave "tools" out.',
+    '- What you ask for is a wish. The draft may use the deep review\'s sources in its trial run only, where no',
+    '  money moves. If it takes the seat, each source still needs the owner\'s leash to list it, through a public',
+    '  request with a challenge period, before it is used.',
+    '',
     ...(direction ? directionBlock(direction, misses + falseAlarms === 0) : []),
     ...(opts.lookups
       ? [
           'Looking things up:',
-          lookupNotice('to check what really happened in a call of the record: what a venue or a token did afterwards, whether a notice was real'),
+          lookupNotice('to check what really happened in a call of the record: what a venue or a token did afterwards, whether a notice was real', opts.lookups === true ? DEFAULT_GRANT : opts.lookups),
           '- What you look up may shape how you word the template. It never goes into the template: no address, no',
           '  name of a venue, no quoted page.',
           '',
@@ -320,7 +344,7 @@ export async function writeCandidate(opts: WriteOptions): Promise<WriteResult> {
     // One call with lookups, on a part of the time. Whatever goes wrong in it, the writer is asked again
     // below without tools, as before.
     try {
-      reply = await ask({ ...common, prompt: writerPrompt(opts), lookups: true, timeoutMs: writerLookupBudgetMs(totalMs) });
+      reply = await ask({ ...common, prompt: writerPrompt(opts), lookups: opts.lookups, timeoutMs: writerLookupBudgetMs(totalMs) });
       looked.lookups = reply.lookups ?? [];
     } catch (err) {
       looked.lookupProblem = (err instanceof Error ? err.message : String(err)).slice(0, 500);
@@ -339,9 +363,9 @@ export async function writeCandidate(opts: WriteOptions): Promise<WriteResult> {
   }
 
   const out = reply.output;
-  const keys = Object.keys(out).sort().join(',');
+  const keys = Object.keys(out).filter((k) => k !== 'tools').sort().join(',');
   if (keys !== 'promptTemplate,thresholds,why') {
-    return { ok: false, ...looked, dropped: [`the reply must hold promptTemplate, thresholds and why only (got ${keys || 'nothing'})`] };
+    return { ok: false, ...looked, dropped: [`the reply must hold promptTemplate, thresholds and why only, and tools if it asks for any (got ${keys || 'nothing'})`] };
   }
   if (typeof out.why !== 'string' || out.why.trim().length === 0) {
     return { ok: false, ...looked, dropped: ['the reply gives no reason for its changes'] };
@@ -352,6 +376,10 @@ export async function writeCandidate(opts: WriteOptions): Promise<WriteResult> {
   const checked = validateCandidate(parent, candidate, { allowedModels: [parent.model] });
   if (!checked.ok) return { ok: false, ...looked, dropped: checked.why };
 
+  // The tools it asks for are read entry by entry. One that is no tool is left out with a note; the draft stands.
+  const asked = cleanTools(out.tools);
+  const wish = { ...(asked.tools ? { tools: asked.tools } : {}), ...(asked.refused.length > 0 ? { toolsRefused: asked.refused } : {}) };
+
   const why = out.why.trim();
   // A draft that answers the owner's direction says so in its own record, before the writer's reason.
   const answers = direction ? directionLine(direction) : undefined;
@@ -361,7 +389,7 @@ export async function writeCandidate(opts: WriteOptions): Promise<WriteResult> {
     // The store keeps one folder per contents and would hand back the old one, with its old record. A draft
     // that repeats a kept version is nothing new to try, and its record would name another order than its message.
     if (opts.store.has(checked.version.hash)) {
-      return { ok: false, ...looked, dropped: [`the draft is the same as version ${checked.version.hash.slice(0, 12)} already in the store, so there is nothing new to try`] };
+      return { ok: false, ...looked, ...wish, dropped: [`the draft is the same as version ${checked.version.hash.slice(0, 12)} already in the store, so there is nothing new to try`] };
     }
     try {
       stored = opts.store.putCandidate(
@@ -371,13 +399,14 @@ export async function writeCandidate(opts: WriteOptions): Promise<WriteResult> {
           createdAt: (opts.now ?? (() => new Date()))().toISOString(),
           writtenBy: 'the agent',
           note: clip(note, 2000),
+          ...(asked.tools ? { tools: asked.tools } : {}),
         },
         [parent.model],
       );
     } catch (err) {
       // A candidate that is not kept does not exist: report it as dropped, like any other failed attempt.
-      return { ok: false, ...looked, dropped: [`the candidate could not be kept in the store: ${err instanceof Error ? err.message : String(err)}`] };
+      return { ok: false, ...looked, ...wish, dropped: [`the candidate could not be kept in the store: ${err instanceof Error ? err.message : String(err)}`] };
     }
   }
-  return { ok: true, ...looked, candidate: checked.version, stored, changed: checked.changed, why, ...(answers ? { answers } : {}), models: reply.models };
+  return { ok: true, ...looked, ...wish, candidate: checked.version, stored, changed: checked.changed, why, ...(answers ? { answers } : {}), models: reply.models };
 }
