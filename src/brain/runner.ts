@@ -5,6 +5,8 @@
 // which tools it has, the last carries the answer.
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import type { Lookup } from '../types.js';
+import { ANSWER_TOOL, cleanTarget } from './lookups.js';
 
 export interface RunRequest {
   bin: string;
@@ -111,6 +113,15 @@ export interface StreamReport {
   init?: InitReport;
   conflict?: string; // set when the stream says two different things, so neither can be trusted
   toolCalls: string[]; // the name of every tool the model called
+  /** Every web fetch and web search the model made, in order, each with its fate. Empty in a run without tools. */
+  lookups: Lookup[];
+  /**
+   * How many different answers the CLI accepted from the model. An answer the CLI sent back for not fitting
+   * the schema is not counted: the model then tries again, and that is one answer. Two accepted answers that
+   * differ cannot both be the model's word.
+   */
+  answers: number;
+  authors: string[]; // every model that wrote a turn of the conversation
   result?: {
     isError: boolean;
     subtype: string;
@@ -132,6 +143,7 @@ const namesIfGiven = (v: unknown): string[] => (v === undefined ? [] : names(v))
 // A plugin counts as the CLI's own only when the CLI itself marks it built in; any other entry is named.
 const addedPlugins = (v: unknown): string[] =>
   v === undefined ? [] : Array.isArray(v) ? v.filter((x) => !(isObject(x) && x.path === 'builtin')).map((x) => (isObject(x) ? str(x.name) || 'unnamed' : typeof x === 'string' ? x : 'unnamed')) : ['unreadable'];
+const isoTime = (v: unknown): boolean => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(v);
 const union = (a: string[], b: string[]): string[] => [...new Set([...a, ...b])];
 
 /**
@@ -140,7 +152,11 @@ const union = (a: string[], b: string[]): string[] => [...new Set([...a, ...b])]
  * different models, or two result events, are reported as a conflict.
  */
 export function readStream(stdout: string): StreamReport {
-  const report: StreamReport = { toolCalls: [] };
+  const report: StreamReport = { toolCalls: [], lookups: [], answers: 0, authors: [] };
+  const open = new Map<string, Lookup>(); // lookups asked for and not yet answered, by the tool call's id
+  const answersSeen = new Map<string, string>(); // the answers handed back: tool call id -> the answer's text
+  const answersRefused = new Set<string>(); // the ids of those the CLI sent back
+  let lastAt = '';
   for (const line of stdout.split('\n')) {
     const t = line.trim();
     if (!t.startsWith('{')) continue;
@@ -171,8 +187,38 @@ export function readStream(stdout: string): StreamReport {
         for (const list of ['tools', 'mcpServers', 'slashCommands', 'skills', 'plugins', 'agents'] as const) first[list] = union(first[list], next[list]);
       }
     } else if (ev.type === 'assistant' && isObject(ev.message) && Array.isArray(ev.message.content)) {
+      if (str(ev.message.model) && !report.authors.includes(str(ev.message.model))) report.authors.push(str(ev.message.model));
+      if (isoTime(ev.timestamp)) lastAt = str(ev.timestamp);
       for (const part of ev.message.content) {
-        if (isObject(part) && typeof part.type === 'string' && part.type.endsWith('tool_use')) report.toolCalls.push(str(part.name) || 'unnamed');
+        if (!(isObject(part) && typeof part.type === 'string' && part.type.endsWith('tool_use'))) continue;
+        const name = str(part.name) || 'unnamed';
+        report.toolCalls.push(name);
+        const given = isObject(part.input) ? part.input : {};
+        if (name === ANSWER_TOOL) answersSeen.set(str(part.id) || `unnamed-${answersSeen.size}`, JSON.stringify(part.input ?? null));
+        if (name !== 'WebFetch' && name !== 'WebSearch') continue;
+        // A lookup counts from the moment it is asked for. Until its result is seen it is not known to have
+        // worked: a run cut short leaves it 'failed'.
+        const lookup: Lookup = name === 'WebFetch' ? { tool: 'fetch', target: cleanTarget(given.url), at: lastAt, outcome: 'failed' } : { tool: 'search', target: cleanTarget(given.query), at: lastAt, outcome: 'failed' };
+        report.lookups.push(lookup);
+        if (str(part.id)) open.set(str(part.id), lookup);
+      }
+    } else if (ev.type === 'user' && isObject(ev.message) && Array.isArray(ev.message.content)) {
+      // The result of a tool call. The CLI says beside it whether its permission rules let the call run.
+      const meta = Array.isArray(ev.tool_result_meta) ? ev.tool_result_meta.filter(isObject) : [];
+      for (const part of ev.message.content) {
+        if (!isObject(part) || part.type !== 'tool_result') continue;
+        if (part.is_error === true && answersSeen.has(str(part.tool_use_id))) answersRefused.add(str(part.tool_use_id));
+        const lookup = open.get(str(part.tool_use_id));
+        if (!lookup) continue;
+        open.delete(str(part.tool_use_id));
+        const m = meta.find((x) => x.id === part.tool_use_id);
+        const rejected = m !== undefined && (m.non_execution_kind !== undefined || (isObject(m.permission_decision) && m.permission_decision.decision === 'reject'));
+        lookup.outcome = rejected ? 'refused' : part.is_error === true ? 'failed' : 'ok';
+        if (isoTime(ev.timestamp)) lookup.at = str(ev.timestamp);
+        // The CLI names the address a fetch really read. Where that is not the one asked for (a redirect),
+        // both are kept, and the check of the allowed hosts then sees an address that is not on the list.
+        const read = isObject(ev.tool_use_result) ? str(ev.tool_use_result.url) : '';
+        if (lookup.tool === 'fetch' && read && cleanTarget(read) !== lookup.target) lookup.target = cleanTarget(`${lookup.target} -> ${read}`);
       }
     } else if (ev.type === 'result') {
       if (report.result) report.conflict = 'more than one result event';
@@ -186,7 +232,14 @@ export function readStream(stdout: string): StreamReport {
         models: isObject(ev.modelUsage) ? Object.keys(ev.modelUsage) : [],
         costUsd: typeof ev.total_cost_usd === 'number' ? ev.total_cost_usd : 0,
       };
+      // The CLI's own list of calls its rules denied: a lookup named there was refused, whatever else was read.
+      for (const d of Array.isArray(ev.permission_denials) ? ev.permission_denials : []) {
+        if (!isObject(d) || !isObject(d.tool_input)) continue;
+        const target = cleanTarget(d.tool_name === 'WebFetch' ? d.tool_input.url : d.tool_input.query);
+        for (const l of report.lookups) if (l.target === target && l.tool === (d.tool_name === 'WebFetch' ? 'fetch' : 'search') && l.outcome !== 'ok') l.outcome = 'refused';
+      }
     }
   }
+  report.answers = new Set([...answersSeen].filter(([id]) => !answersRefused.has(id)).map(([, said]) => said)).size;
   return report;
 }
