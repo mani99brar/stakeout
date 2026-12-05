@@ -9,7 +9,8 @@
 //                      called, and the late call is reported. Any other call moves nothing: the round is
 //                      tried again. A slow log alone never causes an exit.
 //   model-unavailable  the model did not answer: this round runs on the rules above alone
-//   leash              in such a round, a venue under the leash's security floor is left
+//   leash              in such a round, a venue under the leash's security floor is left; and in any round,
+//                      money placed above the leash's cap on moving money or on the total comes out
 import { NETWORKS, WORDS, type Network } from '../config.js';
 import { isoToNanos } from '../log/time.js';
 import { tickInRange } from '../score/clmath.js';
@@ -117,6 +118,8 @@ export interface StopInput {
   slices?: number;
   slippageBps?: number;
   evidence?: Evidence[];
+  // What follows the sale, for the reason. Default: staying out until the owner re-arms (an exit-only leash).
+  then?: string;
 }
 
 export interface StopOutcome {
@@ -179,7 +182,7 @@ export function lossStopRule(input: StopInput): StopOutcome | null {
   const reason =
     `Plain rule (loss stop): the book is worth $${input.bookUsd.toFixed(2)}, at or under the stop of $${floorUsd.toFixed(2)} ` +
     `(its start of $${input.startUsd.toFixed(2)} less ${pct}%). Leaving, selling the moving side for USDC in slices, ` +
-    'and staying out until the owner re-arms. This is a price rule, not a security alarm.';
+    `and ${input.then ?? 'staying out until the owner re-arms'}. This is a price rule, not a security alarm.`;
   const leave = (venueId: string): Decision => ({
     venueId,
     word: 'LEAVE',
@@ -194,6 +197,51 @@ export function lossStopRule(input: StopInput): StopOutcome | null {
   const venues = new Set(input.positions.filter((p) => p.open).map((p) => p.venueId));
   for (const swap of sales.sale) venues.add(swap.venueId);
   return { floorUsd, decisions: [...venues].map(leave), ...sales };
+}
+
+// ---------- the leash's total and moving caps ----------
+
+export interface CapsInput {
+  // Every open placement at what it will hold after this round's other rules. `fixed` marks one that is not
+  // trimmed here: another rule already spoke for it this round, or a market about it holds it.
+  placements: { venueId: string; usd: number; grade?: 'A' | 'B' | 'C' | 'D'; moving: boolean; fixed?: boolean }[];
+  leash: Pick<Leash, 'maxTotalUsd' | 'maxMovingUsd'>;
+  minMoveUsd: number; // an excess under this is left alone
+}
+
+/**
+ * What comes out of each placement so that the money placed fits the leash's cap on moving money and its cap
+ * on the total. A leash that was cut leaves money above these caps where it is; the guard only refuses entries.
+ * The moving cap is met first, from moving placements; then the total. Money comes out of the lowest grade
+ * first (a placement with no grade before any), and within a grade out of the largest placement.
+ */
+export function capsRule(input: CapsInput): { venueId: string; outUsd: number; over: 'moving' | 'total' }[] {
+  const { leash } = input;
+  for (const [name, n] of [['maxTotalUsd', leash.maxTotalUsd], ['maxMovingUsd', leash.maxMovingUsd], ['minMoveUsd', input.minMoveUsd]] as const) {
+    if (!Number.isFinite(n) || n < 0) throw new Error(`${name} must be zero or more: ${n}`);
+  }
+  const rank = (g: string | undefined): number => (g === undefined ? 0 : 'DCBA'.indexOf(g) + 1);
+  const left = input.placements.map((p) => {
+    if (!Number.isFinite(p.usd) || p.usd < 0) throw new Error(`the value placed in ${p.venueId} is not a dollar amount: ${p.usd}`);
+    return { ...p };
+  });
+  const order = left.filter((p) => !p.fixed).sort((a, b) => rank(a.grade) - rank(b.grade) || b.usd - a.usd || a.venueId.localeCompare(b.venueId));
+  const out = new Map<string, { outUsd: number; over: 'moving' | 'total' }>();
+  const trim = (over: 'moving' | 'total', cap: number, counts: (p: (typeof left)[number]) => boolean): void => {
+    let excess = left.filter(counts).reduce((sum, p) => sum + p.usd, 0) - cap;
+    if (excess < input.minMoveUsd) return;
+    for (const p of order) {
+      if (!(excess > 0)) break;
+      if (!counts(p) || !(p.usd > 0)) continue;
+      const take = Math.min(p.usd, excess);
+      p.usd -= take;
+      excess -= take;
+      out.set(p.venueId, { outUsd: (out.get(p.venueId)?.outUsd ?? 0) + take, over: out.get(p.venueId)?.over ?? over });
+    }
+  };
+  trim('moving', leash.maxMovingUsd, (p) => p.moving);
+  trim('total', leash.maxTotalUsd, () => true);
+  return [...out].map(([venueId, o]) => ({ venueId, ...o }));
 }
 
 // ---------- log slow ----------

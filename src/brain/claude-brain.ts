@@ -7,6 +7,20 @@
 // The child has no tools: it can only return one answer in a fixed shape. That answer is checked here
 // before it becomes a decision, and anything that goes wrong on the way (no answer, a late answer, a usage
 // limit, an answer that fails a check) ends in a labelled rule decision that changes nothing.
+//
+// One exception, by the owner's ruling: a deep review first tries once with two read-only tools, web fetch
+// (to a short list of hosts) and web search (see lookups.ts). Every lookup it makes is recorded and travels
+// with its answer. If that try fails in any way, the review is asked again without tools, as before, inside
+// the same time limit. The quick check never gets a tool.
+//
+// Which hosts, and whether web search: the leash of the very records being judged says (src/leash/tools.ts),
+// read again at every review. The setting can switch the review's lookups off; it cannot add one. A brain
+// built for a ghost run (ghostBrainFromVersion) may add a candidate's own tools on top. That brain answers
+// only into a ghost run, where no money moves; the live agent never builds one.
+//
+// By the owner's decision, an answer from the try with lookups stands as it is given, a RE-ENTER included:
+// no second review is asked to confirm it. It passes the same answer check as any other answer, and code
+// still holds every entry to the grade, the leash and the rest of its guards.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,12 +33,14 @@ import {
   type VersionedDecision,
 } from '../heir/version.js';
 import { isLater } from '../leash/value.js';
-import type { Brain, DecisionInput, PositionState } from '../types.js';
+import type { Brain, DecisionInput, Lookup, PositionState } from '../types.js';
 import { type FailureCause, ruleDecision } from './fallback.js';
+import { lookupGrant } from '../leash/tools.js';
+import { ANSWER_TOOL, grantIsEmpty, lookupFault, lookupFlags, type LookupGrant, MAX_LOOKUPS } from './lookups.js';
 import { type JudgementInput, type Mode, renderPrompt, venuesInPlay, venuesWithOpenQuestion } from './prompt.js';
 import { type Runner, readStream, spawnRunner, type StreamReport } from './runner.js';
 import { answerListSchema } from './schema.js';
-import { type BrainSettings, DEFAULT_SETTINGS, EFFORT } from './settings.js';
+import { type BrainSettings, DEFAULT_SETTINGS, EFFORT, lookupBudgetMs } from './settings.js';
 import { checkAnswers } from './validate.js';
 import { type AskPlan, answerValue, planAsk } from './value.js';
 
@@ -63,7 +79,17 @@ export interface BrainTrace {
   childKeySource: string;
   toolCalls: string[];
   model: string; // the model the child resolved
-  costUsd: number;
+  costUsd: number; // every start of the child added up, the try with lookups included
+  /**
+   * Every lookup the model made in this call, in order (a try with lookups that was dropped included).
+   * `lookupsUsed` says whether the answer that stands came from the try that made them.
+   */
+  lookups: Lookup[];
+  lookupsUsed: boolean;
+  lookupProblem?: string; // why the try with lookups was dropped and the model asked again without them
+  toolsRefused: string[]; // entries of the leash's (or a candidate's) tool list that are no tool, each with why; they gave nothing
+  toolsTried: string[]; // a ghost run only: the candidate's own tools this review had beyond the leash
+  readerModels: string[]; // the small models the CLI used to read fetched pages; they never wrote a word of the answer
   asked: string; // the model this call was made for
   /**
    * What came back for each venue, in the model's own words, before code changed anything; `refused` says why
@@ -93,10 +119,18 @@ export interface BrainOptions {
   onTrace?: (trace: BrainTrace) => void;
   /** How long a question stays open in the market, as the market will really run it. Default: one hour. */
   marketWindowMs?: number;
+  /** The clock that says whether the records are from the present (lookups are for the present only). Default: the system's. */
+  now?: () => Date;
 }
 
-// The one tool the child may report: the channel the CLI itself uses to hand back the structured answer.
-const ANSWER_TOOL = 'StructuredOutput';
+// Without lookups the child may report one tool only: ANSWER_TOOL, the channel the CLI itself uses to hand
+// back the structured answer.
+// Faults a second start of the child would only repeat: the try with lookups is not followed by another.
+const NO_SECOND_TRY: readonly FailureCause[] = ['not-logged-in', 'usage-limit', 'spawn-failed'];
+// Records count as the present when their time is within half an hour of the clock: a round's review starts
+// minutes after the round's own time.
+const PRESENT_MS = 30 * 60 * 1000;
+const aboutNow = (at: string, now: number): boolean => Math.abs(now - Date.parse(at)) <= PRESENT_MS;
 const MARKET_OPEN_MS = 60 * 60 * 1000; // a question stays open one hour unless the agent says otherwise
 const HALF_BPS = 5000; // while a market runs, exactly half is out
 /** The fixed words of an unsure call, with the market's real window in them. */
@@ -137,6 +171,15 @@ export function brainFromVersion(version: BrainVersion, opts: BrainOptions = {})
   return new ClaudeBrain(version, opts);
 }
 
+/**
+ * The same Brain for a candidate's ghost run, with the candidate's own tools for the deep review added to
+ * what the leash gives. Only a ghost run may be handed this: its answers go on the log as ghost calls and
+ * move no money. The entries are read like a leash's: one that is no tool is refused and gives nothing.
+ */
+export function ghostBrainFromVersion(version: BrainVersion, opts: BrainOptions = {}, trialTools: readonly string[] = []): ClaudeBrain {
+  return new ClaudeBrain(version, opts, [...trialTools]);
+}
+
 export class ClaudeBrain implements Brain {
   readonly version: BrainVersion;
   readonly settings: BrainSettings;
@@ -145,7 +188,12 @@ export class ClaudeBrain implements Brain {
   private readonly opts: BrainOptions;
 
   /** Use `brainFromVersion`. */
-  constructor(version: BrainVersion, opts: BrainOptions = {}) {
+  constructor(
+    version: BrainVersion,
+    opts: BrainOptions = {},
+    /** A ghost run only: the candidate's own tools for the deep review, beyond the leash. Empty for the live brain. */
+    readonly trialTools: readonly string[] = [],
+  ) {
     // The parts are read once and the fingerprints worked out again from them, so what this brain runs is
     // exactly what its stamp names, whatever object it was handed.
     const problems = [...checkTemplate(version.promptTemplate), ...checkThresholds(version.thresholds)];
@@ -188,6 +236,11 @@ export class ClaudeBrain implements Brain {
       toolCalls: [],
       model: '',
       costUsd: 0,
+      lookups: [],
+      lookupsUsed: false,
+      toolsRefused: [],
+      toolsTried: [],
+      readerModels: [],
       asked: this.modelFor(mode),
       answers: [],
     };
@@ -210,6 +263,13 @@ export class ClaudeBrain implements Brain {
         };
       }
     }
+    // Lookups of a try that was dropped informed no word of this answer. They were still made in this call,
+    // so they travel with it under their own name, and a reader of the log sees them too.
+    if (!trace.lookupsUsed && trace.lookups.length > 0) {
+      const dropped = trace.lookups.slice(0, MAX_LOOKUPS);
+      decision.lookupsDropped = dropped;
+      for (const d of decision.perVenue ?? []) d.lookupsDropped = dropped;
+    }
     trace.seconds = (Date.now() - started) / 1000;
     try {
       this.opts.onTrace?.(trace);
@@ -223,15 +283,82 @@ export class ClaudeBrain implements Brain {
     // The answer is checked against the records the model was shown, so they are copied before the child
     // starts: a record the caller adds while the child runs is not one the model may cite.
     const input = snapshot(given);
-    const prompt = renderPrompt(this.version, mode, input);
     const schema = JSON.stringify(answerListSchema(venuesInPlay(input)));
     const model = this.modelFor(mode);
     const timeoutMs = mode === 'screen' ? this.settings.screenTimeoutMs : this.settings.reviewTimeoutMs;
-    const flags = [
+    const deadline = Date.now() + timeoutMs;
+
+    // The deep review's one try with lookups. It gets a part of the review's time; whatever goes wrong in it
+    // (a slow page, a refused fetch the model would not let go of, a tool it must not have, an answer that
+    // fails the check), the review is asked again below without tools, on the time that is left.
+    // What this review may look up: the leash's list for the deep review, read now, entry by entry. The
+    // setting can only take it away.
+    let grant: LookupGrant | undefined;
+    if (mode === 'review' && this.settings.lookups.review) {
+      const read = lookupGrant(input.leash, 'review', this.trialTools);
+      trace.toolsRefused = read.refused;
+      trace.toolsTried = read.tried;
+      if (!grantIsEmpty(read.grant)) grant = read.grant;
+      else trace.lookupProblem = 'not tried: the leash gives the deep review no tool';
+    }
+    if (grant && !aboutNow(input.now, (this.opts.now?.() ?? new Date()).getTime())) {
+      // A lookup shows the web as it is today. Records from another time (a replay of a past incident, a
+      // trial on old data) are judged on the records alone, or the answer would know what came after.
+      trace.lookupProblem = 'not tried: the records are not from the present, and a lookup would show a later time';
+    } else if (grant) {
+      const flags = this.flagsFor(mode, model, grant);
+      trace.flags = [...flags, '<schema>'];
+      trace.attempts += 1;
+      try {
+        const prompt = renderPrompt(this.version, mode, input, undefined, { lookups: grant });
+        const report = await this.runOnce([...flags, schema], prompt.text, lookupBudgetMs(timeoutMs, this.settings.lookupTimeoutMs), trace, model, grant);
+        const decision = this.decisionFrom(report, input, mode, model, trace);
+        // The lookups travel with every word of this answer: a reader of a call sees what the model looked at.
+        const made = trace.lookups.slice();
+        if (made.length > 0) for (const d of decision.perVenue ?? [decision]) d.lookups = made;
+        trace.lookupsUsed = true;
+        return made.length > 0 ? { ...decision, lookups: made } : decision;
+      } catch (e) {
+        if (!(e instanceof Failed) || NO_SECOND_TRY.includes(e.cause)) throw e;
+        trace.lookupProblem = `${e.cause}: ${e.detail}`.slice(0, 500);
+        // What the dropped try said is not the answer on record; the next try's is.
+        trace.answers = [];
+        delete trace.needsDeepReview;
+        delete trace.detail;
+      }
+    }
+
+    return this.askWithoutTools(mode, input, schema, model, deadline, trace);
+  }
+
+  /** The answer without tools, as every check was asked before lookups: on the time left, checked like any answer. */
+  private async askWithoutTools(mode: Mode, input: JudgementInput, schema: string, model: string, deadline: number, trace: BrainTrace): Promise<BrainDecision> {
+    const prompt = renderPrompt(this.version, mode, input);
+    const flags = this.flagsFor(mode, model, undefined);
+    trace.flags = [...flags, '<schema>'];
+    let report: StreamReport | undefined;
+    // One more try only when the provider declined the request, which is known to happen at random.
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Failed('timeout', 'no time left for another try');
+      trace.attempts += 1;
+      try {
+        report = await this.runOnce([...flags, schema], prompt.text, left, trace, model, undefined);
+        break;
+      } catch (e) {
+        if (!(e instanceof Failed && e.cause === 'refused' && attempt === 1)) throw e;
+      }
+    }
+    if (!report?.result || !report.init) throw new Failed('cli-error', 'no report');
+    return this.decisionFrom(report, input, mode, model, trace);
+  }
+
+  /** The child's arguments, without the schema's text. With a grant, its read-only tools replace the empty tool list. */
+  private flagsFor(mode: Mode, model: string, lookups: LookupGrant | undefined): string[] {
+    return [
       '-p',
       '--safe-mode',
-      '--tools',
-      '',
+      ...(lookups ? lookupFlags(lookups) : ['--tools', '']),
       '--strict-mcp-config',
       '--setting-sources',
       '',
@@ -246,24 +373,11 @@ export class ClaudeBrain implements Brain {
       '--verbose',
       '--json-schema',
     ];
-    trace.flags = [...flags, '<schema>'];
+  }
 
-    const deadline = Date.now() + timeoutMs;
-    let report: StreamReport | undefined;
-    // One more try only when the provider declined the request, which is known to happen at random.
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      trace.attempts = attempt;
-      const left = deadline - Date.now();
-      if (left <= 0) throw new Failed('timeout', 'no time left for another try');
-      try {
-        report = await this.runOnce([...flags, schema], prompt.text, left, trace, model);
-        break;
-      } catch (e) {
-        if (!(e instanceof Failed && e.cause === 'refused' && attempt === 1)) throw e;
-      }
-    }
-    if (!report?.result || !report.init) throw new Failed('cli-error', 'no report');
-
+  /** Checks the answer a clean run carried and turns it into decisions. Throws the reason it cannot be used. */
+  private decisionFrom(report: StreamReport, input: JudgementInput, mode: Mode, model: string, trace: BrainTrace): BrainDecision {
+    if (!report.result) throw new Failed('cli-error', 'no report');
     trace.answers = rawAnswers(report.result.structured);
     const checked = checkAnswers(report.result.structured, input);
     if (!checked.ok) {
@@ -311,7 +425,7 @@ export class ClaudeBrain implements Brain {
   }
 
   /** Starts the child once and returns its report, or throws the reason it cannot be used. */
-  private async runOnce(args: string[], stdin: string, timeoutMs: number, trace: BrainTrace, wanted: string): Promise<StreamReport> {
+  private async runOnce(args: string[], stdin: string, timeoutMs: number, trace: BrainTrace, wanted: string, lookups: LookupGrant | undefined): Promise<StreamReport> {
     const dir = mkdtempSync(join(tmpdir(), 'stakeout-brain-'));
     try {
       const cwd = join(dir, 'cwd');
@@ -319,11 +433,15 @@ export class ClaudeBrain implements Brain {
       const env = this.childEnv(dir);
       trace.envNames = Object.keys(env).sort();
       const run = await this.runner({ bin: this.settings.bin, args, stdin, env, cwd, timeoutMs });
+      // Read first, whatever became of the run: a lookup made by a child that was then stopped for running
+      // late was still made, and stays on record.
+      const report = readStream(run.stdout ?? '');
+      const madeAt = new Date().toISOString();
+      trace.lookups.push(...report.lookups.map((l) => ({ ...l, at: l.at || madeAt })));
       if (run.spawnError) throw new Failed('spawn-failed', run.spawnError);
       if (run.timedOut) throw new Failed('timeout', `no answer within ${Math.round(timeoutMs / 1000)} s`);
       if (run.tooMuchOutput) throw new Failed('cli-error', 'the child was stopped for writing too much');
 
-      const report = readStream(run.stdout);
       trace.childTools = report.init?.tools ?? [];
       trace.childServers = report.init?.mcpServers ?? [];
       trace.childCommands = report.init?.slashCommands ?? [];
@@ -333,7 +451,7 @@ export class ClaudeBrain implements Brain {
       trace.childKeySource = report.init?.apiKeySource ?? '';
       trace.toolCalls = report.toolCalls;
       trace.model = report.init?.model ?? '';
-      trace.costUsd = report.result?.costUsd ?? 0;
+      trace.costUsd += report.result?.costUsd ?? 0;
 
       const r = report.result;
       if (!r) throw new Failed(REFUSED.test(run.stderr) ? 'refused' : 'cli-error', `no result event, exit code ${run.exitCode}`);
@@ -349,11 +467,18 @@ export class ClaudeBrain implements Brain {
       if (report.conflict) throw new Failed('cli-error', `the CLI's output contradicts itself: ${report.conflict}`);
       // The child must be in its no-tools shape, and must say so itself.
       if (!report.init) throw new Failed('tools-present', 'the child never reported its tools');
-      const extraTools = report.init.tools.filter((t) => t !== ANSWER_TOOL);
-      if (extraTools.length) throw new Failed('tools-present', `the child has tools: ${extraTools.join(', ')}`);
-      if (report.init.mcpServers.length) throw new Failed('tools-present', 'the child has a tool server');
-      const extraCalls = report.toolCalls.filter((t) => t !== ANSWER_TOOL);
-      if (extraCalls.length) throw new Failed('tools-present', `the model called: ${extraCalls.join(', ')}`);
+      if (lookups) {
+        // The try with lookups: web fetch and web search and nothing else, every fetch inside the allowed
+        // hosts or refused, no more lookups than the limit, one answer.
+        const fault = lookupFault(report, lookups);
+        if (fault) throw new Failed('tools-present', fault);
+      } else {
+        const extraTools = report.init.tools.filter((t) => t !== ANSWER_TOOL);
+        if (extraTools.length) throw new Failed('tools-present', `the child has tools: ${extraTools.join(', ')}`);
+        if (report.init.mcpServers.length) throw new Failed('tools-present', 'the child has a tool server');
+        const extraCalls = report.toolCalls.filter((t) => t !== ANSWER_TOOL);
+        if (extraCalls.length) throw new Failed('tools-present', `the model called: ${extraCalls.join(', ')}`);
+      }
       // Nothing of a user's settings may have loaded: no command, no skill, no plugin beyond the CLI's own.
       const custom = [
         ...report.init.slashCommands.map((n) => `command ${n}`),
@@ -363,7 +488,18 @@ export class ClaudeBrain implements Brain {
       if (custom.length) throw new Failed('settings-present', `the child loaded: ${custom.join(', ')}`);
       // Only the model this call was made for counts: the child must have resolved exactly that name, and no
       // other model may have produced tokens (a fallback model can answer in silence).
-      if (baseModel(report.init.model) !== wanted || r.models.some((m) => baseModel(m) !== wanted)) {
+      const others = r.models.filter((m) => baseModel(m) !== wanted);
+      if (baseModel(report.init.model) !== wanted) throw new Failed('other-model', "a model other than the version's own produced the answer");
+      if (lookups) {
+        // The CLI reads a fetched page with a small model of its own and hands the main model a summary, so
+        // a second model may be on the bill. It may not have written a turn: every turn names its author,
+        // and each must be the model this call was made for. With no lookup made, no second model is explained.
+        const strangers = report.authors.filter((m) => baseModel(m) !== wanted);
+        if (report.authors.length === 0 || strangers.length > 0 || (others.length > 0 && report.lookups.length === 0)) {
+          throw new Failed('other-model', "a model other than the version's own produced the answer");
+        }
+        trace.readerModels = others;
+      } else if (others.length > 0) {
         throw new Failed('other-model', "a model other than the version's own produced the answer");
       }
       if (r.structured === undefined || r.structured === null) throw new Failed('no-answer', 'the result carries no structured answer');

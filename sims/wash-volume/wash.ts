@@ -28,6 +28,7 @@ const a = parseArgs({
   accounts: 'value', // wash accounts to use (default: every wash trader deployed)
   every: 'value', // time between two wash swaps (default 180s: ten buy-and-sell pairs in the default hour)
   'size-hbar': 'value', // HBAR in each wash buy (default 3)
+  'buy-slack-pct': 'value', // where the venue's quoter cannot quote a buy: how far under the pool's price its minimum sits (default 2)
   duration: 'value', // how long the washing runs (default 60m)
   ending: 'value', // none | pull | dump (default none)
   'ending-after': 'value', // when the ending runs, from the start of the washing (default: when the washing stops)
@@ -42,6 +43,7 @@ const quietSize = Number(text('quiet-size-hbar', '1'));
 const every = duration(text('every', '180s'));
 const washFor = duration(text('duration', '60m'));
 const sizeHbar = Number(text('size-hbar', '3'));
+const buySlackPct = Number(text('buy-slack-pct', '2'));
 const ending = text('ending', 'none');
 const endingAfter = a['ending-after'] ? duration(String(a['ending-after'])) : washFor;
 const dumpShare = Number(text('dump-share', '0.5'));
@@ -51,6 +53,7 @@ if (!(every > 0 && washFor > 0)) throw new Error('--every and --duration must be
 if (!(Number.isInteger(quietTrades) && quietTrades >= 0)) throw new Error('--quiet-trades must be a whole number, 0 or more');
 if (!(quietSize > 0)) throw new Error('--quiet-size-hbar must be above 0');
 if (!(sizeHbar > 0 && sizeHbar <= 100)) throw new Error('--size-hbar must be above 0 and at most 100');
+if (!(buySlackPct > 0 && buySlackPct <= 50)) throw new Error('--buy-slack-pct must be above 0 and at most 50');
 if (!(dumpShare > 0 && dumpShare <= 1)) throw new Error('--dump-share must be above 0 and at most 1');
 
 const d = readDeployments();
@@ -104,7 +107,34 @@ async function checkBalances(): Promise<void> {
   }
 }
 
-// A buy of --size-hbar must be one the adapter can plan in this pool now; a live run refuses one it cannot.
+type Swap = Extract<Action, { kind: 'swap' }>;
+
+/**
+ * A buy of the pool's token with HBAR. The adapter takes a swap's minimum from the venue's quoter, and that
+ * quoter can only quote a swap whose output token it is associated with. The venue associates tokens with it
+ * by hand, so it cannot quote a buy of a token made for this run (it reverts TOKEN_NOT_ASSOCIATED_TO_ACCOUNT);
+ * a sale for HBAR it quotes as usual. Where the quoter cannot quote, the minimum is worked out from the pool's
+ * own price instead: what the HBAR is worth there after the pool's fee, less --buy-slack-pct for the buy's own
+ * effect on the price. The swap itself goes through the adapter either way.
+ */
+async function planBuy(ad: SaucerV2Adapter, amount: bigint): Promise<{ action: Swap; from: 'the quoter' | "the pool's price" }> {
+  try {
+    return { action: await ad.planSwap({ token: 'HBAR', amount }), from: 'the quoter' };
+  } catch (err) {
+    const give = ad.pool.indexOf('HBAR');
+    if (give === -1) throw err;
+    const q = await ad.poolQuote();
+    const atPrice = (spotOut(q, 'HBAR', amount) * BigInt(1_000_000 - q.feePips)) / 1_000_000n;
+    const min = (atPrice * BigInt(Math.round((100 - buySlackPct) * 100))) / 10_000n;
+    if (min <= 0n) throw err;
+    return {
+      action: { kind: 'swap', venueId: ad.ref.id, give: { token: ad.pool.tokens[give as 0 | 1].label, amount }, min: { token: ad.pool.tokens[give === 0 ? 1 : 0].label, amount: min } },
+      from: "the pool's price",
+    };
+  }
+}
+
+// A buy of --size-hbar must be one that can be planned in this pool now; a live run refuses one that cannot.
 let reader: SaucerV2Adapter | undefined;
 let sizeRefused: string | undefined;
 if (pool) {
@@ -115,19 +145,21 @@ if (pool) {
     console.log(`  the pool's dollar worth could not be read: ${err instanceof Error ? err.message : String(err)}`);
   }
   const amount = hbarUnits(sizeHbar);
-  let act: Awaited<ReturnType<SaucerV2Adapter['planSwap']>> | undefined;
+  let buy: Awaited<ReturnType<typeof planBuy>> | undefined;
   try {
-    act = await reader.planSwap({ token: 'HBAR', amount });
+    buy = await planBuy(reader, amount);
   } catch (err) {
     sizeRefused = err instanceof Error ? err.message : String(err);
   }
-  if (act) {
+  if (buy?.from === 'the quoter') {
     // The adapter does not refuse a swap for its size, so its effect on the price is shown here.
     const q = await reader.poolQuote();
     const atPrice = (spotOut(q, 'HBAR', amount) * BigInt(1_000_000 - q.feePips)) / 1_000_000n;
     const quoted = await reader.pool.quoteSwap(reader.pool.indexOf('HBAR') as 0 | 1, amount);
     const short = atPrice > 0n ? Number(((atPrice - quoted) * 1_000_000n) / atPrice) / 10_000 : 0;
-    console.log(`  a ${sizeHbar} HBAR buy now gets ${Number(quoted) / 1e6} tokens (at least ${Number(act.min.amount) / 1e6}), ${short.toFixed(2)}% under the pool's price after its fee`);
+    console.log(`  a ${sizeHbar} HBAR buy now gets ${Number(quoted) / 1e6} tokens (at least ${Number(buy.action.min.amount) / 1e6}), ${short.toFixed(2)}% under the pool's price after its fee`);
+  } else if (buy) {
+    console.log(`  the venue's quoter cannot quote a buy of this token, so a buy's minimum comes from the pool's price: a ${sizeHbar} HBAR buy must get at least ${Number(buy.action.min.amount) / 1e6} tokens (${buySlackPct}% under the pool's price after its fee). A buy that moves the price further than that fails: keep --size-hbar small against the pool, or raise --buy-slack-pct`);
   }
 }
 await checkBalances();
@@ -138,10 +170,10 @@ if (dryRun) {
     let q = quotes.get(hbar);
     if (q === undefined) {
       try {
-        const act = await reader!.planSwap({ token: 'HBAR', amount: hbarUnits(hbar) });
-        q = `${hbar} HBAR -> at least ${Number(act.min.amount) / 1e6} tokens`;
+        const { action, from } = await planBuy(reader!, hbarUnits(hbar));
+        q = `${hbar} HBAR -> at least ${Number(action.min.amount) / 1e6} tokens (minimum from ${from})`;
       } catch (err) {
-        q = `${hbar} HBAR: the adapter cannot plan this buy (${err instanceof Error ? err.message : String(err)})`;
+        q = `${hbar} HBAR: this buy cannot be planned (${err instanceof Error ? err.message : String(err)})`;
       }
       quotes.set(hbar, q);
     }
@@ -154,10 +186,10 @@ if (dryRun) {
     console.log(`  ${String(steps.indexOf(s)).padStart(3)} +${(s.atMs / 1000).toFixed(0).padStart(5)} s  ${s.role.padEnd(8)} trader ${s.trader}  ${s.what.padEnd(4)} ${what}`);
   }
   if (!pool) console.log('quotes and balances need a deployed pool: run deploy.ts first');
-  if (sizeRefused) console.log(`--size-hbar ${sizeHbar} is one the adapter cannot plan in this pool now (${sizeRefused}); a live run with it is refused`);
+  if (sizeRefused) console.log(`--size-hbar ${sizeHbar} is one that cannot be planned in this pool now (${sizeRefused}); a live run with it is refused`);
   console.log('dry run: no key was read and nothing was sent');
 } else {
-  if (sizeRefused) throw new Error(`the adapter cannot plan a ${sizeHbar} HBAR buy in ${pool!.venue} now (${sizeRefused}), so --size-hbar ${sizeHbar} is refused. Nothing was read or sent.`);
+  if (sizeRefused) throw new Error(`a ${sizeHbar} HBAR buy cannot be planned in ${pool!.venue} now (${sizeRefused}), so --size-hbar ${sizeHbar} is refused. Nothing was read or sent.`);
   await live();
 }
 
@@ -198,7 +230,7 @@ const run: Run = {
   quietStartsAt: startIso,
   washStartsAt: iso(washStartMs),
   washStopsAt: iso(washStopMs),
-  settings: { quiet: text('quiet', '60m'), quietTrades, quietSizeHbar: quietSize, every: text('every', '180s'), sizeHbar, duration: text('duration', '60m'), pairs, seed },
+  settings: { quiet: text('quiet', '60m'), quietTrades, quietSizeHbar: quietSize, every: text('every', '180s'), sizeHbar, buySlackPct, duration: text('duration', '60m'), pairs, seed },
   ordinaryAccount: accountOf(ordinary!),
   washAccounts: washNs.map(accountOf),
   ending: endingAtMs === undefined ? { kind: 'none' } : { kind: ending, at: iso(endingAtMs), ...(ending === 'dump' ? { dumpShare } : {}) },
@@ -223,10 +255,10 @@ for (let i = 0; i < steps.length; i++) {
   try {
     const ad = await adapter(s.trader);
     let action: Action;
-    if (s.what === 'buy') action = await ad.planSwap({ token: 'HBAR', amount: hbarUnits(s.hbar!) });
+    if (s.what === 'buy') action = (await planBuy(ad, hbarUnits(s.hbar!))).action;
     else if (s.what === 'sell') {
-      // An ordinary sale: the tokens that s.hbar would buy at the pool's own quote now.
-      const amount = s.pairOf !== undefined ? (bought.get(s.pairOf) ?? 0n) : (await ad.planSwap({ token: 'HBAR', amount: hbarUnits(s.hbar!) })).min.amount;
+      // An ordinary sale: the tokens that s.hbar would buy in the pool now.
+      const amount = s.pairOf !== undefined ? (bought.get(s.pairOf) ?? 0n) : (await planBuy(ad, hbarUnits(s.hbar!))).action.min.amount;
       if (amount <= 0n) throw new Error('nothing to sell: the buy it pairs with did not go through');
       action = await ad.planSwap({ token, amount });
     } else if (s.what === 'pull') action = await ad.planExit(dep.deployer.account, 10_000);

@@ -19,17 +19,21 @@ import { callSteps, hbarNeeded, hbarSpent, hbarText, leaveSteps, roundTripUsd, t
 import { PlanRefused, planEnter, planEntry, planExit, planFullExit, planStopSales, usdcAmount } from '../actions/plan.js';
 import { allocate, type Allocation } from '../allocator/allocate.js';
 import { brainFromVersion, type BrainDecision, type BrainTrace } from '../brain/claude-brain.js';
+import { lookupWords } from '../brain/lookups.js';
+import { LOOKUPS_MAX } from '../log/schema.js';
 import { type JudgementInput, type PlacementView, venuesInPlay as venuesInPlayOf } from '../brain/prompt.js';
 import { loadActiveJudgement } from '../heir/active.js';
 import { makeGuard } from '../leash/guard.js';
-import { ranStepsOf, readNetworkHbarUsd, unfinishedActionLines } from '../log/book-lines.js';
+import type { VenueStateWithDecimals } from '../leash/value.js';
+import { ranStepsOf, readNetworkHbarUsd, unfinishedActionLines, type BookableReceipt } from '../log/book-lines.js';
+import { consensusToIso } from '../log/time.js';
 import { isLogSlow, type LateOutcome } from '../log/errors.js';
 import type { GovernanceState } from '../log/governance.js';
 import { readGovernance } from '../log/standing.js';
 import { collectFacts, watchTargetFor } from '../profile/collect.js';
 import { scoreVenue } from '../profile/score.js';
 import { forMoney, steadyFromLetter, steadyGrade, type SteadyGrade } from '../profile/steady.js';
-import { floorRule, logSlowRule, plainRules } from '../rules/plain.js';
+import { capsRule, floorRule, logSlowRule, plainRules } from '../rules/plain.js';
 import type {
   Action,
   ActionReceipt,
@@ -55,15 +59,15 @@ import { SaucerV2Adapter } from '../venues/saucer-v2-adapter.js';
 import { TokenHoldingAdapter } from '../venues/token-holding-adapter.js';
 import type { PoolQuote } from '../rules/sale.js';
 import { TxFailed, VenueRefused } from '../venues/ports.js';
-import { allWatchers, nextWindow, runWatchers, SeenSignals, type OwnMove, type PoolLookMemory, type PriceMemory, type SupplyMemory, type WatchTarget } from '../watch/index.js';
+import { allWatchers, nextWindow, runWatchers, SeenSignals, type ActivityMemory, type OwnMove, type PoolLookMemory, type PriceMemory, type SupplyMemory, type WatchTarget } from '../watch/index.js';
 import { isDollarToken } from '../watch/registry.js';
 import { answerNote, answerRecords, answersFile, appendAnswers } from './answers.js';
 import { drillProfile, loadDrill, unwaivedBlocking, type Drill } from './drill.js';
 import { HeirFlow } from './heir-flow.js';
 import { KeyLock, lockFile } from './lock.js';
-import { emptyState, readBaselinesChecked, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState, type WatchBaselines } from './local.js';
+import { emptyState, readBaselinesChecked, readState, readSteadyFile, writeState, writeSteadyFile, type LocalState, type SendMark, type WatchBaselines } from './local.js';
 import { MarketFlow } from './market-flow.js';
-import { movedMoney, type MirrorTxRow } from './money-tx.js';
+import { chainEffect, movedMoney, txKey, type MirrorTxRow } from './money-tx.js';
 import type { Parts } from './parts.js';
 import { LogRecord } from './record.js';
 import { Upkeep } from './upkeep.js';
@@ -199,6 +203,8 @@ export class Agent {
   }
 
   private keyLock: KeyLock | null = null;
+  // Set for the round while the policy fingerprint on the log is missing or differs: nothing goes in.
+  private policyBar: string | null = null;
   // Entries made in this round, at the room each was given: they count against the caps of the next.
   private enteredThisRound: { venueId: string; usd: number }[] = [];
 
@@ -261,6 +267,7 @@ export class Agent {
     const at = this.parts.now().toISOString();
     this.report = { at, drill: false, leash: null, profiles: [], entryChecks: [], allocation: null, capitalUsd: 0, positions: [], signals: [], said: [], moved: [], wouldDo: [], modelCalls: 0, notes: [] };
     this.enteredThisRound = [];
+    this.askedAgain.clear();
     this.drill = loadDrill(this.parts.network, this.parts.drillFile);
     if (this.drill) {
       this.report.drill = true;
@@ -278,8 +285,15 @@ export class Agent {
     this.report.positions = s.positions;
 
     await this.publishGrades(s);
-    await this.upkeep.keepScore(s);
-    let watchOnly = false;
+    // The price series only keeps score. A problem with its file (a full disk, a file that cannot be read) must
+    // not stop the leash cuts, the loss stop and the exits that follow.
+    try {
+      await this.upkeep.keepScore(s);
+    } catch (err) {
+      this.note(`the price series could not be kept this round (${err instanceof Error ? err.message : String(err)}); the round goes on`);
+    }
+    let policyOff = false;
+    this.policyBar = null;
 
     if (!s.leash) {
       this.note('no leash is in force: watching and publishing only, nothing moves');
@@ -289,29 +303,41 @@ export class Agent {
       this.report.leash = { version: s.leash.version, exitOnly: s.leash.exitOnly, via: s.leashVia };
       this.report.allocation = allocate({ leash: s.leash, profiles: s.profiles, positions: s.positions, capitalUsd: s.capitalUsd });
       this.report.entryChecks = this.entryChecks(s, this.report.allocation);
-      // A send whose fate is unknown holds every money move, the plain rules' included, until it is known.
-      // A policy on the log other than the one the agent runs under: the agent only watches.
+      // Exits always run. A policy on the log other than the one the agent runs under, or none, blocks
+      // entries only: the plain rules, the loss stop, the owner's exit-only order and the model's LEAVE and
+      // PARTIAL still take money out. Nothing goes in, and the agent asks for no more leash.
       const policyProblem = this.policyProblem(s);
-      if (policyProblem) this.note(`only watching: ${policyProblem}`);
-      watchOnly = policyProblem !== null;
-      if (!policyProblem && !(await this.checkUnsettled(s))) {
-        // A running market keeps the alarms its answer rests on every round, whatever else speaks first.
-        this.market.keepAlarms(s);
-        const ruled = await this.rulesFirst(s);
-        const closed = ruled ? false : await this.market.closeDue(s);
-        if (!ruled && !closed) {
+      policyOff = policyProblem !== null;
+      if (policyProblem) {
+        this.policyBar = 'the policy fingerprint on the log is missing or differs from the policy the agent runs under';
+        this.note(`entries are blocked, exits still run: ${policyProblem}`);
+      }
+      // A send whose fate is unknown: a position may still be left and fees collected. Every entry and
+      // every swap waits, the sale of what came out included, and so does a second send of the action in
+      // doubt on its own venue (see doubtRefusal).
+      const doubt = await this.checkUnsettled(s);
+      // A running market keeps the alarms its answer rests on every round, whatever else speaks first.
+      this.market.keepAlarms(s);
+      const ruled = await this.rulesFirst(s);
+      const closed = ruled ? false : await this.market.closeDue(s);
+      if (!ruled && !closed) {
+        // The model's LEAVE and PARTIAL still act while entries are blocked. With nothing placed it could
+        // only say RE-ENTER, which would not go through: it is not asked.
+        if ((policyOff || doubt) && !s.positions.some((p) => p.open)) {
+          this.note('nothing is placed and nothing may go in: the model is not asked');
+        } else {
           await this.judge(s, this.report.allocation);
           // The book at each STAY the model said, for the heir's record to score an hour on.
           if (this.has('heir')) this.upkeep.rememberStays(s);
         }
-        // A send of this round whose fate is unknown holds the market's own sends too.
-        if (this.state.unsettled) this.note('a send of this round may or may not have gone through: the market waits for the next round');
-        else await this.market.settle(s);
       }
-      // Under a policy other than the one on the log the agent only watches: it asks for no more leash.
-      if (this.has('leash-requests') && !watchOnly) await this.upkeep.leashRequests(s, this.report.allocation);
+      // A send whose fate is unknown holds the market's own sends too.
+      if (this.inDoubt()) this.note('a send may or may not have gone through: the market waits until that is known');
+      else await this.market.settle(s);
+      // Under a policy other than the one on the log the agent asks for no more leash.
+      if (this.has('leash-requests') && !policyOff) await this.upkeep.leashRequests(s, this.report.allocation);
     }
-    if (this.has('heir') && !watchOnly) await this.heir.tick(s);
+    if (this.has('heir') && !policyOff) await this.heir.tick(s);
     await this.upkeep.hourly(s);
 
     // The ids of this round's own log messages go to disk with the round, so their fees reach the books
@@ -359,6 +385,8 @@ export class Agent {
       const known = this.state.heldVenues.includes(p.venueId);
       if (p.open && !known) this.state.heldVenues.push(p.venueId);
       if (!p.open && known) this.state.heldVenues = this.state.heldVenues.filter((id) => id !== p.venueId);
+      // A position read closed starts the count of the model's exits asked for again there afresh.
+      if (!p.open && this.state.exitReasks?.[p.venueId] !== undefined) delete this.state.exitReasks[p.venueId];
     }
 
     const price = await hbarUsd(parts, read.states);
@@ -436,6 +464,7 @@ export class Agent {
           return state && watched ? [{ venue, state }] : [];
         }),
         priceMemory: this.priceMemory(),
+        activityMemory: this.activityMemory(),
       });
       if (this.baselineGap) {
         this.note(`the watchers that compare two looks (supply, pool liquidity, price) have no earlier look on record (${this.baselineGap}): this look only sets their baselines, so a change while the agent was stopped cannot show`);
@@ -542,6 +571,21 @@ export class Agent {
     };
   }
 
+  /** The swap-activity watcher's tally of each pool's last hour, kept in the state on disk like the other baselines. */
+  private activityMemory(): ActivityMemory {
+    const activity = (): NonNullable<WatchBaselines['activity']> => ((this.state.baselines ??= {}).activity ??= {});
+    return {
+      get: (pool) =>
+        this.stored(activity(), pool, 'swap activity', () => {
+          const t = activity()[pool]!;
+          if (typeof t.lastTs !== 'string' || typeof t.lastIndex !== 'number' || typeof t.minutes !== 'object' || t.minutes === null) throw new Error('not a tally');
+          for (const m of Object.values(t.minutes)) for (const v of [m.g0, m.g1, m.s0, m.s1]) BigInt(v); // a line that is not numbers throws here
+          return structuredClone(t);
+        }),
+      set: (pool, t) => void (activity()[pool] = structuredClone(t)),
+    };
+  }
+
   /** The price watcher's last look at each venue, kept in the state on disk like the other baselines. */
   private priceMemory(): PriceMemory {
     const prices = (): NonNullable<WatchBaselines['prices']> => ((this.state.baselines ??= {}).prices ??= {});
@@ -570,7 +614,7 @@ export class Agent {
       return { venueId, at, ...(pool ? { pool } : {}) };
     };
     const moves: OwnMove[] = [...this.record.receipts, ...(this.pendingReport?.receipts ?? []), ...this.movedHere].filter((r) => r.action !== 'collect').map((r) => move(r.venueId, r.consensusAt));
-    if (this.state.unsettled) moves.push(move(this.state.unsettled.venueId, this.state.unsettled.since));
+    for (const m of this.marks()) moves.push(move(m.venueId, m.since));
     if (this.state.held) moves.push(move(this.state.held.venueId, this.state.held.since));
     return moves;
   }
@@ -628,16 +672,21 @@ export class Agent {
     let stopFired = false;
 
     // The loss stop covers the whole book: the placements, and the moving tokens held as capital (the HBAR
-    // that came out of positions). It runs once per arming: after it fired, the leash is exit-only and its
+    // that came out of positions). It runs once per arming: after it fired, the leash is one tier lower (exit-only on the lowest tier) and its
     // sale goes on round by round until no moving token is left as capital.
     const stopCause = `loss-stop:${this.upkeep.armed(s).since}`;
     const stopDone = this.state.snapBacks.includes(stopCause) || this.state.stopSale !== undefined;
-    if (!stopDone && (open.length > 0 || s.bookHbar > 0n)) {
+    // While a send's fate is unknown the book may be mismeasured, and a sale would wait anyway: the stop is
+    // then measured only when there is a placement it would leave.
+    if (!stopDone && (open.length > 0 || (s.bookHbar > 0n && !this.inDoubt()))) {
       const armed = this.upkeep.armed(s);
       const dollarTokens = [...new Set(s.refs.flatMap((r) => r.tokens))].filter((t) => t !== usdc && isDollarToken(parts.network, t));
+      // A start that is not above $0 sets no stop. The stop waits for a start, and the other rules still run.
+      const noStart = !(armed.startUsd > 0);
+      if (noStart && s.incomplete.length === 0 && leash.lossStopPct !== null) this.note(`the loss stop has no start above $0 (the book read $${s.capitalUsd.toFixed(2)}): it is not measured this round, and the other rules still run`);
       const fired = plainRules({
         // A book with a venue missing from it looks like a loss. The stop is measured on a whole book only.
-        leash: s.incomplete.length > 0 ? { ...leash, lossStopPct: null } : leash,
+        leash: s.incomplete.length > 0 || noStart ? { ...leash, lossStopPct: null } : leash,
         startUsd: armed.startUsd,
         bookUsd: s.capitalUsd,
         positions: s.positions,
@@ -647,6 +696,7 @@ export class Agent {
         pools: poolQuotes(s),
         idle: s.bookHbar > 0n ? [{ token: NATIVE, amount: s.bookHbar }] : [],
         evidence: open.map((p) => this.venueLink(s, p.venueId)),
+        ...(this.upkeep.stopThen(leash) ? { then: this.upkeep.stopThen(leash)! } : {}),
         rangeEvidence: Object.fromEntries(open.map((p) => [p.venueId, [this.venueLink(s, p.venueId)]])),
       });
       stopFired = fired.stopFired;
@@ -655,12 +705,13 @@ export class Agent {
       decisions.push(...(stopFired ? fired.decisions : fired.decisions.filter((d) => open.some((p) => p.venueId === d.venueId))));
     }
 
-    // A stop kept on disk (its sale under way) whose exit-only leash never reached the log, because the
-    // publish failed or the process stopped first: the stop still binds. The shorter leash is tried again,
-    // and every placement comes out as if it were in force.
+    // A stop kept on disk (its sale under way) under a leash that is not exit-only. Either the stop dropped the
+    // leash one tier, and nothing goes in until its sale is done; or its shorter leash never reached the log,
+    // because the publish failed or the process stopped first, and it is tried again. Either way the stop
+    // still binds: every placement comes out as if the leash were exit-only.
     const stopOwed = !stopFired && !leash.exitOnly && this.state.stopSale !== undefined && this.state.stopSale.since === this.upkeep.armed(s).since;
-    if (stopOwed) {
-      this.note('the loss stop fired and its exit-only leash is not on the log yet: publishing it again, and leaving every placement meanwhile');
+    if (stopOwed && !this.state.snapBacks.includes(stopCause)) {
+      this.note('the loss stop fired and its shorter leash is not on the log yet: publishing it again, and leaving every placement meanwhile');
       await this.upkeep.afterStop(s);
     }
     const exitOnly = leash.exitOnly || stopOwed;
@@ -731,6 +782,44 @@ export class Agent {
       }
     }
 
+    // Money above the leash's cap on moving money or on the total comes out. A leash that was cut (a drop of
+    // one tier) lowers these caps under money already placed, and the guard only refuses entries. A placement
+    // another rule spoke for this round is counted at what that rule leaves in it and is not trimmed again.
+    if (!exitOnly && !stopFired && open.length > 0) {
+      const spoken = new Map(decisions.map((d) => [d.venueId, d]));
+      const kept = (p: PositionState): number => {
+        const d = spoken.get(p.venueId);
+        if (!d) return p.valueUsd;
+        return d.word === 'LEAVE' ? 0 : d.word === 'PARTIAL' ? (p.valueUsd * (FULL - (d.fractionBps ?? FULL))) / FULL : p.valueUsd;
+      };
+      const gradeOf = (venueId: string): RiskProfile['grade'] | undefined => s.profiles.find((x) => x.venue.id === venueId)?.grade;
+      const trims = capsRule({
+        placements: open.map((p) => ({
+          venueId: p.venueId,
+          usd: kept(p),
+          ...(gradeOf(p.venueId) ? { grade: gradeOf(p.venueId)! } : {}),
+          moving: s.refs.find((r) => r.id === p.venueId)?.exposure !== 'steady',
+          fixed: spoken.has(p.venueId) || this.market.holds(p.venueId),
+        })),
+        leash,
+        minMoveUsd: this.parts.tune.minMoveUsd,
+      });
+      for (const t of trims) {
+        const p = open.find((x) => x.venueId === t.venueId)!;
+        const whole = t.outUsd >= p.valueUsd - 1e-9;
+        const capText = t.over === 'moving' ? `$${leash.maxMovingUsd.toFixed(2)} in placements whose value moves` : `$${leash.maxTotalUsd.toFixed(2)} in all`;
+        decisions.push({
+          venueId: p.venueId,
+          word: whole ? 'LEAVE' : 'PARTIAL',
+          ...(whole ? {} : { fractionBps: Math.min(FULL - 1, Math.max(1, Math.ceil((t.outUsd / p.valueUsd) * FULL))) }),
+          reason: `Plain rule (leash): the leash in force allows ${capText}, and more than that is placed. Taking $${t.outUsd.toFixed(2)} out of this venue${whole ? ', which is all of it' : ''}. This is the leash's cap, not a security alarm.`,
+          kind: 'allocation',
+          evidence: [this.venueLink(s, p.venueId)],
+          decidedBy: { by: 'rule', rule: 'leash' },
+        });
+      }
+    }
+
     if (stopFired) {
       // Kept on disk before anything moves: a stop interrupted half way finishes its sale after a restart, and
       // an exit that went ahead of a slow log still gets its sale in the next round.
@@ -756,6 +845,16 @@ export class Agent {
         kind: 'owner',
         evidence,
         decidedBy: { by: 'rule', rule: 'owner-order' },
+      };
+    }
+    if (!s.leash?.exitOnly && this.state.stopSale) {
+      return {
+        venueId,
+        word: 'LEAVE',
+        reason: "Plain rule (loss stop): the loss stop fired and its sale is under way. Every placement comes out, and nothing goes in until the sale is done. This is a price rule, not a security alarm.",
+        kind: 'price',
+        evidence,
+        decidedBy: { by: 'rule', rule: 'loss-stop' },
       };
     }
     if (this.state.snapBacks.includes(stopCause) || this.state.stopSale) {
@@ -803,6 +902,11 @@ export class Agent {
   private async stopSale(s: Situation): Promise<boolean> {
     const pending = this.state.stopSale;
     if (!pending || this.stopping) return false;
+    if (this.inDoubt()) {
+      // Selling what came out is a swap: it waits for the send in doubt, and stays on disk meanwhile.
+      this.note("the loss stop's sale waits: a send may or may not have gone through, and what came out is sold once that is known");
+      return false;
+    }
     if (s.incomplete.length > 0) {
       this.note("the loss stop's sale waits: the book is not whole this round");
       return false;
@@ -820,6 +924,7 @@ export class Agent {
       }
       if (sell.length === 0) {
         this.state.stopSale = undefined;
+        this.upkeep.stopSaleDone(s, pending.since);
         this.note("the loss stop's sale is done: the book holds no moving token as capital");
         this.save();
         return sold;
@@ -841,6 +946,7 @@ export class Agent {
         if (stillOpen.length > 0) return sold;
         // What is left cannot be sold by a swap at all: the sale is as done as it can be.
         this.state.stopSale = undefined;
+        this.upkeep.stopSaleDone(s, pending.since);
         this.save();
         return sold;
       }
@@ -892,71 +998,157 @@ export class Agent {
     }
   }
 
+  /** Every send in doubt, oldest first. */
+  private marks(): SendMark[] {
+    return [...(this.state.unsettled ? [this.state.unsettled] : []), ...(this.state.unsettledMore ?? [])];
+  }
+
+  private setMarks(marks: SendMark[]): void {
+    this.state.unsettled = marks[0];
+    this.state.unsettledMore = marks.length > 1 ? marks.slice(1) : undefined;
+  }
+
+  /** True while a send's fate is unknown, or money moves are held for the owner. */
+  private inDoubt(): boolean {
+    return this.state.unsettled !== undefined || this.state.held !== undefined;
+  }
+
+  /** Why nothing may go in this round, or null: the policy on the log, or a send whose fate is unknown. */
+  entryBar(): string | null {
+    if (this.policyBar) return this.policyBar;
+    return this.inDoubt() ? 'a send may or may not have gone through, and nothing goes in until that is known' : null;
+  }
+
   /**
    * Hands one action to the action module, with a mark on disk from just before it goes out until its receipt
    * is on the log (see settled). A process that dies in between finds the mark at its next start and learns
-   * the send's fate from the mirror node before it moves money again (see checkUnsettled).
+   * the send's fate from the mirror node before it sends that action again (see checkUnsettled).
    */
-  private async send(published: PublishedCall, action: Action, module: ActionModule, ctx: ReturnType<Agent['guardCtx']>): Promise<ActionReceipt> {
-    if (!this.parts.dryRun) {
-      const before = this.record.receipts.filter((r) => r.callSeq === published.call.seq && r.action === action.kind && r.venueId === action.venueId).length;
-      this.state.unsettled = { callSeq: published.call.seq, venueId: action.venueId, action: action.kind, since: this.parts.now().toISOString(), before };
-      this.save();
+  private async send(published: PublishedCall, action: Action, module: ActionModule, ctx: ReturnType<Agent['guardCtx']>): Promise<{ mark: SendMark | null; receipt: ActionReceipt }> {
+    const mark = this.markSend(published.call, action);
+    try {
+      const sending = module.execute(published, action, this.guard, ctx);
+      this.inFlight = sending.catch(() => undefined);
+      return { mark, receipt: await sending };
+    } catch (err) {
+      if (outcomeKnown(err)) this.settled(mark);
+      else this.keepTxId(mark, err);
+      throw err;
     }
-    const sending = module.execute(published, action, this.guard, ctx);
-    this.inFlight = sending.catch(() => undefined);
-    return sending;
   }
 
   /**
-   * True, with a note, when an earlier send's fate is not known yet: nothing else is sent until it is, so
-   * the one mark on disk always names the send in doubt.
+   * An exit or a collect the network took and whose receipt never came: the error names its transaction, and the
+   * id goes on the send's mark on disk. Only a transaction named here, by the agent's own sender, is ever booked
+   * from the chain (see bookFromChain).
    */
-  private unsettledRefusal(action: Action, seq: number): boolean {
-    const u = this.state.unsettled;
-    if (!u) return false;
-    this.note(`the ${action.kind} under call #${seq} is not sent: the ${u.action} under call #${u.callSeq} may or may not have gone through, and nothing moves until that is known`);
-    return true;
+  private keepTxId(mark: SendMark | null, err: unknown): void {
+    if (!mark || (mark.action !== 'exit' && mark.action !== 'collect')) return;
+    if (!(err instanceof TxFailed) || !err.txId) return;
+    mark.txId = err.txId;
+    this.save();
   }
 
-  /** The send under the mark is accounted for: its receipt is on the log, or it provably moved nothing. */
-  private settled(): void {
-    if (!this.state.unsettled) return;
-    this.state.unsettled = undefined;
+  private markSend(call: Call, action: Action): SendMark | null {
+    if (this.parts.dryRun) return null;
+    const before = this.record.receipts.filter((r) => r.callSeq === call.seq && r.action === action.kind && r.venueId === action.venueId).length;
+    const mark: SendMark = { callSeq: call.seq, venueId: action.venueId, action: action.kind, since: this.parts.now().toISOString(), before };
+    this.setMarks([...this.marks(), mark]);
+    this.save();
+    return mark;
+  }
+
+  /**
+   * True, with a note, when this action must wait for a send whose fate is not known yet.
+   *
+   * The hold exists because a second send may act twice: the first may still land, or may have landed unseen.
+   * That can only happen where the second send repeats the first, or spends what the first may have changed.
+   * So while a send is in doubt:
+   *   - an enter and every swap wait (the sale of what came out too): they spend from the account, whose
+   *     balances the send in doubt may have changed;
+   *   - an exit or a collect goes ahead: it only brings money back to the agent's own account, and is
+   *     planned from this round's read of the position;
+   *   - but the same action on the same venue as the send in doubt waits. One exception: once the first
+   *     can no longer land, a full exit planned from a read made after that takes out only what is still
+   *     there, and a collect only what is owed, so neither can act twice. A partial exit could take its
+   *     share a second time, and waits.
+   */
+  private doubtRefusal(s: Situation, action: Action, seq: number): boolean {
+    const why = this.doubtWhy(s, action.kind, action.venueId, action.kind === 'exit' ? action.fractionBps : undefined);
+    if (why) this.note(`the ${action.kind} under call #${seq} is not sent: ${why}`);
+    return why !== null;
+  }
+
+  /** Why this action must wait for a send in doubt, or null when it may go (see doubtRefusal). Says nothing. */
+  private doubtWhy(s: Situation, kind: Action['kind'], venueId: string, fractionBps?: number): string | null {
+    const marks = this.marks();
+    const first = marks[0];
+    const leaves = kind === 'exit' || kind === 'collect';
+    if (!first) return !this.state.held || leaves ? null : 'money moves are held, and only leaving a position or collecting fees goes ahead';
+    if (!leaves) return `the ${first.action} under call #${first.callSeq} may or may not have gone through, and only leaving a position or collecting fees goes ahead until that is known`;
+    const same = marks.filter((m) => m.action === kind && m.venueId === venueId);
+    if (same.length === 0) return null;
+    const fixed = same.every((m) => Date.parse(s.at) - Date.parse(m.since) >= TX_SETTLE_MS);
+    // A collect takes only what is owed: a second one after the first can no longer land cannot act twice.
+    if (fixed && (kind === 'collect' || fractionBps === FULL)) return null;
+    const m = same[0]!;
+    return `the ${m.action} in ${m.venueId} under call #${m.callSeq} may or may not have gone through, and ${
+      fixed ? 'only a full exit may follow it until that is known' : 'a second one could act twice while the first may still land'
+    }`;
+  }
+
+  /** The send under this mark is accounted for: its receipt is on the log, or it provably moved nothing. */
+  private settled(mark: SendMark | null): void {
+    if (!mark) return;
+    const left = this.marks().filter((m) => m !== mark);
+    if (left.length === this.marks().length) return;
+    this.setMarks(left);
     this.save();
   }
 
   /**
-   * A send whose fate this process never learned: the mark from send() is still on disk. The agent's own
-   * transactions since the mark are read from the mirror node. None that moved money, once the time a
-   * transaction can still land has passed: nothing happened, and the mark goes. One that moved money with
-   * no receipt on the log, or a mirror node that cannot say: money moves are held, the agent reports it
-   * on the log, and it waits for the owner to mark the matter resolved. True while money must not move.
+   * Sends whose fate this process never learned: their marks from send() are still on disk. For each, the
+   * agent's own transactions since the mark are read from the mirror node. None that moved money, once the
+   * time a transaction can still land has passed: nothing happened, and the mark goes. One that moved money
+   * with no receipt on the log, or a mirror node that cannot say: a hold stands, the agent reports it on the
+   * log, and it waits for the owner to mark the matter resolved. True while a send is in doubt: positions
+   * may still be left, and everything else waits (see doubtRefusal).
    */
   private async checkUnsettled(s: Situation): Promise<boolean> {
     const held = this.state.held;
     if (held) {
       const resolved = (s.gov?.ownerNotes ?? []).find((n) => n.what === 'resolved' && n.ref.consensusAt > held.since);
-      if (resolved) {
-        this.state.held = undefined;
-        this.state.unsettled = undefined;
-        this.note(`the owner marked the unknown send resolved on the log (message #${resolved.ref.sequenceNumber}): money moves again`);
-        this.save();
-        return false;
+      if (!resolved) {
+        this.note(`money is held: ${held.why}. Positions may still be left; entries and sales wait for the owner to mark it resolved (owner-order.ts resolved <note>)`);
+        if (!held.reported) await this.reportHeld(held);
+        return true;
       }
-      this.note(`money is held: ${held.why}. Waiting for the owner to mark it resolved (owner-order.ts resolved <note>)`);
-      if (!held.reported) await this.reportHeld(held);
-      return true;
+      this.state.held = undefined;
+      // The owner looked at what the hold reported. A send that went out after the hold began (an exit sent
+      // under it) is not covered: its mark stays, and its fate is learned below like any other. The
+      // transactions the hold listed are the owner's now, and never hold a later send.
+      this.state.resolvedTxIds = [...(this.state.resolvedTxIds ?? []), ...held.txIds.map(txKey)].slice(-200);
+      this.setMarks(this.marks().filter((m) => m.since > held.since));
+      this.note(`the owner marked the unknown send resolved on the log (message #${resolved.ref.sequenceNumber}): money moves again`);
+      this.save();
     }
-    const u = this.state.unsettled;
-    if (!u || this.parts.dryRun) return false;
+    if (this.parts.dryRun) return false;
+    let waiting = false;
+    for (const u of this.marks()) {
+      const fate = await this.fateOf(u, s);
+      if (fate === 'known') this.settled(u);
+      else if (fate === 'held') return true;
+      else waiting = true;
+    }
+    return waiting;
+  }
+
+  /** What became of one send in doubt: accounted for, still able to land, or a hold for the owner. */
+  private async fateOf(u: SendMark, s: Situation): Promise<'known' | 'waiting' | 'held'> {
     // Several sends may go out under one call (the slices of a sale): only a receipt beyond those on the log
     // when this one went out accounts for it.
     const booked = this.record.receipts.filter((r) => r.callSeq === u.callSeq && r.action === u.action && r.venueId === u.venueId);
-    if (booked.length > (u.before ?? 0)) {
-      this.settled();
-      return false;
-    }
+    if (booked.length > (u.before ?? 0)) return 'known';
     const account = this.parts.agentAccount;
     // A minute early: the local clock and consensus time need not agree to the second.
     const sinceSec = Math.floor(Date.parse(u.since) / 1000) - 60;
@@ -974,25 +1166,56 @@ export class Agent {
         path = page.links?.next ?? null;
       }
     } catch (err) {
-      return this.hold(u, `the ${u.action} in ${u.venueId} under call #${u.callSeq} was being sent when the process stopped, and the mirror node could not say what became of it (${err instanceof Error ? err.message : String(err)})`);
+      await this.hold(u, `${this.inDoubtText(this.marks())}, and the mirror node could not say what became of ${this.marks().length > 1 ? 'them' : 'it'} (${err instanceof Error ? err.message : String(err)})`);
+      return 'held';
     }
-    const bookedIds = new Set(this.record.receipts.map((r) => txKey(r.txId)));
+    // The receipts on the log, and the moves this process made whose receipt could not be published.
+    // And the transactions of an earlier hold that the owner marked resolved.
+    const bookedIds = new Set([...[...this.record.receipts, ...this.movedHere].map((r) => txKey(r.txId)), ...(this.state.resolvedTxIds ?? [])]);
     const moved = rows.filter(
       (r) => typeof r.transaction_id === 'string' && r.transaction_id.startsWith(`${account}-`) && movedMoney(r, account!) && !bookedIds.has(txKey(r.transaction_id)),
     );
     if (moved.length > 0) {
-      return this.hold(u, `the ${u.action} in ${u.venueId} under call #${u.callSeq} was being sent when the process stopped, and ${moved.length} transaction(s) of the agent went through after it with no receipt on the log: ${moved.map((r) => r.transaction_id).join(', ')}`.slice(0, 1200), moved.map((r) => r.transaction_id!));
+      // An exit or a collect whose own transaction is among these went through with no receipt: what it moved is
+      // counted from the chain's record of that transaction. The hold below stands all the same.
+      const ids = new Set(moved.map((r) => txKey(r.transaction_id!)));
+      for (const m of this.marks()) {
+        if (!m.txId || !ids.has(txKey(m.txId))) continue;
+        try {
+          await this.bookFromChain(s, m);
+        } catch (err) {
+          // Whatever the booking met, the hold below is raised.
+          this.note(`the ${m.action} under call #${m.callSeq} could not be booked from the chain (${err instanceof Error ? err.message : String(err)})`);
+        }
+      }
+      // Any send in doubt that went out before the last of these transactions may be the one that made it:
+      // the report names them all, not only the oldest.
+      const lastSec = Math.max(...moved.map((r) => Number(r.consensus_timestamp ?? r.transaction_id!.split('-')[1])));
+      const could = this.marks().filter((m) => m === u || !(Date.parse(m.since) / 1000 - 60 > lastSec));
+      const after = could.length > 1 ? 'them; which send each belongs to is not known' : 'it';
+      const booked = moved.filter((r) => this.bookedFromChain(r.transaction_id!)).map((r) => r.transaction_id!);
+      // Said last and never cut: what was booked, and from where, so anyone can check it.
+      const label = booked.length > 0 ? `; booked from the chain's record with no receipt: ${booked.join(', ')}` : '';
+      const why = `${this.inDoubtText(could)}, and ${moved.length} transaction(s) of the agent went through after ${after}, with no receipt on the log: ${moved.map((r) => r.transaction_id).join(', ')}`;
+      await this.hold(u, why.slice(0, Math.max(0, 1200 - label.length)) + label, moved.map((r) => r.transaction_id!));
+      return 'held';
     }
     if (this.parts.now().getTime() - Date.parse(u.since) < TX_SETTLE_MS) {
-      this.note(`the ${u.action} under call #${u.callSeq} may still land: no money moves until the mirror node can tell`);
-      return true;
+      this.note(`the ${u.action} under call #${u.callSeq} may still land: only leaving another position or collecting goes ahead until the mirror node can tell`);
+      return 'waiting';
     }
     this.note(`the ${u.action} under call #${u.callSeq} was being sent when the process stopped; the mirror node shows nothing of the agent's that moved money since, so it did not go through`);
-    this.settled();
-    return false;
+    return 'known';
   }
 
-  private async hold(u: NonNullable<LocalState['unsettled']>, why: string, txIds: string[] = []): Promise<true> {
+  /** The sends in doubt, as a hold's report names them. */
+  private inDoubtText(marks: SendMark[]): string {
+    const name = (m: SendMark): string => `the ${m.action} in ${m.venueId} under call #${m.callSeq}`;
+    if (marks.length === 1) return `${name(marks[0]!)} was being sent when the process stopped`;
+    return `${marks.length} sends were in doubt (${marks.map(name).join('; ')})`;
+  }
+
+  private async hold(u: SendMark, why: string, txIds: string[] = []): Promise<true> {
     this.state.held = { since: this.parts.now().toISOString(), why, txIds, reported: false, venueId: u.venueId };
     this.save();
     this.note(`money is held: ${why}`);
@@ -1008,15 +1231,106 @@ export class Agent {
       await this.publish({
         v: 1,
         type: 'incident',
-        what: `Money moves are held: ${held.why}. Nothing moves until the owner marks this resolved on the log.`.slice(0, 1500),
+        what: `Money moves are held: ${held.why}. Positions may still be left; nothing goes in and nothing is sold until the owner marks this resolved on the log.`.slice(0, 1500),
         at: this.parts.now().toISOString(),
-        evidence: held.txIds.slice(0, 20).map((id) => ({ what: 'A transaction of the agent with no receipt', url: `${hashscan}/transaction/${id}` })),
+        evidence: held.txIds.slice(0, 20).map((id) => ({
+          what: this.bookedFromChain(id) ? 'A transaction of the agent with no receipt, booked from its record on the chain' : 'A transaction of the agent with no receipt',
+          url: `${hashscan}/transaction/${id}`,
+        })),
       });
       held.reported = true;
       this.save();
     } catch (err) {
       this.note(`the report that money is held did not reach the log; it is tried again next round (${err instanceof Error ? err.message : String(err)})`);
     }
+  }
+
+  /** True when this transaction of the agent's was booked from the chain's record of it. */
+  private bookedFromChain(txId: string): boolean {
+    return (this.state.chainBooked ?? []).includes(txKey(txId));
+  }
+
+  /** True when a cost line of the books holds this transaction: its fee is counted already. */
+  private feeInBooks(key: string): boolean {
+    try {
+      return (this.parts.books?.all() ?? []).some((l) => l.side === 'cost' && l.txId !== undefined && txKey(l.txId) === key);
+    } catch {
+      return false; // books that cannot be read take no line either, so the fee stays pending
+    }
+  }
+
+  /**
+   * Books an exit or a collect of the agent's own that went through with no receipt, from the mirror node's record
+   * of the very transaction its mark names: what reached or left the agent's account in it, and its network fee,
+   * as its receipt would have been booked, and once. Nothing is booked when that record cannot be read, shows the
+   * transaction failed, or does not settle what moved: the book then reads as before. Either way the hold that
+   * follows stands, and the booking lets nothing in that the hold keeps out.
+   */
+  private async bookFromChain(s: Situation, m: SendMark): Promise<void> {
+    const account = this.parts.agentAccount;
+    const txId = m.txId;
+    if (!account || !txId || (m.action !== 'exit' && m.action !== 'collect') || this.bookedFromChain(txId)) return;
+    const key = txKey(txId);
+    const what = `the ${m.action} in ${m.venueId} under call #${m.callSeq}`;
+    let read: ReturnType<typeof chainEffect>;
+    try {
+      // The id came from the agent's own sender; one another account paid for is never the agent's send.
+      if (!key.startsWith(`${account}-`)) throw new Error(`${txId} was not paid for by ${account}`);
+      const body = await this.parts.chain.get<{ transactions?: unknown }>(`/api/v1/transactions/${key}`);
+      read = chainEffect(body?.transactions, account);
+    } catch (err) {
+      read = { ok: false, why: `the mirror node did not give its record (${err instanceof Error ? err.message : String(err)})` };
+    }
+    // An exit and a collect are each one contract call: a record of any other kind is not the send the mark names.
+    if (read.ok && read.effect.name !== 'CONTRACTCALL') read = { ok: false, why: `its record is a ${read.effect.name}, not the contract call of ${what}` };
+    if (!read.ok) {
+      this.note(`${what} went through with no receipt and could not be booked from the chain: ${read.why}. What it moved stays outside the book`);
+      return;
+    }
+    const { effect } = read;
+    const received: TokenAmount[] = [];
+    const spent: TokenAmount[] = [];
+    const side = (token: string, delta: bigint): void => {
+      if (delta > 0n) received.push({ token, amount: delta });
+      else if (delta < 0n) spent.push({ token, amount: -delta });
+    };
+    for (const [token, delta] of Object.entries(effect.tokens)) side(token, delta);
+    side(NATIVE, effect.hbarTinybar);
+    const receipt: BookableReceipt = {
+      callSeq: m.callSeq,
+      action: m.action,
+      venueId: m.venueId,
+      txId,
+      consensusAt: consensusToIso(effect.consensusTimestamp),
+      url: `${NETWORKS[this.parts.network].hashscan}/transaction/${key}`,
+      received,
+      spent,
+      networkFee: { token: NATIVE, amount: effect.feeTinybar },
+      // A pool's exit pays out its fees and its money in one transfer: its fee line says they are not told apart.
+      ...(m.action === 'exit' && s.refs.find((r) => r.id === m.venueId)?.kind === 'saucerswap-v2-pool' ? { position: {} } : {}),
+    };
+    // The lines go first. A line already in the books is refused harmlessly, so a process that stops before the
+    // save below books nothing twice when the next one books this again. The fee is booked here unless a line
+    // already holds it (booked as a failed action before the chain was read); either way it waits no more.
+    await this.upkeep.bookFromChain(s, receipt, `taken from the chain's record of ${txId}, with no receipt`, !this.feeInBooks(key));
+    if (this.feeInBooks(key)) this.state.pendingFees = this.state.pendingFees.filter((f) => txKey(f.txId) !== key);
+    // Marked booked before the book's HBAR changes, so no save in between can leave it counted and unmarked.
+    this.state.chainBooked = [...(this.state.chainBooked ?? []), key].slice(-200);
+    this.countBookHbar(receipt);
+    // The book before it was never kept, so the exit cannot be scored: the tier gate reads it so.
+    if (m.action === 'exit') this.upkeep.unscoredExit(m.callSeq, receipt.consensusAt, (Number(effect.feeTinybar) / TINYBAR) * (s.networkHbarUsd ?? s.hbarUsd));
+    this.save();
+    // This round read the book before the send's fate was known; the rules that follow measure it as it is now.
+    const before = s.bookHbar;
+    s.bookHbar = this.ownHbar(s.wallet);
+    s.capitalUsd += (Number(s.bookHbar - before) / TINYBAR) * s.hbarUsd;
+    this.report.capitalUsd = s.capitalUsd;
+    if (s.leash) {
+      this.report.allocation = allocate({ leash: s.leash, profiles: s.profiles, positions: s.positions, capitalUsd: s.capitalUsd });
+      this.report.entryChecks = this.entryChecks(s, this.report.allocation);
+    }
+    const amounts = (list: TokenAmount[]): string => list.map((t) => `${t.amount} ${t.token}`).join(' and ') || 'nothing';
+    this.note(`${what} went through with no receipt: booked from the chain's record of ${txId}: received ${amounts(received)}, spent ${amounts(spent)}, a network fee of ${effect.feeTinybar} tinybars (amounts in each token's smallest unit)`);
   }
 
   /**
@@ -1035,14 +1349,13 @@ export class Agent {
 
   /** Sends one action under a published call and books it. Null when it did not go through. */
   private async runAction(s: Situation, published: PublishedCall, action: Action): Promise<ActionReceipt | null> {
-    if (this.unsettledRefusal(action, published.call.seq)) return null;
+    if (this.doubtRefusal(s, action, published.call.seq)) return null;
     try {
-      const receipt = await this.send(published, action, this.moduleNow(s), this.guardCtx(s));
+      const { mark, receipt } = await this.send(published, action, this.moduleNow(s), this.guardCtx(s));
       await this.afterMove(s, receipt, true, published.call);
-      this.settled();
+      this.settled(mark);
       return receipt;
     } catch (err) {
-      if (outcomeKnown(err)) this.settled();
       await this.failed(s, published.call, action, err);
       return null;
     }
@@ -1141,6 +1454,8 @@ export class Agent {
     const leash = s.leash;
     if (!leash) return 'no leash is in force';
     if (leash.exitOnly) return 'the leash is exit-only';
+    const bar = this.entryBar();
+    if (bar) return bar;
     if (this.stopping) return 'the agent is stopping';
     if (!leash.allowedVenues.includes(venueId)) return 'the leash does not list it';
     if (s.incomplete.length > 0) return `${s.incomplete.join(', ')} could not be read, so the book is not whole`;
@@ -1199,7 +1514,7 @@ export class Agent {
       leash,
       profiles: s.profiles,
       positions: s.positions,
-      venues: s.states,
+      venues: s.states.map(shownToModel),
       signals: [...s.waiting, ...s.signals],
       lastCalls: this.record.lastCalls(12),
       openQuestions: this.market.openForBrain(),
@@ -1244,6 +1559,8 @@ export class Agent {
         this.note(`the model's answers could not be written to disk: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    // An entry of the leash's tool list that is no tool gave the review nothing: said once a round.
+    for (const why of new Set(traces.flatMap((t) => t.toolsRefused))) this.note(`a tool on the leash is refused and gives the deep review nothing: ${why}`);
     for (const t of traces) {
       await this.upkeep.bookModelCall(s, t);
       if (t.detail && !t.cause) this.note(`the model's answer: ${t.detail}`);
@@ -1253,8 +1570,26 @@ export class Agent {
     this.state.lastModelFine = print.fine;
     // A check that gave the model's own word was shown these signals; one that fell back to the rules was not.
     if (wordsOf(decision).some((d) => d.decidedBy.by === 'model')) this.shown(input.signals);
-    if (this.has('heir')) await this.heir.saw(input, decision, mode);
+    // A candidate on trial is shown the same case, and that is a model call of its own (with lookups, up to
+    // a whole review's time). It is asked only after the live answer has been said and acted on, so that a
+    // trial never holds back an exit. It gets the records and the answer as they are now, before code below
+    // changes a word of them.
+    if (!this.has('heir')) return this.actOn(s, decision, placements, venuesInPlay);
+    let shown = { input, decision };
+    try {
+      shown = structuredClone(shown);
+    } catch {
+      // Records that cannot be copied are shown as they are.
+    }
+    try {
+      await this.actOn(s, decision, placements, venuesInPlay);
+    } finally {
+      await this.heir.saw(shown.input, shown.decision, mode);
+    }
+  }
 
+  /** Says and does what the round's answer asks for: money out first, then the standing calls, then money in. */
+  private async actOn(s: Situation, decision: BrainDecision, placements: PlacementView[], venuesInPlay: Set<string>): Promise<void> {
     const answers = (decision.perVenue ?? [decision]).filter((d) => {
       const usable = d.venueId !== 'none' && venuesInPlay.has(d.venueId);
       if (!usable) this.note(`the model gave no usable answer: ${d.reason}`);
@@ -1281,10 +1616,15 @@ export class Agent {
     const unanswered = placements.map((p) => p.venueId).filter((id) => !answered.has(id));
 
     // Money out first, then the standing calls, then money in: an entry is sized on what the exits freed.
+    const movedBefore = this.report.moved.length;
     const asking = answers.find((d) => d.ask);
     if (asking) await this.market.ask(s, asking);
     const rest = answers.filter((d) => d !== asking);
     for (const d of rest.filter((x) => x.word === 'LEAVE' || x.word === 'PARTIAL')) await this.sayAndAct(s, d);
+    // A half taken out while a market runs is tried again each round by the market's own rule; any other
+    // exit the model asked for and that did not go through is asked for again next round.
+    const exits = [...(asking && !this.market.holds(asking.venueId) ? [asking] : []), ...rest];
+    this.askAgainWhereNoExit(s, exits, movedBefore);
     for (const d of rest.filter((x) => x.word === 'STAY')) {
       // A standing STAY is said for money that is placed; an empty venue the model keeps empty needs no call.
       if (s.positions.some((p) => p.venueId === d.venueId && p.open)) await this.sayAndAct(s, d);
@@ -1325,16 +1665,63 @@ export class Agent {
     return FULL / 2;
   }
 
+  /**
+   * The model's LEAVE and PARTIAL for venues with money in them, after they were acted on. Where no exit went
+   * through (refused at the venue or by the network, a call that could not be published, a call held behind a
+   * late one, fees the account could not pay), the model is asked again next round rather than at the next hour.
+   * A dry run moves nothing on any call, so it asks nothing again.
+   */
+  private askAgainWhereNoExit(s: Situation, words: Decision[], movedBefore: number): void {
+    if (this.parts.dryRun || !this.parts.log || !this.parts.sender) return;
+    const out = new Set(this.report.moved.slice(movedBefore).flatMap((r) => (r.action === 'exit' ? [r.venueId] : [])));
+    for (const d of words) {
+      if (d.decidedBy.by !== 'model' || (d.word !== 'LEAVE' && d.word !== 'PARTIAL')) continue;
+      if (out.has(d.venueId) || !s.positions.some((p) => p.venueId === d.venueId && p.open)) continue;
+      this.askAgain(d);
+    }
+  }
+
+  /** Venues the model is already set to be asked about again this round: each counts once a round. */
+  private askedAgain = new Set<string>();
+
+  /**
+   * Has the model asked again next round about a venue whose LEAVE or PARTIAL did not go through. With `capped`,
+   * at most EXIT_REASKS_MAX times for one venue, counted on disk until an exit there goes through or its
+   * position is read closed; past that the usual rules for asking stand (see whyAsk).
+   */
+  private askAgain(d: Decision, capped = true): void {
+    if (this.askedAgain.has(d.venueId)) return;
+    this.askedAgain.add(d.venueId);
+    if (!capped) {
+      this.state.lastModelPrint = undefined;
+      return;
+    }
+    const counts = (this.state.exitReasks ??= {});
+    const n = counts[d.venueId] ?? 0;
+    if (n >= EXIT_REASKS_MAX) {
+      this.note(`the ${d.word} for ${d.venueId} did not go through, and the model was already asked again ${n} times for it: it is asked when the usual rules say, until an exit there goes through or the position is closed`);
+      return;
+    }
+    counts[d.venueId] = n + 1;
+    this.state.lastModelPrint = undefined;
+    this.note(`the ${d.word} for ${d.venueId} did not go through: the model is asked again next round (${n + 1} of ${EXIT_REASKS_MAX})`);
+  }
+
   /** After an entry, what the account holds now, so the next entry of the round is sized on what is left. */
   private async refreshWallet(s: Situation): Promise<void> {
     if (!this.parts.agentAccount) return;
     const { usdc } = NETWORKS[this.parts.network].tokens;
     s.wallet = await this.venues.wallet(this.parts.agentAccount, s.refs);
     s.idleUsdc = s.wallet.find((w) => w.token === usdc)?.amount ?? 0n;
-    const held = s.wallet.find((w) => w.token === NATIVE)?.amount ?? 0n;
+    s.bookHbar = this.ownHbar(s.wallet);
+  }
+
+  /** The book's HBAR: what came out of positions, never more than the account holds above its fee money. */
+  private ownHbar(wallet: TokenAmount[]): bigint {
+    const held = wallet.find((w) => w.token === NATIVE)?.amount ?? 0n;
     const spare = held > this.parts.tune.feeReserveTinybar ? held - this.parts.tune.feeReserveTinybar : 0n;
     const mine = BigInt(this.state.bookHbarTinybar);
-    s.bookHbar = mine < spare ? mine : spare;
+    return mine < spare ? mine : spare;
   }
 
   // ---------- (h) say it, then do it, then publish the receipt ----------
@@ -1369,6 +1756,9 @@ export class Agent {
       policyHash: this.parts.policy.hash,
       leashVersion: s.leash!.version,
       ...(this.report.drill ? { drill: true } : {}),
+      // What the model looked up before this answer goes on the log with it.
+      ...(decision.lookups && decision.lookups.length > 0 ? { lookups: decision.lookups.slice(0, LOOKUPS_MAX) } : {}),
+      ...(decision.lookupsDropped && decision.lookupsDropped.length > 0 ? { lookupsDropped: decision.lookupsDropped.slice(0, LOOKUPS_MAX) } : {}),
     };
   }
 
@@ -1383,6 +1773,24 @@ export class Agent {
     }
     if (this.late) {
       this.note('an earlier call is still on its way to the log; nothing new is said until its fate is known');
+      return [];
+    }
+    // An exit that a send in doubt would hold back is not said: a call with no receipt, round after round,
+    // costs a log fee each time and restarts the wait before a re-entry.
+    if ((decision.word === 'LEAVE' || decision.word === 'PARTIAL') && s.positions.some((p) => p.venueId === decision.venueId && p.open)) {
+      const wait = this.doubtWhy(s, 'exit', decision.venueId, decision.word === 'LEAVE' ? FULL : (decision.fractionBps ?? 0));
+      if (wait) {
+        this.note(`the ${decision.word} for ${decision.venueId} is not said: ${wait}`);
+        // The model's word is asked for again next round. A LEAVE may go once the first can no longer land, a
+        // few minutes at most, so it is always asked for again. A PARTIAL never follows a send in doubt on its
+        // venue and may wait for the owner for hours: it is asked for again within the cap.
+        if (decision.decidedBy.by === 'model') this.askAgain(decision, decision.word === 'PARTIAL');
+        return [];
+      }
+    }
+    const bar = decision.word === 'RE-ENTER' ? this.entryBar() : null;
+    if (bar) {
+      this.note(`the RE-ENTER for ${decision.venueId} is not said: ${bar}`);
       return [];
     }
     if (decision.word === 'RE-ENTER' && s.incomplete.length > 0) {
@@ -1467,6 +1875,7 @@ export class Agent {
       const incident = logSlowRule({ ...missed, landed: settled.ref });
       if (incident.outcome === 'exit') await this.publish(incident.incident).catch((e: unknown) => this.note(`the late-call report could not be published: ${String(e)}`));
       for (const r of receipts) await this.publishReceipt(s, r);
+      this.settleLateMarks();
     } else {
       // Not known yet: the report and the receipts follow at the start of the next round, once the topic was read.
       this.pendingReport = { missed, receipts };
@@ -1475,6 +1884,13 @@ export class Agent {
   }
 
   private pendingReport: { missed: { decision: Decision; seq: number; deadlineMs: number; at: string }; receipts: ActionReceipt[] } | null = null;
+
+  /** The marks of exits that went ahead of a slow log and came back with a receipt, until that receipt is published. */
+  private lateMarks: SendMark[] = [];
+
+  private settleLateMarks(): void {
+    for (const mark of this.lateMarks.splice(0)) this.settled(mark);
+  }
 
   /** At the start of a round: find out what became of a call that was late, before anything new is said. */
   private async settleLateCall(): Promise<void> {
@@ -1499,6 +1915,7 @@ export class Agent {
       this.report.drill = this.report.drill || pending.call.drill === true;
       if (incident.outcome === 'exit') await this.publish(incident.incident).catch((e: unknown) => this.note(`the late-call report could not be published: ${String(e)}`));
       for (const r of report.receipts) await this.publishReceipt(null, r);
+      this.settleLateMarks();
       return;
     }
     if (!landed) {
@@ -1629,14 +2046,32 @@ export class Agent {
         return position.open && !collected && worth >= this.parts.tune.collectMinUsd ? [{ kind: 'collect', venueId: call.venueId }] : [];
       }
       case 'PARTIAL':
-        return position.open ? [planExit({ venue: adapter.ref, position, fractionBps: call.fractionBps ?? 0, state, ...(await tradedThrough(adapter)) })] : [];
+        return position.open ? [planExit({ venue: adapter.ref, position, fractionBps: call.fractionBps ?? 0, state: await this.exitState(adapter, state), ...(await tradedThrough(adapter)) })] : [];
       case 'LEAVE':
-        return position.open ? [planFullExit({ venue: adapter.ref, position, state, ...(await tradedThrough(adapter)) })] : [];
+        return position.open ? [planFullExit({ venue: adapter.ref, position, state: await this.exitState(adapter, state), ...(await tradedThrough(adapter)) })] : [];
       case 'RE-ENTER': {
         const give = this.entryGive(s, call.venueId);
         if (give.length === 0) return [];
         return planEntry({ venue: adapter.ref, state, wallet: s.wallet, give, feeReserveTinybar: this.parts.tune.feeReserveTinybar, ...(await tradedThrough(adapter)) }).actions;
       }
+    }
+  }
+
+  /**
+   * The state a pool exit is planned from: the round's read, with the pool's price read again now. The round
+   * read the pool before the model was asked, minutes ago after a deep review, and the venue refuses an exit
+   * whose minimums no longer fit the price it reads at send time. Only the price is used by an exit's plan. A
+   * price that cannot be read now leaves the round's read as it is, so the exit is planned as it was before.
+   */
+  private async exitState(adapter: AgentAdapter, state: VenueState | undefined): Promise<VenueState | undefined> {
+    if (!(adapter instanceof SaucerV2Adapter) || !state?.pool) return state;
+    try {
+      const { sqrtPriceX96 } = await adapter.poolQuote();
+      if (typeof sqrtPriceX96 !== 'bigint' || sqrtPriceX96 <= 0n) throw new Error('the pool gave no price');
+      return { ...state, pool: { ...state.pool, sqrtPriceX96 } };
+    } catch (err) {
+      this.note(`the price of ${state.venueId} could not be read again before its exit (${err instanceof Error ? err.message : String(err)}); the exit is planned from the round's read`);
+      return state;
     }
   }
 
@@ -1744,15 +2179,14 @@ export class Agent {
         this.note(`stopping: the ${action.kind} under call #${call.seq} is not sent`);
         return null;
       }
-      if (this.unsettledRefusal(action, call.seq)) return null;
+      if (this.doubtRefusal(s, action, call.seq)) return null;
       try {
-        const receipt = await this.send(published, action, module, ctx);
+        const { mark, receipt } = await this.send(published, action, module, ctx);
         receipts.push(receipt);
         await this.afterMove(s, receipt, true, call);
-        this.settled();
+        this.settled(mark);
         return receipt;
       } catch (err) {
-        if (outcomeKnown(err)) this.settled();
         await this.failed(s, call, action, err);
         return null;
       }
@@ -1760,7 +2194,10 @@ export class Agent {
 
     try {
       if (call.word === 'RE-ENTER') {
-        await this.enter(s, published, run);
+        // Said before the bar came up (a send of this round ended unknown): nothing goes in under it.
+        const bar = this.entryBar();
+        if (bar) this.note(`nothing is entered under call #${call.seq}: ${bar}`);
+        else await this.enter(s, published, run);
       } else {
         // A loss stop's sale is not part of its exit: it runs after every exit of the round (see stopSale).
         const actions = await this.plan(s, call);
@@ -1791,10 +2228,23 @@ export class Agent {
         return receipts;
       }
       for (const action of exits) {
-        const sending = module.executeLateExit(call, { topicId: this.parts.log!.topics.calls }, action, this.guard, this.guardCtx(s));
-        this.inFlight = sending.catch(() => undefined);
-        const receipt = await sending;
+        if (this.doubtRefusal(s, action, call.seq)) continue;
+        // The same mark as any other send (see send): an exit ahead of its call whose fate is unknown must
+        // not be sent a second time, and nothing goes in after it until that is known. The mark stays until
+        // the exit's receipt is on the log, which is after the late call landed.
+        const mark = this.markSend(call, action);
+        let receipt: ActionReceipt;
+        try {
+          const sending = module.executeLateExit(call, { topicId: this.parts.log!.topics.calls }, action, this.guard, this.guardCtx(s));
+          this.inFlight = sending.catch(() => undefined);
+          receipt = await sending;
+        } catch (err) {
+          if (outcomeKnown(err)) this.settled(mark);
+          else this.keepTxId(mark, err);
+          throw err;
+        }
         receipts.push(receipt);
+        if (mark) this.lateMarks.push(mark);
         await this.afterMove(s, receipt, false, call);
       }
     } catch (err) {
@@ -1858,12 +2308,8 @@ export class Agent {
     await run(second.enter);
   }
 
-  private async afterMove(s: Situation, receipt: ActionReceipt, publishNow = true, under?: Call): Promise<void> {
-    this.report.moved.push(receipt);
-    this.movedHere.push(receipt);
-    this.movedHere.splice(0, Math.max(0, this.movedHere.length - 50));
-    this.state.ownMove = true;
-    // HBAR that came out of a position belongs to the book; HBAR that went into one leaves it.
+  /** HBAR that came out of a position belongs to the book; HBAR that went into one leaves it. A collect's does not. */
+  private countBookHbar(receipt: Pick<ActionReceipt, 'action' | 'received' | 'spent'>): void {
     const venueFee = (receipt as { venueFee?: TokenAmount }).venueFee;
     const inHbar = receipt.received.filter((t) => t.token === NATIVE).reduce((sum, t) => sum + t.amount, 0n);
     const outHbar = receipt.spent.filter((t) => t.token === NATIVE).reduce((sum, t) => sum + t.amount, 0n) - (venueFee?.token === NATIVE ? venueFee.amount : 0n);
@@ -1871,11 +2317,21 @@ export class Agent {
       const next = BigInt(this.state.bookHbarTinybar) + inHbar - (outHbar > 0n ? outHbar : 0n);
       this.state.bookHbarTinybar = (next > 0n ? next : 0n).toString();
     }
+  }
+
+  private async afterMove(s: Situation, receipt: ActionReceipt, publishNow = true, under?: Call): Promise<void> {
+    this.report.moved.push(receipt);
+    this.movedHere.push(receipt);
+    this.movedHere.splice(0, Math.max(0, this.movedHere.length - 50));
+    this.state.ownMove = true;
+    this.countBookHbar(receipt);
     if (receipt.action === 'exit') {
       // The call is handed in: one that went ahead of a slow log is not in the record yet, and a part
       // taken out must not be scored as the whole.
       const call = under ?? this.record.calls.find((c) => c.call.seq === receipt.callSeq)?.call;
       this.upkeep.rememberExit(s, receipt, call?.word === 'PARTIAL' ? (call.fractionBps ?? FULL) : FULL);
+      // An exit that went through starts the count of the model's exits asked for again there afresh.
+      if (this.state.exitReasks?.[receipt.venueId] !== undefined) delete this.state.exitReasks[receipt.venueId];
     }
     this.save();
     if (publishNow) await this.publishReceipt(s, receipt);
@@ -1955,6 +2411,14 @@ function wordsOf(decision: BrainDecision): BrainDecision[] {
 export const QUIET_RECHECK_HOURS = 6;
 
 /**
+ * How many times the model is asked again about one venue, each the round after its LEAVE or PARTIAL there did
+ * not go through. Without a cap an exit that keeps failing would call the model every round for hours. Past
+ * it the usual rules for asking stand (an unusual signal, a change, the hourly check, six quiet hours). The
+ * count starts again once an exit there goes through or its position is read closed.
+ */
+export const EXIT_REASKS_MAX = 6;
+
+/**
  * What going into a venue with `usd` and out again costs: network and venue fees as measured on testnet
  * (set in dollars, see src/actions/fees.ts), and the pool's swap fee on what is swapped. A pool: a swap and
  * its allowance, an allowance for the position, the position, the venue's charge for it, and leaving. A held
@@ -1968,6 +2432,16 @@ function moveCostUsd(s: Situation, venueId: string, kind: string, usd: number, f
   const swapped = kind === 'token-holding' ? 2 * usd : usd / 2;
   const fee = typeof feePips === 'number' && feePips > 0 ? feePips / 1_000_000 : 0.003;
   return feesUsd + swapped * fee;
+}
+
+/**
+ * A venue state as the model is shown it: without the decimals of its tokens. Those are for code to value
+ * amounts with; the model names no amount, and what it is shown, and a trial's fingerprint of it, stay as
+ * they were.
+ */
+function shownToModel(state: VenueStateWithDecimals): VenueState {
+  const { decimals: _decimals, ...shown } = state;
+  return shown;
 }
 
 /** The dollars that sit idle and free to place: the account's USDC and the book's own HBAR. */
@@ -2004,7 +2478,8 @@ export function describe(msg: LogMessage): string {
     case 'call': {
       const c = msg.call;
       const by = c.decidedBy.by === 'rule' ? `rule: ${c.decidedBy.rule}` : `model ${c.decidedBy.model}`;
-      return `call #${c.seq}${drill} ${c.word}${c.fractionBps ? ` ${c.fractionBps} bps` : ''} ${c.venueId} (${c.kind}; ${by}): ${c.reason}`;
+      const looked = (c.lookups?.length ? ` [looked up: ${c.lookups.map(lookupWords).join('; ')}]` : '') + (c.lookupsDropped?.length ? ` [looked up, in a try that was dropped: ${c.lookupsDropped.map(lookupWords).join('; ')}]` : '');
+      return `call #${c.seq}${drill} ${c.word}${c.fractionBps ? ` ${c.fractionBps} bps` : ''} ${c.venueId} (${c.kind}; ${by}): ${c.reason}${looked}`;
     }
     case 'receipt':
       return `receipt${drill} for call #${msg.callSeq}: ${msg.action} in ${msg.venueId}, ${msg.txId}`;
@@ -2029,8 +2504,6 @@ export function describe(msg: LogMessage): string {
 
 /** How long after a send its transaction may still reach consensus: the longest valid window, three minutes, and a minute for the mirror node. */
 const TX_SETTLE_MS = 4 * 60_000;
-/** One form for a transaction id: the mirror node writes 0.0.N-secs-nanos, the SDK 0.0.N@secs.nanos. */
-const txKey = (id: string): string => id.replace('@', '-').replace(/\.(\d+)$/, '-$1');
 
 /**
  * True when the error says for certain what the send did: refused by code before sending, refused by the

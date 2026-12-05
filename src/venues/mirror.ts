@@ -98,15 +98,21 @@ export function decodeRevert(data: string): string | undefined {
   }
 }
 
-/** Follows the mirror node's paging links and gathers one list field across pages. */
+/**
+ * Follows the mirror node's paging links and gathers one list field across pages. An answer without that list,
+ * or a list that still points to another page after `maxPages`, fails the read: a caller deciding that nothing
+ * is there must never be handed a list with a hole in it.
+ */
 export async function getAllPages<T>(chain: ChainReader, firstPath: string, field: string, maxPages = 20): Promise<T[]> {
   const out: T[] = [];
   let path: string | null = firstPath;
-  for (let page = 0; path && page < maxPages; page++) {
-    const body: Record<string, unknown> = await chain.get<Record<string, unknown>>(path);
-    const items = body[field];
-    if (Array.isArray(items)) out.push(...(items as T[]));
-    const next = (body.links as { next?: string | null } | undefined)?.next;
+  for (let page = 0; path !== null; page++) {
+    if (page >= maxPages) throw new Error(`mirror node has more than ${maxPages} pages of ${field} for ${firstPath}`);
+    const body: Record<string, unknown> | null = await chain.get<Record<string, unknown> | null>(path);
+    const items = body?.[field];
+    if (!Array.isArray(items)) throw new Error(`mirror node answered without a list of ${field} for ${path}`);
+    out.push(...(items as T[]));
+    const next: unknown = (body?.links as { next?: unknown } | null | undefined)?.next;
     path = typeof next === 'string' && next.length > 0 ? next : null;
   }
   return out;

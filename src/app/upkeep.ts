@@ -1,8 +1,8 @@
 // What the agent does beside deciding: it keeps score against the ghost, the hold line and the
 // rule-only twin, keeps the books, checks its own promises, shortens its own leash the moment a
-// snap-back condition holds, and asks for more leash when it has earned the right to.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// snap-back condition holds, and asks for the next tier of the leash when its record has earned it.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { LIMITS, NETWORKS } from '../config.js';
 import type { Allocation } from '../allocator/allocate.js';
 import type { BrainTrace } from '../brain/claude-brain.js';
@@ -10,18 +10,23 @@ import { hbarSpent, leaveSteps } from '../actions/fees.js';
 import type { ClaudeAnswer } from '../heir/claude.js';
 import type { KeptBook } from '../heir/record.js';
 import { buildLeashRequest } from '../leash/request.js';
-import { bookPrices, failedActionLine, inferenceEstimateLine, networkFeeLine, ownerFundingLine, pricedFields, readChargedFee, receiptLines, type BookPricing, type LedgerEntry } from '../log/book-lines.js';
+import { MAX_BOOKS_GAP_HOURS, dropOneTier, judgeRecord, requestWhy, tierAbove, tierOf, tierSettings, tierWish, toolsForTier, type TierSettings } from '../leash/tiers.js';
+import { ROLE_WORDS, toolsInForce, toolsThatFit, toolWords } from '../leash/tools.js';
+import { bookPrices, failedActionLine, inferenceEstimateLine, networkFeeLine, ownerFundingLine, pricedFields, readChargedFee, receiptLines, type BookableReceipt, type BookPricing, type LedgerEntry } from '../log/book-lines.js';
 import { booksMessage, statementLine, summaryOf } from '../log/books.js';
+import { TEXT_MAX } from '../log/schema.js';
 import { courtRulingsOnLog } from '../court/ruling.js';
 import { fieldProblems } from '../court/template.js';
+import { longerOn } from '../log/governance.js';
 import { readGovernance } from '../log/standing.js';
 import { booksRecord, checkPromise, incidentBlemish, type Blemish, type BooksLine, type BooksRecord, type PromiseReference } from '../rules/promise.js';
-import { afterBrokenPromise, afterCostlyFalseAlarm, afterGuiltyRuling, afterLossStop, isCostlyFalseAlarm } from '../rules/snapback.js';
+import { afterBrokenPromise, afterCostlyFalseAlarm, afterGuiltyRuling, afterLossStop, isCostlyFalseAlarm, shorterOf } from '../rules/snapback.js';
 import { bookFromPositions, capitalLines, scoreMove, type Book, type SeriesPoint, type TokenTable } from '../score/index.js';
 import type { ActionReceipt, BooksSnapshot, Evidence, Leash, LogRef, PositionState } from '../types.js';
 import { isDollarToken } from '../watch/registry.js';
 import type { Agent, Situation } from './agent.js';
 import { bigJson, fromBigJson } from './local.js';
+import { txKey } from './money-tx.js';
 
 const NATIVE = 'HBAR';
 const TINYBAR = 100_000_000;
@@ -61,12 +66,18 @@ export class Upkeep {
   armed(s: Situation): { since: string; startUsd: number; book: Book } {
     const history = s.gov?.leashHistory ?? [];
     const arming = [...history].reverse().find((l) => l.via === 'first-leash' || l.via === 're-arm');
-    const since = arming?.since ?? 'draft';
+    let since = arming?.since ?? 'draft';
+    // A loss stop that dropped the leash one tier starts the measure again once its sale is done: the agent
+    // goes on under the lower tier, and the stop guards the book it has then.
+    const rebased = this.agent.state.stopRebasedAt;
+    if (rebased && since !== 'draft' && Date.parse(rebased) > Date.parse(since)) since = rebased;
     const have = this.agent.state.armed;
-    if (have && have.since === since) return { since, startUsd: have.startUsd, book: fromBigJson<Book>(have.book) };
+    // A start of $0 kept from an earlier round measures nothing: it is measured again.
+    if (have && have.since === since && have.startUsd > 0) return { since, startUsd: have.startUsd, book: fromBigJson<Book>(have.book) };
     const book = this.book(s);
-    // A round that could not read every venue does not set the measure: the next whole read does.
-    if (s.incomplete.length > 0) return { since, startUsd: s.capitalUsd, book };
+    // A round that could not read every venue, or a book worth nothing yet (the money has not arrived), does
+    // not set the measure: the next whole read of a book with money in it does.
+    if (s.incomplete.length > 0 || !(s.capitalUsd > 0)) return { since, startUsd: s.capitalUsd, book };
     this.agent.state.armed = { since, startUsd: s.capitalUsd, book: bigJson(book) };
     this.agent.note(`the loss stop is measured from $${s.capitalUsd.toFixed(2)}, the book's value now`);
     return { since, startUsd: s.capitalUsd, book };
@@ -90,16 +101,51 @@ export class Upkeep {
     return { at: s.at, priceUsd, pools };
   }
 
+  /**
+   * The price series from its file. A line that does not read as a point (one cut short by a full disk or a
+   * power cut, or the line an append then wrote onto it) is skipped: the series only keeps score, and the loss
+   * stop and the caps never read it. The file is then written again with the good lines only, through a
+   * temporary file and a rename, so that the next append starts on a line of its own. A dry run writes nothing.
+   */
   private loadSeries(): SeriesPoint[] {
     if (this.series) return this.series;
     const file = this.seriesFile;
-    this.series = existsSync(file)
-      ? readFileSync(file, 'utf8')
-          .split('\n')
-          .filter((l) => l.trim() !== '')
-          .map((l) => fromBigJson<SeriesPoint>(l))
-      : [];
-    return this.series;
+    if (!existsSync(file)) return (this.series = []);
+    const text = readFileSync(file, 'utf8');
+    const points: SeriesPoint[] = [];
+    const good: string[] = [];
+    let skipped = 0;
+    for (const line of text.split('\n')) {
+      if (line.trim() === '') continue;
+      let point: SeriesPoint | null = null;
+      try {
+        point = fromBigJson<SeriesPoint>(line);
+      } catch {
+        // Not JSON: counted below.
+      }
+      if (point && typeof point === 'object' && typeof point.at === 'string') {
+        points.push(point);
+        good.push(line);
+      } else {
+        skipped += 1;
+      }
+    }
+    this.series = points;
+    if (skipped === 0 && (text === '' || text.endsWith('\n'))) return points;
+    const what = skipped > 0 ? `${skipped} line(s) of ${basename(file)} could not be read and are dropped` : `the last line of ${basename(file)} has no line end`;
+    if (this.agent.parts.dryRun) {
+      this.agent.note(`${what}; a dry run leaves the file as it is`);
+      return points;
+    }
+    try {
+      const tmp = `${file}.tmp`;
+      writeFileSync(tmp, good.map((l) => l + '\n').join(''), 'utf8');
+      renameSync(tmp, file);
+      this.agent.note(`${what}; the file is written again with the ${good.length} good line(s)`);
+    } catch (err) {
+      this.agent.note(`${what}; the file could not be written again (${err instanceof Error ? err.message : String(err)}), and the series goes on from the good lines`);
+    }
+    return points;
   }
 
   /** The price series kept so far, oldest first. */
@@ -121,13 +167,25 @@ export class Upkeep {
     if (last && Date.parse(last.at) >= Date.parse(point.at)) return;
     series.push(point);
     mkdirSync(this.agent.parts.dataDir, { recursive: true });
-    appendFileSync(this.seriesFile, bigJson(point) + '\n');
+    try {
+      appendFileSync(this.seriesFile, bigJson(point) + '\n');
+    } catch (err) {
+      // The append may have written part of its line. The series is read from the file again next time, which
+      // drops that part before anything is added after it.
+      this.series = null;
+      throw err;
+    }
   }
 
   /** The capital lines for the books: now, held, left untouched (the ghost) and run by the plain rules alone. */
   capital(s: Situation): BooksSnapshot['capital'] {
+    return this.capitalWorked(s).capital;
+  }
+
+  /** The capital lines, and whether they were worked out: false when they only repeat the book's own value. */
+  private capitalWorked(s: Situation): { capital: BooksSnapshot['capital']; worked: boolean } {
     const flat = { startUsd: s.capitalUsd, nowUsd: s.capitalUsd, holdUsd: s.capitalUsd, ghostUsd: s.capitalUsd, twinUsd: s.capitalUsd };
-    if (!s.leash) return flat;
+    if (!s.leash) return { capital: flat, worked: false };
     const armed = this.armed(s);
     const from = armed.since === 'draft' ? 0 : Date.parse(armed.since);
     const series = this.loadSeries().filter((p) => Date.parse(p.at) >= from);
@@ -141,11 +199,59 @@ export class Upkeep {
         nowUsd: s.capitalUsd,
         twin: { lossStopPct: s.leash.lossStopPct, network: this.agent.parts.network, dollarTokens, saleCostBps: LIMITS.twinSaleCostBps },
       });
-      return { ...lines, startUsd: armed.startUsd };
+      return { capital: { ...lines, startUsd: armed.startUsd }, worked: true };
     } catch (err) {
       this.agent.note(`the score lines could not be worked out this hour (${err instanceof Error ? err.message : String(err)}); the books show the book's own value for each`);
-      return { ...flat, startUsd: armed.startUsd };
+      return { capital: { ...flat, startUsd: armed.startUsd }, worked: false };
     }
+  }
+
+  // ---------- the tier ladder ----------
+
+  private tiers(): TierSettings {
+    return this.agent.parts.tiers ?? tierSettings(this.agent.parts.network, process.env);
+  }
+
+  /**
+   * The leash after a cut: one tier down, by the agent's own leash message. On the lowest tier there is no tier
+   * to drop to, and the cut's older rule stands (`lowest`).
+   */
+  private afterCut(leash: Leash, lowest: Leash): { leash: Leash; dropped: boolean } {
+    try {
+      const lower = dropOneTier(leash, this.tiers());
+      if (lower) return { leash: lower, dropped: true };
+    } catch {
+      // A leash the ladder cannot read is cut by the older rule.
+    }
+    return { leash: lowest, dropped: false };
+  }
+
+  /** What a cut says it does, for the notes. */
+  private cutWords(cut: { leash: Leash; dropped: boolean }, lowest: string): string {
+    return cut.dropped ? `the leash drops one tier, to $${cut.leash.maxTotalUsd} in all, and the agent earns the tier back by its record` : lowest;
+  }
+
+  /** What follows a loss stop under this leash, for the stop's public reason. Undefined on the lowest tier: exit-only. */
+  stopThen(leash: Leash): string | undefined {
+    const cut = this.afterCut(leash, leash);
+    return cut.dropped ? `going on one tier lower, with $${cut.leash.maxTotalUsd} in all, once the sale is done` : undefined;
+  }
+
+  /**
+   * The loss stop's sale is done. When the stop dropped the leash one tier (its cut is on the log and the leash
+   * is not exit-only), the stop is measured from the book's value now.
+   */
+  stopSaleDone(s: Situation, since: string): void {
+    const { state } = this.agent;
+    if (s.leash && !s.leash.exitOnly && state.snapBacks.includes(`loss-stop:${since}`)) {
+      state.stopRebasedAt = s.at;
+      this.agent.note('the loss stop dropped the leash one tier and its sale is done: the stop is measured from the book as it stands now');
+    }
+  }
+
+  /** The fees every open position has earned and not collected, in dollars. */
+  private allUnclaimedUsd(s: Situation): number {
+    return s.positions.filter((p) => p.open).reduce((sum, p) => sum + this.unclaimedUsd(s, p), 0);
   }
 
   unclaimedUsd(s: Situation, position: PositionState): number {
@@ -207,6 +313,19 @@ export class Upkeep {
     for (const line of receiptLines(receipt, this.pricing(s))) await this.add(line);
   }
 
+  /**
+   * The lines of a send that went through with no receipt, built from the chain's record of its transaction: the
+   * lines its receipt would have given, each with `label` at the end of its note (the start of a note says when a
+   * line has no price). `withFee` false leaves its network fee out, because a line of the books already holds it.
+   */
+  async bookFromChain(s: Situation, receipt: BookableReceipt, label: string, withFee: boolean): Promise<void> {
+    for (const line of receiptLines(receipt, this.pricing(s))) {
+      if (!withFee && line.side === 'cost' && line.source === 'network-fee') continue;
+      const note = line.note ? `${line.note.slice(0, TEXT_MAX - label.length - 2)}; ${label}` : label;
+      await this.add({ ...line, note });
+    }
+  }
+
   async bookFailure(_s: Situation, txId: string, what: string): Promise<void> {
     this.agent.state.pendingFees.push({ txId, what: `failed: ${what}` });
     this.agent.save();
@@ -229,8 +348,16 @@ export class Upkeep {
     const { parts, state } = this.agent;
     for (const txId of parts.logTxIds.splice(0)) state.pendingFees.push({ txId, what: 'a message on the public log' });
     if (!parts.feeMirror || !parts.books) return;
+    // The fee of an exit or a collect whose receipt was lost waits while its send is in doubt: if it went through,
+    // it is booked with what the send moved, from the chain's record of it, and labelled so. Once the send's fate
+    // is known any other way, or the owner resolves it, its fee is booked here as before.
+    const inDoubt = new Set([state.unsettled, ...(state.unsettledMore ?? [])].flatMap((m) => (m?.txId ? [txKey(m.txId)] : [])));
     const still: typeof state.pendingFees = [];
     for (const pending of state.pendingFees) {
+      if (inDoubt.has(txKey(pending.txId))) {
+        still.push(pending);
+        continue;
+      }
       try {
         const fee = await this.feeOf(pending.txId);
         if (!fee) {
@@ -306,37 +433,104 @@ export class Upkeep {
 
   // ---------- (j) snap-backs: what shortens the leash at once ----------
 
+  /**
+   * Publishes the shorter leash a cause decided, once. What is sent is kept on disk before it is sent. When a
+   * send's fate is not known (the process stopped, or the publish threw although the message landed), the next
+   * try looks for that cut on the log first: found, the cause is done and nothing more is cut. A cause never
+   * costs a second tier. Not found, the cut is sent again, worked out from the leash in force now. A cause is
+   * also kept for the tier gate's clean test, whether or not its cut reaches the log.
+   */
   private async shorten(s: Situation, cause: string, shorter: Leash, why: string): Promise<LogRef | null> {
-    const { state } = this.agent;
-    if (state.snapBacks.includes(cause)) return null;
+    const { state, parts } = this.agent;
+    if (state.snapBacks.includes(cause) || !s.leash) return null;
+    this.blemish(s, cause, why);
+    const owed = (state.cutOwed ??= []);
+    let kept = owed.find((c) => c.cause === cause);
+    if (!kept) {
+      kept = { cause, at: s.at, tries: [] };
+      owed.push(kept);
+    }
+    const done = (): void => {
+      state.snapBacks.push(cause);
+      state.cutOwed = (state.cutOwed ?? []).filter((c) => c.cause !== cause);
+      this.agent.save();
+    };
+    const landed = s.gov?.leashHistory.find((l) => l.via === 'cut' && l.signedBy === parts.agentAccount && kept.tries.some((t) => l.leash.version > t.over && sameCaps(l.leash, t.leash)));
+    if (landed) {
+      this.agent.note(`the shorter leash for this cause is on the log already (version ${landed.leash.version}): nothing more is cut for it`);
+      done();
+      return landed.logRef;
+    }
+    kept.tries = [...kept.tries, { over: s.leash.version, leash: shorter }].slice(-5);
+    this.agent.save();
     this.agent.note(`shortening the leash at once: ${why}`);
     try {
       const ref = await this.agent.publish({ v: 1, type: 'leash', leash: shorter });
       // The shorter leash is the one the rest of this round runs under: its guard, its entries, its requests.
       s.leash = shorter;
-      state.snapBacks.push(cause);
-      this.agent.save();
+      // This cut is not the cut of any other cause still owed: theirs are looked for after it.
+      for (const other of state.cutOwed ?? []) if (other.cause !== cause) other.tries = other.tries.map((t) => ({ ...t, over: Math.max(t.over, shorter.version) }));
+      done();
       return ref;
     } catch (err) {
-      this.agent.note(`the shorter leash could not be published: ${err instanceof Error ? err.message : String(err)}`);
+      this.agent.note(`the shorter leash could not be published; it is tried again next round: ${err instanceof Error ? err.message : String(err)}`);
       return null;
     }
   }
 
-  /** The loss stop fired this round: exit-only from now on. */
+  /** Keeps what the agent found that cuts the leash, once per cause, for the tier gate's clean test. */
+  private blemish(s: Situation, cause: string, what: string): void {
+    const { state } = this.agent;
+    if ((state.tierBlemishes ?? []).some((b) => b.cause === cause)) return;
+    state.tierBlemishes = [...(state.tierBlemishes ?? []), { cause, at: s.at, what: what.slice(0, 200) }].slice(-200);
+  }
+
+  /**
+   * Every round: a cut that was decided and is not known to be on the log is tried again. It is one tier down
+   * from the leash in force now; on the lowest tier, the caps it decided the first time. A cut decided before
+   * the owner last re-armed is dropped: the re-arm settled it.
+   */
+  private async owedCuts(s: Situation, armedSince: string): Promise<void> {
+    const { state } = this.agent;
+    for (const owed of [...(state.cutOwed ?? [])]) {
+      const first = owed.tries[0];
+      if (!first || (armedSince !== 'draft' && Date.parse(owed.at) < Date.parse(armedSince))) {
+        state.cutOwed = (state.cutOwed ?? []).filter((c) => c !== owed);
+        continue;
+      }
+      if (!s.leash || s.leash.exitOnly) return;
+      const cut = this.afterCut(s.leash, { ...shorterOf(s.leash, first.leash), version: s.leash.version + 1 });
+      const ref = await this.shorten(s, owed.cause, cut.leash, `a cut decided at ${owed.at} is not on the log yet (${owed.cause}), so ${this.cutWords(cut, 'the leash is cut as it was decided then')}`);
+      const alarm = /^false-alarm:(\d+)$/.exec(owed.cause);
+      if (ref && alarm && !(state.falseAlarmCuts ?? []).some((c) => c.seq === Number(alarm[1]))) (state.falseAlarmCuts ??= []).push({ seq: Number(alarm[1]), ref });
+    }
+  }
+
+  /** The loss stop fired this round: one tier down, or exit-only on the lowest tier. */
   async afterStop(s: Situation): Promise<void> {
     if (!s.leash || s.leash.exitOnly) return;
-    await this.shorten(s, `loss-stop:${this.armed(s).since}`, afterLossStop(s.leash), 'the loss stop fired, so the agent may leave and never enter until the owner re-arms');
+    const cut = this.afterCut(s.leash, afterLossStop(s.leash));
+    await this.shorten(s, `loss-stop:${this.armed(s).since}`, cut.leash, `the loss stop fired, so ${this.cutWords(cut, 'the agent may leave and never enter until the owner re-arms')}`);
   }
 
   /** Checked every round: a ruling against the agent. */
   async snapBacks(s: Situation): Promise<void> {
     if (!s.leash || !s.gov || this.agent.parts.dryRun || s.leash.exitOnly) return;
-    const armedSince = this.armed(s).since;
+    // The arming the owner made, not the loss stop's own measure: a ruling is settled only by the owner's re-arm.
+    const armedSince = [...s.gov.leashHistory].reverse().find((l) => l.via === 'first-leash' || l.via === 're-arm')?.since ?? 'draft';
+    await this.owedCuts(s, armedSince);
+    if (!s.leash || s.leash.exitOnly) return;
+    const { state } = this.agent;
+    // A ruling that already cut the leash is passed over, so a later ruling is still acted on: the leash is
+    // not exit-only after a drop, and nothing else would skip the older one. So is one whose cut is owed: it
+    // was tried just above.
+    const handled = (cause: string): boolean => state.snapBacks.includes(cause) || (state.cutOwed ?? []).some((c) => c.cause === cause);
     for (const p of s.gov.proposals) {
       if (p.how !== 'ruled-against' || p.payer !== this.agent.parts.agentAccount) continue;
       if (armedSince !== 'draft' && p.decidedAt && Date.parse(p.decidedAt) < Date.parse(armedSince)) continue; // before the owner last re-armed
-      await this.shorten(s, `ruling:${p.proposal.id}`, afterGuiltyRuling(s.leash), `the arbitrator ruled against ${p.proposal.id}`);
+      if (handled(`ruling:${p.proposal.id}`)) continue;
+      const cut = this.afterCut(s.leash, afterGuiltyRuling(s.leash));
+      await this.shorten(s, `ruling:${p.proposal.id}`, cut.leash, `the arbitrator ruled against ${p.proposal.id}, so ${this.cutWords(cut, 'the leash is exit-only until the owner re-arms')}`);
       return;
     }
     // A court's ruling that the agent broke the promise of a request already in force: the log's own rules
@@ -344,7 +538,9 @@ export class Upkeep {
     for (const r of (await this.courtRulings()) ?? []) {
       if (r.outcome !== 'broke') continue;
       if (armedSince !== 'draft' && Date.parse(r.ref.consensusAt) < Date.parse(armedSince)) continue;
-      await this.shorten(s, `ruling:${r.proposalId}`, afterGuiltyRuling(s.leash), `the court ruled that the agent broke the promise of ${r.proposalId} (dispute ${r.disputeId})`);
+      if (handled(`ruling:${r.proposalId}`)) continue;
+      const cut = this.afterCut(s.leash, afterGuiltyRuling(s.leash));
+      await this.shorten(s, `ruling:${r.proposalId}`, cut.leash, `the court ruled that the agent broke the promise of ${r.proposalId} (dispute ${r.disputeId}), so ${this.cutWords(cut, 'the leash is exit-only until the owner re-arms')}`);
       return;
     }
   }
@@ -379,11 +575,32 @@ export class Upkeep {
       const usdPerHbar = s.networkHbarUsd ?? s.hbarUsd;
       const costUsd = receipt.networkFee.token === NATIVE ? (Number(receipt.networkFee.amount) / TINYBAR) * usdPerHbar : 0;
       this.agent.state.exits.push({ seq: receipt.callSeq, at: s.at, before: bigJson(before), after: bigJson(after), costUsd });
+      // An exit that falls off the list is never scored: the tier gate reads it as a figure it cannot read.
+      for (const lost of this.agent.state.exits.slice(0, -50)) this.keepTierExit({ seq: lost.seq, at: lost.at, savedUsd: null });
       this.agent.state.exits = this.agent.state.exits.slice(-50);
       if (this.agent.has('heir')) this.keepHeirBook({ seq: receipt.callSeq, at: s.at, venueId: receipt.venueId, kind: 'exit', before: bigJson(before), after: bigJson(after), costUsd });
     } catch (err) {
+      this.keepTierExit({ seq: receipt.callSeq, at: s.at, savedUsd: null });
       this.agent.note(`exit under call #${receipt.callSeq} will not be scored: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  /**
+   * An exit booked from the chain with no receipt: the book before it was never kept, so it cannot be scored
+   * against staying put, and the tier gate reads it as an exit it cannot score.
+   */
+  unscoredExit(seq: number, at: string, costUsd: number): void {
+    this.keepTierExit({ seq, at, savedUsd: null, costUsd });
+  }
+
+  /**
+   * Keeps an exit for the tier gate, once per call: what it saved against staying put, or null when it could
+   * not be scored. An exit with no score fails the record while it is inside the window; it is never read as
+   * an exit that lost nothing.
+   */
+  private keepTierExit(exit: NonNullable<Agent['state']['tierExits']>[number]): void {
+    const state = this.agent.state;
+    state.tierExits = [...(state.tierExits ?? []).filter((e) => e.seq !== exit.seq), exit].slice(-400);
   }
 
   // ---------- the heir's record ----------
@@ -455,7 +672,11 @@ export class Upkeep {
         continue;
       }
       const published = record.calls.find((c) => c.call.seq === exit.seq);
-      if (!published) continue;
+      if (!published) {
+        this.keepTierExit({ seq: exit.seq, at: exit.at, savedUsd: null });
+        this.agent.note(`exit #${exit.seq} is not scored: its call is not on the public record`);
+        continue;
+      }
       try {
         const series = this.loadSeries().filter((p) => Date.parse(p.at) >= Date.parse(exit.at));
         if (series.length < 2) {
@@ -463,12 +684,16 @@ export class Upkeep {
           continue;
         }
         const score = scoreMove({ before: fromBigJson<Book>(exit.before), after: fromBigJson<Book>(exit.after), series, tokens: this.tokens(s), costUsd: exit.costUsd });
+        // Every scored exit is kept for the tier gate: what an exit lost against staying put counts against the record.
+        this.keepTierExit({ seq: exit.seq, at: exit.at, savedUsd: score.savedUsd, costUsd: exit.costUsd });
         if (isCostlyFalseAlarm({ call: published.call, savedUsd: score.savedUsd, maxCostUsd: parts.tune.costlyFalseAlarmUsd })) {
-          const ref = await this.shorten(s, `false-alarm:${exit.seq}`, afterCostlyFalseAlarm(s.leash), `exit #${exit.seq} cited no public record and cost $${(-score.savedUsd).toFixed(2)} against staying put`);
+          const cut = this.afterCut(s.leash, afterCostlyFalseAlarm(s.leash));
+          const ref = await this.shorten(s, `false-alarm:${exit.seq}`, cut.leash, `exit #${exit.seq} cited no public record and cost $${(-score.savedUsd).toFixed(2)} against staying put, so ${this.cutWords(cut, 'every cap is halved')}`);
           // The cut is the public record of the costly false alarm: a promise of a clean record reads it.
           if (ref) (state.falseAlarmCuts ??= []).push({ seq: exit.seq, ref });
         }
       } catch (err) {
+        if (!(state.tierExits ?? []).some((e) => e.seq === exit.seq)) this.keepTierExit({ seq: exit.seq, at: exit.at, savedUsd: null });
         this.agent.note(`exit #${exit.seq} could not be scored: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
@@ -533,12 +758,34 @@ export class Upkeep {
       // Back to the leash from before that grant, or tighter where something else cut it since.
       const index = gov.leashHistory.findIndex((l) => l.via === 'proposal' && l.proposalId === grant.proposal.id);
       const before = index > 0 ? gov.leashHistory[index - 1] : undefined;
-      if (!before || before.leash.version >= s.leash.version) continue;
-      if (state.snapBacks.includes(`promise:${grant.proposal.id}`)) continue;
+      const cause = `promise:${grant.proposal.id}`;
+      if (state.snapBacks.includes(cause)) continue;
+      if (!before || before.leash.version >= s.leash.version) {
+        // No older leash to go back to: nothing is cut, and the gate's clean test still reads the broken promise.
+        this.blemish(s, cause, `the promise of ${grant.proposal.id} was broken (${check.why})`);
+        continue;
+      }
+      // One event costs one tier. What breaks a promise (a loss stop, a ruling, a costly false alarm) cuts the
+      // leash by itself; when no money cap of the leash in force is above the leash from before the grant any
+      // more, the room that grant gave is gone already and nothing more is cut.
+      const stillLonger = longerOn(s.leash, before.leash).filter((f) => f.startsWith('max'));
+      if (stillLonger.length === 0) {
+        this.blemish(s, cause, `the promise of ${grant.proposal.id} was broken (${check.why})`);
+        await this.agent
+          .publish({ v: 1, type: 'incident', what: `The promise of ${grant.proposal.id} was broken: ${check.why} The leash is already no longer than it was before that grant, so nothing more is cut.`.slice(0, 1500), at: s.at, evidence: this.referenceLinks(check.references) })
+          .then(() => {
+            state.snapBacks.push(cause);
+            this.agent.note(`the promise of ${grant.proposal.id} was broken (${check.why}); the leash is already no longer than before that grant, so nothing more is cut`);
+            this.agent.save();
+          })
+          .catch((err: unknown) => this.agent.note(`the records behind the broken promise did not reach the log: ${err instanceof Error ? err.message : String(err)}`));
+        continue;
+      }
       await this.agent
         .publish({ v: 1, type: 'incident', what: `The promise of ${grant.proposal.id} was broken: ${check.why}`.slice(0, 1500), at: s.at, evidence: this.referenceLinks(check.references) })
         .catch((err: unknown) => this.agent.note(`the records behind the broken promise did not reach the log: ${err instanceof Error ? err.message : String(err)}`));
-      await this.shorten(s, `promise:${grant.proposal.id}`, afterBrokenPromise(s.leash, before.leash), `the promise of ${grant.proposal.id} was broken (${check.why})`);
+      const cut = this.afterCut(s.leash, afterBrokenPromise(s.leash, before.leash));
+      await this.shorten(s, cause, cut.leash, `the promise of ${grant.proposal.id} was broken (${check.why}), so ${this.cutWords(cut, 'the leash goes back to what it was before that grant')}`);
       return;
     }
   }
@@ -580,7 +827,8 @@ export class Upkeep {
     if (state.lastBooksAt && Date.parse(s.at) - Date.parse(state.lastBooksAt) < every) return;
     const periodStart = state.booksPeriodStart ?? '2020-01-01T00:00:00.000Z';
     try {
-      const snapshot = await parts.books.snapshot({ at: s.at, periodStart, capital: this.capital(s) });
+      const lines = this.capitalWorked(s);
+      const snapshot = await parts.books.snapshot({ at: s.at, periodStart, capital: lines.capital });
       // The snapshot's entries, not the file's: the snapshot has put every payer to the team list again.
       const statement = statementLine(summaryOf(snapshot.entries));
       this.agent.note(`books: ${statement}`);
@@ -591,31 +839,95 @@ export class Upkeep {
       await this.agent.publish(msg);
       state.booksPeriodStart ??= periodStart;
       state.lastBooksAt = s.at;
+      // The tier gate reads the same capital lines the books just published. A round that could not read every
+      // venue, or could not work the lines out, leaves no sample.
+      if (s.leash && lines.worked && s.incomplete.length === 0) {
+        const sample = { at: s.at, since: this.armed(s).since, nowUsd: lines.capital.nowUsd, holdUsd: lines.capital.holdUsd, unclaimedUsd: this.allUnclaimedUsd(s) };
+        state.tierSamples = [...(state.tierSamples ?? []), sample].slice(-600);
+      }
     } catch (err) {
       this.agent.note(`the books could not be published; tried again next round: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  /** At most one request waits at a time, and each carries a promise anyone can check. */
-  async leashRequests(s: Situation, allocation: Allocation): Promise<void> {
+  /**
+   * Asks for the next tier of the ladder, and only when the record of the window has earned it: the book beat
+   * holding, it is net positive, and no cut fell in the window. At most one request waits at a time, each asks
+   * for exactly the next tier, and each carries a promise anyone can check. After a cut the same record earns
+   * the lost tier back: no re-arm is needed for that. An exit-only leash asks for nothing; only the owner re-arms.
+   *
+   * A lookup tool is asked for in the same request and on the same record, never apart from it: the tools the
+   * version in the seat asks for and the leash does not give (its ghost run used the deep review's), as far as
+   * the tier asked for may carry them and the leash's lists have room.
+   */
+  async leashRequests(s: Situation, _allocation: Allocation): Promise<void> {
     const { parts, state } = this.agent;
-    if (!s.leash || !s.gov || parts.dryRun || s.leash.exitOnly) return;
+    if (!s.leash || !s.gov?.leash || parts.dryRun || s.leash.exitOnly) return;
+    // A leash cut this round is newer than the one this round read from the log: nothing is asked on top of it.
+    if (s.gov.leash.leash.version !== s.leash.version) return;
     const mine = s.gov.proposals.filter((p) => p.proposal.kind === 'leash' && p.payer === parts.agentAccount);
     if (mine.some((p) => p.state === 'waiting' || p.state === 'challenged')) return;
-    // Ask only when the agent holds more than the leash lets it place, and not more than once a day.
-    const over = s.capitalUsd - s.leash.maxTotalUsd;
-    if (!(over >= parts.tune.minMoveUsd) || allocation.cashUsd < parts.tune.minMoveUsd) return;
-    if (state.leashRequestAt && Date.parse(s.at) - Date.parse(state.leashRequestAt) < 24 * parts.tune.hourlyMs) return;
-    if (state.snapBacks.length > 0) return; // a leash that was shortened is not asked back; the owner re-arms
-    const up = (usd: number): number => Math.ceil(usd * parts.tune.leashRaise * 100) / 100;
+    const settings = this.tiers();
+    const windowMs = settings.windowHours * parts.tune.hourlyMs;
+    const now = Date.parse(s.at);
+    // One request a window, and the record is judged once an hour.
+    if (state.leashRequestAt && now - Date.parse(state.leashRequestAt) < windowMs) return;
+    if (state.tierCheckedAt && now - Date.parse(state.tierCheckedAt) < parts.tune.hourlyMs) return;
+    if (s.incomplete.length > 0 || !parts.books) return; // the book is not whole this round, or no books are kept
+    // Money that moved this round is in the books already and not in the book as this round read it: fees just
+    // collected would count twice (as collected, and as still waiting). The record is judged in the next round.
+    if (this.agent.report.moved.length > 0) return;
+    state.tierCheckedAt = s.at;
     try {
+      const to = tierAbove(s.leash, settings);
+      if (!to) return;
+      const lines = this.capitalWorked(s);
+      if (!lines.worked) return;
+      // The clean test reads the cuts on the log, and what the agent itself found that cuts the leash: a cut
+      // whose message never reached the log counts all the same.
+      const cuts = [
+        ...s.gov.leashHistory.filter((l) => l.via === 'cut' || l.via === 'exit-only').map((l) => ({ at: l.since, what: l.via === 'cut' ? 'a cut to the leash' : "the owner's exit-only order" })),
+        ...(state.tierBlemishes ?? []).map((b) => ({ at: b.at, what: b.what })),
+      ];
+      // The network fees of earlier rounds go into the books before the record is judged. One that is still
+      // missing fails the record: its cost belongs to the window. This round's own messages are not waited for.
+      const earlier = new Set(state.pendingFees.map((f) => f.txId));
+      await this.bookPendingFees(s);
+      const feesNotBooked = state.pendingFees.filter((f) => earlier.has(f.txId)).length;
+      const verdict = judgeRecord({
+        now: s.at,
+        windowMs,
+        maxGapMs: MAX_BOOKS_GAP_HOURS * parts.tune.hourlyMs,
+        armedSince: this.armed(s).since,
+        leashSince: s.gov.leash.since,
+        samples: state.tierSamples ?? [],
+        live: { nowUsd: lines.capital.nowUsd, holdUsd: lines.capital.holdUsd, unclaimedUsd: this.allUnclaimedUsd(s) },
+        lines: parts.books.all(),
+        scoredExits: (state.tierExits ?? []).map((e) => ({ ...e, savedUsd: e.savedUsd ?? NaN })),
+        unscoredExits: state.exits,
+        cuts,
+        feesNotBooked,
+      });
+      if (!verdict.ok) {
+        this.agent.note(`no request for tier ${to.n} this hour: ${verdict.why.join('; ')}`);
+        return;
+      }
+      // The tools owed to the version in the seat, as far as this tier may ask for them. The others wait.
+      const mayAsk = toolsForTier(to.n, this.agent.has('heir') ? this.agent.heir.toolsOwed(s) : undefined);
+      // A list that is full takes no more. The tool stays owed and the caps are still asked for.
+      const tools = { ...toolsThatFit(toolsInForce(s.leash), mayAsk.ask), notYet: mayAsk.notYet };
+      for (const t of tools.noRoom) this.agent.note(`the tool ${t.entry} for ${ROLE_WORDS[t.role]} is owed and not asked for: the leash's list for ${ROLE_WORDS[t.role]} is full`);
+      for (const t of tools.notYet) this.agent.note(`the tool ${t.entry} for ${ROLE_WORDS[t.role]} is owed and not asked for yet: a request for tier ${t.tier} is the first that may carry it`);
+      let why = requestWhy({ from: tierOf(s.leash, settings), to, leashTotalUsd: s.leash.maxTotalUsd, figures: verdict.figures, holdsUsd: s.capitalUsd });
+      // The reason names the tools where it has the room; the requested leash names them either way.
+      const toolsWhy = tools.ask ? ` Also asks for ${toolWords(tools.ask)}: read-only, tried in the ghost run of the version in the seat.` : '';
+      if (why.length + toolsWhy.length <= 500) why += toolsWhy;
       const proposal = buildLeashRequest(
         s.leash,
         {
-          maxTotalUsd: up(s.leash.maxTotalUsd),
-          maxUsdByGrade: { A: up(s.leash.maxUsdByGrade.A), B: up(s.leash.maxUsdByGrade.B), C: up(s.leash.maxUsdByGrade.C) },
-          maxMovingUsd: up(s.leash.maxMovingUsd),
-          why: `The agent holds $${s.capitalUsd.toFixed(2)} and the leash lets it place $${s.leash.maxTotalUsd.toFixed(2)}, so $${allocation.cashUsd.toFixed(2)} waits idle. It asks for caps ${parts.tune.leashRaise} times as high.`,
+          ...tierWish(s.leash, to),
+          ...(tools.ask ? { addTools: tools.ask } : {}),
+          why,
           promise: { kind: 'no-loss-stop', withinHours: 24 },
         },
         { now: s.at },
@@ -625,6 +937,7 @@ export class Upkeep {
       if (problems.length > 0) throw new Error(`a court could not quote this request: ${problems.join('; ')}`);
       await this.agent.publish({ v: 1, type: 'proposal', proposal });
       state.leashRequestAt = s.at;
+      this.agent.note(`asked for tier ${to.n}${tools.ask ? ` and for ${toolWords(tools.ask)}` : ''}: ${proposal.body.kind === 'leash' ? proposal.body.why : ''}`);
       this.agent.save();
     } catch (err) {
       this.agent.note(`no leash request was made: ${err instanceof Error ? err.message : String(err)}`);
@@ -652,4 +965,10 @@ export class Upkeep {
     }
     this.agent.save();
   }
+}
+
+/** True when two leashes give the same money caps and the same exit-only switch. */
+function sameCaps(a: Leash, b: Leash): boolean {
+  const grades = ['A', 'B', 'C', 'D'] as const;
+  return a.maxTotalUsd === b.maxTotalUsd && a.maxMovingUsd === b.maxMovingUsd && a.exitOnly === b.exitOnly && a.dataBudgetUsdPerDay === b.dataBudgetUsdPerDay && grades.every((g) => a.maxUsdByGrade[g] === b.maxUsdByGrade[g]);
 }

@@ -2,6 +2,7 @@
 // Both adapters stand on this: the liquidity adapter and the token-holding adapter that trades through a pool.
 import { getAddress, solidityPacked } from 'ethers';
 import { NETWORKS, longZero, type NetworkConfig } from '../config.js';
+import type { VenueStateWithDecimals } from '../leash/value.js';
 import type { PoolQuote } from '../rules/sale.js';
 import type { VenueState } from '../types.js';
 import { erc20Abi, poolAbi, quoterAbi } from './abis.js';
@@ -158,21 +159,28 @@ export class SaucerV2Pool {
     return this.reference.tokens[0].isHbar ? prices[0] : prices[1];
   }
 
-  /** The venue's public state: price of each token in dollars, pool depth, and the pool's own numbers. */
-  async state(venueId: string): Promise<VenueState & { pool: NonNullable<VenueState['pool']> }> {
+  /**
+   * The venue's public state: price of each token in dollars, pool depth, and the pool's own numbers. It also
+   * carries the decimals of each token, as the token's own record gave them when the pool was opened, so that
+   * the leash check can value an amount of a token the network config does not name.
+   */
+  async state(venueId: string): Promise<VenueStateWithDecimals & { pool: NonNullable<VenueState['pool']>; decimals: Record<string, number> }> {
     const snap = await this.snapshot();
     const prices = await this.dollarPrices(snap.sqrtPriceX96);
     const priceUsd: Record<string, number> = {};
+    const decimals: Record<string, number> = {};
     let tvlUsd = 0;
     this.tokens.forEach((token, i) => {
       priceUsd[token.id] = prices[i]!;
       if (token.isHbar) priceUsd[HBAR] = prices[i]!;
+      decimals[token.id] = token.decimals;
       tvlUsd += (Number(snap.balances[i]!) / 10 ** token.decimals) * prices[i]!;
     });
     return {
       venueId,
       at: snap.at,
       priceUsd,
+      decimals,
       tvlUsd,
       pool: {
         tick: snap.tick,

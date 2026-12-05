@@ -1,5 +1,5 @@
-// Asking for more leash, and the guards around the wiring: what mainnet refuses, what a dry run
-// never does, and which settings only a test network may change.
+// The guards around the wiring: what mainnet refuses, what a dry run never does, and which settings
+// only a test network may change. Asking for more leash is in tier-gate.test.ts.
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,39 +12,6 @@ import { firstLeash } from '../../src/log/samples.js';
 import type { RiskProfile } from '../../src/types.js';
 import { refuseOptions } from '../../scripts/owner-lib.js';
 import { makeHarness } from './harness.js';
-
-describe('a leash request', () => {
-  it('is made once, with a promise, and counts only after the challenge period or the owner\'s bypass', async () => {
-    const h = makeHarness({ usdc: 40_000_000n, features: ['leash-requests'], leash: { maxTotalUsd: 20, maxUsdByGrade: { A: 20, B: 20, C: 10, D: 0 }, maxMovingUsd: 20 } });
-    await h.signLeash();
-    h.drill('B');
-    h.model({});
-    const first = await h.round();
-    expect(first.capitalUsd).toBeCloseTo(40, 0);
-    const requests = async () => (await h.messages()).flatMap((m) => (m.type === 'proposal' && m.proposal.kind === 'leash' ? [m.proposal] : []));
-    const made = await requests();
-    expect(made.length).toBe(1);
-    expect(made[0]!.promise).toMatch(/no-loss-stop/);
-    expect(made[0]!.body.kind === 'leash' && made[0]!.body.leash.maxTotalUsd).toBe(30);
-    expect(first.leash?.version).toBe(1); // asking changes nothing by itself
-
-    // At most one waits at a time.
-    h.advance(2 * 3_600_000);
-    h.model({});
-    const second = await h.round();
-    expect((await requests()).length).toBe(1);
-    expect(second.leash?.version).toBe(1);
-
-    // The owner ends the wait on the public log: the longer leash is in force, and the allocator uses it.
-    await h.ownerLog.publish({ v: 1, type: 'bypass', target: 'challenge-period', proposalId: made[0]!.id, note: 'agreed', at: h.now().toISOString() });
-    h.advance(1000);
-    h.model({}, {});
-    const third = await h.round();
-    expect(third.leash?.version).toBe(2);
-    expect(third.leash?.via).toBe('proposal');
-    expect(third.allocation!.targets[0]!.targetUsd).toBe(30);
-  });
-});
 
 describe('the wiring guards', () => {
   const dir = mkdtempSync(join(tmpdir(), 'stakeout-wire-'));

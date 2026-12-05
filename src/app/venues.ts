@@ -46,7 +46,7 @@ export class Venues {
   private readonly unsupported = new Set<string>();
   private readonly tokenPools: Record<string, string>;
 
-  constructor(private readonly parts: Pick<Parts, 'chain' | 'sender' | 'network' | 'now'> & Partial<Pick<Parts, 'readers'>>, tokenPools: Record<string, string> = tokenPoolsFromEnv(process.env.STAKEOUT_TOKEN_POOLS)) {
+  constructor(private readonly parts: Pick<Parts, 'chain' | 'sender' | 'network' | 'now'> & Partial<Pick<Parts, 'readers' | 'say'>>, tokenPools: Record<string, string> = tokenPoolsFromEnv(process.env.STAKEOUT_TOKEN_POOLS)) {
     this.tokenPools = tokenPools;
   }
 
@@ -99,12 +99,12 @@ export class Venues {
       }
     }
     try {
-      const { chain, sender, network } = this.parts;
+      const { chain, sender, network, say } = this.parts;
       // Read-only first, to learn the pool's tokens; a dollar-to-dollar pool is a steady placement.
       const probe = await SaucerV2Adapter.open({ chain, poolId: parsed.entity, venueId });
       const steady = probe.ref.tokens.every((t) => isDollarToken(network, t));
       const now = (): number => this.parts.now().getTime();
-      const adapter = await SaucerV2Adapter.open({ chain, poolId: parsed.entity, venueId, exposure: steady ? 'steady' : 'moving', now, ...(sender ? { sender } : {}) });
+      const adapter = await SaucerV2Adapter.open({ chain, poolId: parsed.entity, venueId, exposure: steady ? 'steady' : 'moving', now, ...(sender ? { sender } : {}), ...(say ? { log: say } : {}) });
       this.open.set(venueId, adapter);
       this.refused.delete(venueId);
       return adapter;

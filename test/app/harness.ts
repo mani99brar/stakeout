@@ -46,6 +46,8 @@ const reverted = (): Response =>
 export interface HarnessOptions {
   features?: Feature[];
   tune?: Partial<Tuning>;
+  // The tier ladder's settings. Default: the mainnet ladder, on which the harness's $500 leash is the lowest tier.
+  tiers?: Parts['tiers'];
   leash?: Partial<Leash> | null; // null: the owner signs nothing
   usdc?: bigint; // idle USDC the agent starts with
   submitDelayMs?: () => number; // how slow the consensus service is, asked per message
@@ -243,6 +245,7 @@ export function makeHarness(opts: HarnessOptions = {}) {
     logTxIds: [],
     drillFile,
     tune,
+    tiers: opts.tiers ?? { scale: 1, windowHours: 6 },
     heirAsk:
       opts.heirAsk ??
       (async () => {

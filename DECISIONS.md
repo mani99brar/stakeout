@@ -1,7 +1,7 @@
 # Design decisions
 
-The product, each mechanism and every limit below were decided by the owner in design sessions on 3 and 4
-December 2026, held as question-and-answer rounds. His answers are quoted as he gave them. This file is the
+The product, each mechanism and every limit below were decided by the owner in design sessions on 3, 4 and
+5 December 2026, held as question-and-answer rounds. His answers are quoted as he gave them. This file is the
 design record the code is built from.
 
 | Topic | The owner's decision |
@@ -35,3 +35,27 @@ design record the code is built from.
 | What must be live | "Positions and the leash, The x402 risk reads, The market for unsure decisions, The heir" |
 | Capital | $2,000, then $5,000 |
 | The agent's thinking | Runs on the owner's Claude plan through `claude -p` |
+| Where the leash is enforced (5 Dec) | "option A is good for now and the idea being it moves to onchain enforcement": for the hackathon the agent's own code checks the leash and the bond sits at Kleros; an on-chain vault that holds the money comes next |
+| How the leash grows (5 Dec) | "lets think of the leash will work and progress how much more pwoer the agent will get in future based on the results"; picked fixed tiers, published in advance |
+| What earns the next tier (5 Dec) | Picked "A mix of all three": the agent beats just holding, is net positive, and has a clean record (no cut, broken promise or costly false alarm) over the window. Net positive counts pool fees minus network fees and losses: "yeah makes sense for this , with the model's cost reported beside it" (the model runs on the owner's plan and is not billed per call) |
+| The tiers (5 Dec) | $500, $1,000, $2,500, $5,000, then doubling at each step; scaled down on testnet: "yeah the lash also sounds good to me" |
+| What a tier unlocks (5 Dec) | "Riskier venues, Holding tokens, Other chains, Data and approvals, hiriing other x402 agents and more it should not be limited" |
+| After a cut (5 Dec) | Picked "Drop a tier by itself": a cut drops the agent one tier, with no re-arm needed, and it earns the step back. This replaces two draft lines of POLICY.md: the loss stop "stays out until the owner re-arms" and a guilty ruling "drops to exit-only until the owner re-arms it" |
+| How long a record must hold (5 Dec) | Picked "Short, for the demo" |
+| A ceiling on the tiers (5 Dec) | "Nah the challenge flow is good and ideally everything is backed by Kleros": no ceiling; each step is the agent's request, its challenge period and Kleros if disputed |
+| What is built before the deadline (5 Dec) | Picked the docs and a record gate: the agent asks for the next tier only when its record meets the bar |
+| Exits under a policy problem or an unknown send (5 Dec) | "Exits always run": a policy fingerprint on the log that is missing or differs blocks entries only, and while a send's fate is unknown the agent may still leave; only the sale of what came out waits. This replaces two draft lines of POLICY.md: the agent "only watches and moves no money, not even to leave", and a hold stops "every money move, the loss stop included" |
+| The owner's draft-heir note (5 Dec) | "Yes, public direction": the note of the owner's `draft-heir` order on the public log is his direction to the heir's writer, and the draft must try it. The agent still writes the draft; the ghost run and the challenge decide |
+| Who may look things up (5 Dec) | Picked "Heir writer + deep review": both get read-only lookups (mirror node, SaucerSwap, HashScan, web search), each logged with the call. The quick check has none |
+| The record's window (5 Dec) | 6 hours, a setting that can lengthen it. This sets the "Short, for the demo" above |
+| The owner's own exit-only order (5 Dec) | Still needs his re-arm. Dropping one tier with no re-arm is for the four cuts only |
+| Tools through the leash (5 Dec) | "the idea of it being self improving and iterating on itself should work by providing it more tools and access we will reach a smarter defi agent": lookup tools and sources are granted through the leash and asked for by a leash request, and an heir may try a new tool only in its ghost run |
+| Smart agent, light code (5 Dec) | "the agent should be smart and it should be easy to safeguard it against more these kind of attacks ... instead of hand holding it and writing the entire code for it": code gives the agent senses (what it can see, and when to wake the model); the judgement's prompt says what a pattern means |
+| Grade C on tier 1 (5 Dec) | "Keep grade C at $100": every tier gives grade C 20% of its total, tier 1 included, so tier 1 is the starting leash's own caps ($100 of the $500 for grade C on mainnet; a test network scales it down). What tier 2 adds is more pools. This replaces the lines that gave grade C money only "from tier 2" and had tier 2 add "grade C money" |
+| Money that moved with no receipt (5 Dec) | "Count the money from the chain": when the agent learns from the mirror node that an exit or a collect it sent itself went through although it holds no receipt, it books what that transaction moved to and from its own account, and its fee, from the mirror node's record of that same transaction, once, marked as taken from the chain with no receipt and with the transaction id. Nothing is booked for a transaction it did not send, from a balance difference alone, or when the record cannot be read or the transaction failed; then the book may read low and the loss stop may fire, as before. The hold on entries and sales, the incident on the log and the owner's `resolved` are unchanged. This replaces the line "Nothing books money that moved with no receipt" |
+| Loss stops in a row (5 Dec) | "Keep it": after a loss stop the agent drops one tier and, once its sale is done, may enter again, with no other wait and no limit on stops in a row |
+| An entry after a lookup (5 Dec) | "Drop it": the rule that a RE-ENTER from a deep review with lookups counts only where the review, asked again without any lookup, also says RE-ENTER is removed, and no rule takes its place |
+| Who adds a tool (5 Dec) | "Only through the agent's request": a lookup tool comes onto the leash only inside the agent's request for a tier |
+| Which tier may ask for tools (5 Dec) | "Keep tier 2 and tier 3": more hosts for the heir's writer from tier 2, for the deep review from tier 3 |
+| The owner's direction on a clean record (5 Dec) | Picked that a direction is tried also when every scored call was right, and "it can aim for more profit": the direction may aim at earning more, not only at correcting a miss. The draft still goes on trial only as a ghost run and takes the seat only through the public handover |
+| Five smaller lines (5 Dec) | Kept as written: lookups of a try whose answer was dropped go on the public log, marked as dropped; a ghost run may read a host that only the draft named; a venue's fee, a market's reward and paid data are shown beside "net positive" and not counted in it; one event costs one tier; the rule that takes out money above the caps runs every round |

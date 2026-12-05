@@ -8,6 +8,7 @@
 /** One transaction as the mirror node's /api/v1/transactions lists it. Only the fields read here. */
 export interface MirrorTxRow {
   transaction_id?: string;
+  consensus_timestamp?: string;
   name?: string;
   result?: string;
   node?: string | null;
@@ -50,4 +51,82 @@ export function isQueryPayment(row: MirrorTxRow, account: string): boolean {
 /** True when this row of the agent's own transactions went through and could have moved money. */
 export function movedMoney(row: MirrorTxRow, account: string): boolean {
   return MONEY_TX.has(row.name ?? '') && row.result === 'SUCCESS' && !isQueryPayment(row, account);
+}
+
+/** One form for a transaction id: the mirror node writes 0.0.N-secs-nanos, the SDK 0.0.N@secs.nanos. */
+export const txKey = (id: string): string => id.replace('@', '-').replace(/\.(\d+)$/, '-$1');
+
+/** What one transaction did to one account, as the mirror node's records of it show. */
+export interface ChainEffect {
+  name: string; // the kind of transaction, e.g. CONTRACTCALL
+  consensusTimestamp: string; // seconds.nanoseconds
+  feeTinybar: bigint; // the network fee charged for it
+  hbarTinybar: bigint; // the account's HBAR change apart from that fee (negative: paid out)
+  tokens: Record<string, bigint>; // the account's net change per token, none of them zero
+}
+
+/** A whole number of the smallest unit as the mirror node writes it, or null for anything else. */
+function whole(value: unknown): bigint | null {
+  if (typeof value === 'number') return Number.isSafeInteger(value) ? BigInt(value) : null;
+  if (typeof value === 'string' && /^-?\d+$/.test(value)) return BigInt(value);
+  return null;
+}
+
+/**
+ * Reads what one transaction did to `account` from the records the mirror node's /api/v1/transactions/{id} lists
+ * under its id, counted as the sender counts a receipt (src/venues/sender.ts and Runner.receipt): HBAR from the
+ * transaction's own record only, which nets every HBAR movement of the whole transaction, and tokens from it and
+ * the records made inside it (nonce above 0), one per token-service step. A failed duplicate beside the
+ * transaction, and the records made inside that duplicate, are left out.
+ *
+ * Refused, with the reason, whenever the records do not settle it: none, or not exactly one top-level record that
+ * went through, a transaction another account paid for, a record inside it that did not go through or does not
+ * name its parent, an account that is not in the transfers at all, or a fee or an amount that is not a whole
+ * number.
+ */
+export function chainEffect(records: unknown, account: string): { ok: true; effect: ChainEffect } | { ok: false; why: string } {
+  const no = (why: string): { ok: false; why: string } => ({ ok: false, why });
+  if (!Array.isArray(records) || records.length === 0) return no('the mirror node gave no records of it');
+  type Row = Record<string, unknown>;
+  const rows = records.filter((r): r is Row => typeof r === 'object' && r !== null);
+  if (rows.length !== records.length) return no('a record of it is not an object');
+  if (rows.some((r) => typeof r.nonce !== 'number')) return no('a record of it gives no nonce');
+  const tops = rows.filter((r) => r.nonce === 0 && r.scheduled !== true);
+  const through = tops.filter((r) => r.result === 'SUCCESS');
+  if (through.length === 0) return no(`it did not go through (${tops.map((r) => String(r.result)).join(', ') || 'no top-level record'})`);
+  if (through.length > 1) return no('more than one top-level record of it went through');
+  const main = through[0]!;
+  if (typeof main.consensus_timestamp !== 'string' || !/^\d{1,12}\.\d{9}$/.test(main.consensus_timestamp) || typeof main.name !== 'string') return no('its record gives no consensus time or kind');
+  // The fee below is the payer's: a transaction another account paid for is not read as this account's.
+  if (typeof main.transaction_id !== 'string' || !main.transaction_id.startsWith(`${account}-`)) return no(`it was not paid for by ${account}`);
+  const inside = rows.filter((r) => r.nonce !== 0);
+  if (inside.some((r) => typeof r.parent_consensus_timestamp !== 'string')) return no('a record made inside it does not name its parent');
+  const own = inside.filter((r) => r.parent_consensus_timestamp === main.consensus_timestamp);
+  if (own.some((r) => r.result !== 'SUCCESS')) return no('a record made inside it did not go through');
+
+  // The fee is the transaction's own, as its receipt states it; a record made inside it is charged nothing.
+  const feeTinybar = whole(main.charged_tx_fee);
+  if (feeTinybar === null || feeTinybar < 0n) return no('the fee it was charged is not a whole number of tinybars');
+  if (!Array.isArray(main.transfers)) return no('its record lists no HBAR transfers');
+  let net: bigint | null = null;
+  for (const t of main.transfers as Row[]) {
+    if (t?.account !== account) continue;
+    const amount = whole(t.amount);
+    if (amount === null) return no('an HBAR amount in its record is not a whole number');
+    net = (net ?? 0n) + amount;
+  }
+  if (net === null) return no(`${account} is not in its HBAR transfers`);
+  const tokens: Record<string, bigint> = {};
+  for (const r of [main, ...own]) {
+    if (r.token_transfers === undefined) continue;
+    if (!Array.isArray(r.token_transfers)) return no('a record of it lists its token transfers in a form not known');
+    for (const t of r.token_transfers as Row[]) {
+      if (t?.account !== account) continue;
+      const amount = whole(t.amount);
+      if (amount === null || typeof t.token_id !== 'string') return no('a token amount in its records is not a whole number of a named token');
+      tokens[t.token_id] = (tokens[t.token_id] ?? 0n) + amount;
+    }
+  }
+  for (const token of Object.keys(tokens)) if (tokens[token] === 0n) delete tokens[token];
+  return { ok: true, effect: { name: main.name, consensusTimestamp: main.consensus_timestamp, feeTinybar, hbarTinybar: net + feeTinybar, tokens } };
 }

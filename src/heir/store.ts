@@ -3,12 +3,14 @@
 //   prompt.md        the prompt template (its bytes are what promptHash covers)
 //   thresholds.json  the thresholds
 //   model.txt        the model name
-//   meta.json        where it came from: its parent, when it was written, by whom and why
+//   meta.json        where it came from: its parent, when it was written, by whom and why, and the lookup
+//                    tools it asks for beyond the leash, if any (tried in its ghost run only; see below)
 //
 // A folder that holds anything else, or whose contents do not hash to its name, is refused on read.
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Thresholds } from '../types.js';
+import { cleanTools } from '../leash/tools.js';
+import type { LeashTools, Thresholds } from '../types.js';
 import {
   type BrainVersion,
   type VersionParts,
@@ -24,6 +26,11 @@ export interface VersionMeta {
   createdAt: string;
   writtenBy: 'the owner' | 'the agent';
   note: string; // why this version exists, in plain words
+  /**
+   * Lookup tools the version asks for, by role. They are a wish and no grant: its ghost run may use the deep
+   * review's, where no money moves. In the seat it uses only what the leash in force lists. Not part of the hash.
+   */
+  tools?: LeashTools;
 }
 
 export interface StoredVersion extends BrainVersion {
@@ -37,13 +44,17 @@ const ACTIVE_FILE = 'ACTIVE';
 function checkMeta(meta: unknown): VersionMeta {
   if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) throw new Error('meta.json must be an object');
   const m = meta as Record<string, unknown>;
-  const keys = Object.keys(m).sort().join(',');
-  if (keys !== 'createdAt,note,parent,writtenBy') throw new Error(`meta.json has unexpected fields: ${keys}`);
+  const keys = Object.keys(m).filter((k) => k !== 'tools' || m.tools === undefined).sort().join(',');
+  if (keys !== 'createdAt,note,parent,writtenBy' && keys !== 'createdAt,note,parent,tools,writtenBy') throw new Error(`meta.json has unexpected fields: ${keys}`);
   if (m.parent !== null && (typeof m.parent !== 'string' || !HASH.test(m.parent))) throw new Error('meta.parent must be a version hash or null');
   if (typeof m.createdAt !== 'string' || Number.isNaN(Date.parse(m.createdAt))) throw new Error('meta.createdAt must be a time');
   if (m.writtenBy !== 'the owner' && m.writtenBy !== 'the agent') throw new Error('meta.writtenBy must be the owner or the agent');
   if (typeof m.note !== 'string' || m.note.length > 2000) throw new Error('meta.note must be text of at most 2000 characters');
-  return { parent: m.parent, createdAt: m.createdAt, writtenBy: m.writtenBy, note: m.note };
+  if (m.tools === undefined) return { parent: m.parent, createdAt: m.createdAt, writtenBy: m.writtenBy, note: m.note };
+  // Only the two kinds of tool are kept on disk: anything else in the list stops the version being read.
+  const tools = cleanTools(m.tools, Number.MAX_SAFE_INTEGER);
+  if (tools.refused.length > 0 || !tools.tools) throw new Error(`meta.tools must list tools by role: ${tools.refused.join('; ') || 'it is empty'}`);
+  return { parent: m.parent, createdAt: m.createdAt, writtenBy: m.writtenBy, note: m.note, tools: tools.tools };
 }
 
 /** Writes a file so that a reader sees the old content or the new, never half of either. */

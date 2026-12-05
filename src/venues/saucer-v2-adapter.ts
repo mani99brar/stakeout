@@ -40,6 +40,8 @@ export interface SaucerV2AdapterOptions {
   now?: () => number;
   /** The most the venue may charge for a mint, in tinycents (1 cent = 100,000,000). Above it, enter is refused. */
   maxMintFeeTinycents?: bigint;
+  /** Where a line for the operator goes, such as a position NFT left alone because the owner did not bring it in. */
+  log?: (line: string) => void;
 }
 
 /**
@@ -74,6 +76,9 @@ export class SaucerV2Adapter implements VenueAdapter {
   private readonly sender: TxSender | undefined;
   private readonly runnerOpts: RunnerOptions;
   private readonly maxMintFeeTinycents: bigint;
+  private readonly log: (line: string) => void;
+  /** Verdicts read from position NFT histories, by `<account>|<serial>`: true when the account itself brought the NFT in. */
+  private readonly broughtIn = new Map<string, boolean>();
 
   private constructor(
     readonly pool: SaucerV2Pool,
@@ -82,6 +87,7 @@ export class SaucerV2Adapter implements VenueAdapter {
     this.chain = opts.chain;
     this.sender = opts.sender;
     this.maxMintFeeTinycents = opts.maxMintFeeTinycents ?? MAX_MINT_FEE_TINYCENTS;
+    this.log = opts.log ?? ((line) => console.log(line));
     if (this.sender && this.sender.network !== this.chain.network) throw new Error('sender and chain reader are on different networks');
     this.runnerOpts = { simulate: opts.simulate ?? true, pause: opts.pause ?? sleep, now: opts.now ?? Date.now };
     const [a, b] = pool.tokens;
@@ -132,23 +138,62 @@ export class SaucerV2Adapter implements VenueAdapter {
   /**
    * The owner's position NFTs in this pool that still have liquidity or money owed, as the position manager
    * records them: no prices and no fee estimate, so it works whatever state the pool's price is in.
+   * Only NFTs the owner brought in itself count; see broughtInBy.
    */
   private async rawPositions(owner: string): Promise<{ evmAddress: string; raws: RawPosition[] }> {
     const account = await this.chain.get<{ account?: string; evm_address?: string }>(`/api/v1/accounts/${owner}?transactions=false`);
     if (!account.account || !account.evm_address) throw new Error(`mirror node does not know account ${owner}`);
+    const accountId = account.account;
     const nfts = await getAllPages<{ serial_number?: number; deleted?: boolean }>(
       this.chain,
-      `/api/v1/accounts/${account.account}/nfts?token.id=${this.pool.cfg.saucer.positionNft}&limit=100`,
+      `/api/v1/accounts/${accountId}/nfts?token.id=${this.pool.cfg.saucer.positionNft}&limit=100`,
       'nfts',
     );
     const serials = nfts.filter((n) => !n.deleted && typeof n.serial_number === 'number').map((n) => n.serial_number!);
     const raws = (await Promise.all(serials.map((serial) => this.rawPosition(serial)))).filter(
       (raw): raw is RawPosition => raw !== null && (raw.liquidity > 0n || raw.tokensOwed0 > 0n || raw.tokensOwed1 > 0n),
     );
-    return { evmAddress: account.evm_address, raws };
+    const own = await Promise.all(raws.map((raw) => this.broughtInBy(accountId, raw.serial)));
+    return { evmAddress: account.evm_address, raws: raws.filter((_, i) => own[i]) };
   }
 
-  /** Every position NFT the owner holds in this pool that still has liquidity or money owed. */
+  /**
+   * Whether the account itself paid for the transaction that brought this position NFT into it. Anyone can mint
+   * a position to any account for a few cents, and such a gift is not the account's position: it is left alone,
+   * so it can never stand in for the real one. The account's own mint is paid by the account, as every
+   * transaction its sender signs is.
+   *
+   * The NFT's history on the mirror node says it: the newest transfer to the account, and the payer named at the
+   * front of that transfer's transaction id. Only the newest page is read, so however long a history someone
+   * gives an NFT before sending it, the read stays one call. A history that cannot be read, or that does not show
+   * the NFT coming in, fails the read like any other position read: a position that may be the account's own is
+   * never set aside on a guess. A verdict that was read is kept, since only the account can move the NFT on.
+   */
+  private async broughtInBy(accountId: string, serial: number): Promise<boolean> {
+    const key = `${accountId}|${serial}`;
+    const known = this.broughtIn.get(key);
+    if (known !== undefined) return known;
+    const path = `/api/v1/tokens/${this.pool.cfg.saucer.positionNft}/nfts/${serial}/transactions?order=desc&limit=100`;
+    const body = await this.chain.get<{ transactions?: unknown } | null>(path);
+    const rows = body?.transactions;
+    if (!Array.isArray(rows)) throw new Error(`mirror node answered without the history of position NFT ${serial}`);
+    let newest: { at: bigint; payer: string } | null = null;
+    for (const row of rows as ({ receiver_account_id?: unknown; transaction_id?: unknown; consensus_timestamp?: unknown } | null)[]) {
+      if (row?.receiver_account_id !== accountId) continue;
+      const at = /^(\d+)\.(\d{1,9})$/.exec(String(row.consensus_timestamp));
+      const id = /^(\d+\.\d+\.\d+)-\d+-\d+$/.exec(String(row.transaction_id));
+      if (!at || !id) throw new Error(`mirror node gave a transfer of position NFT ${serial} that cannot be read`);
+      const time = BigInt(at[1]!) * 1_000_000_000n + BigInt(at[2]!.padEnd(9, '0'));
+      if (!newest || time > newest.at) newest = { at: time, payer: id[1]! };
+    }
+    if (!newest) throw new Error(`the mirror node's history of position NFT ${serial} does not show it coming into ${accountId}`);
+    const own = newest.payer === accountId;
+    this.broughtIn.set(key, own);
+    if (!own) this.log(`${this.ref.id}: position NFT ${serial} is left alone: ${newest.payer} paid to bring it into ${accountId}, not ${accountId} itself`);
+    return own;
+  }
+
+  /** Every position NFT the owner brought into its account itself in this pool that still has liquidity or money owed. */
   async readPositions(owner: string): Promise<PoolPosition[]> {
     const { evmAddress, raws } = await this.rawPositions(owner);
     if (raws.length === 0) return [];

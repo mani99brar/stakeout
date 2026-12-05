@@ -57,6 +57,9 @@ export interface SentRecord {
   amount?: bigint;
   failed?: string;
   txId?: string; // set once the transaction reached consensus, failed or not
+  // What the transaction did to its payer, as its record on the mirror node shows it: the fee charged, the
+  // payer's net HBAR change with that fee in it, and its net change per token. Set once it reached consensus.
+  effect?: { feeTinybar: bigint; hbarDelta: bigint; tokenDeltas: Record<string, bigint> };
 }
 
 const lower = (address: string): string => address.toLowerCase();
@@ -190,6 +193,7 @@ export class FakeWorld implements ChainReader {
       const pool = this.state.pools.get(parts[1]);
       if (pool) return { evm_address: pool.address } as T;
     }
+    if (parts[0] === 'tokens' && parts[1] === this.cfg.saucer.positionNft && parts[2] === 'nfts' && parts[4] === 'transactions') return this.nftTransactions(Number(parts[3]), url) as T;
     if (parts[0] === 'tokens' && parts[1]) {
       const info = this.tokenInfo.get(parts[1]);
       if (info) return { symbol: info.symbol, decimals: String(info.decimals), type: 'FUNGIBLE_COMMON' } as T;
@@ -209,6 +213,7 @@ export class FakeWorld implements ChainReader {
       const extra = this.extraTransactions.filter((r) => r.transaction_id.startsWith(`${account}-`) && Number(r.consensus_timestamp.split('.')[0]) >= since);
       return { transactions: [...transactions, ...extra], links: { next: null } } as T;
     }
+    if (parts[0] === 'transactions' && parts[1]) return this.transactionRecords(path, parts[1]) as T;
     if (parts[0] === 'network' && parts[1] === 'exchangerate') return { current_rate: this.rate, next_rate: this.rate } as T;
     if (parts[0] === 'accounts' && parts[1]) {
       const account = this.accounts.get(parts[1]) ?? [...this.accounts.values()].find((a) => a.evm === lower(parts[1]!));
@@ -232,6 +237,63 @@ export class FakeWorld implements ChainReader {
       }
     }
     throw new NotFound(path);
+  }
+
+  /**
+   * One transaction by its id, as the mirror node's /api/v1/transactions/{id} lists it: the transaction itself
+   * (nonce 0) with its fee and every HBAR movement netted per account, then one record per token-service step
+   * inside it (nonce 1, 2 ...), each naming the transaction's consensus time as its parent and charged nothing,
+   * as the testnet records in test/watch/fixtures/trading-pool.testnet.json show. Only the payer's own side and
+   * one counterparty are modelled. Like the real service: an id not in the 0.0.N-seconds-nanos form is a bad
+   * request, and an id it has never seen is not found.
+   */
+  private transactionRecords(path: string, id: string): { transactions: unknown[] } {
+    const m = /^(\d+\.\d+\.\d+)-(\d+)-(\d+)$/.exec(id);
+    if (!m) throw new Error(`mirror node answered 400 for ${path}`);
+    const extra = this.extraTransactions.filter((r) => r.transaction_id === id);
+    if (extra.length > 0) return { transactions: extra };
+    const record = this.sent.find((r) => r.txId === `${m[1]}@${m[2]}.${m[3]}`);
+    if (!record?.effect) throw new NotFound(path);
+    const { feeTinybar, hbarDelta, tokenDeltas } = record.effect;
+    const payer = m[1]!;
+    const at = `${m[2]}.${m[3]}`;
+    const counterparty = record.contractId ?? record.spenderId ?? '0.0.98';
+    const name = { call: 'CONTRACTCALL', approve: 'CRYPTOAPPROVEALLOWANCE', associate: 'TOKENASSOCIATE' } as const;
+    const moved = -(hbarDelta + feeTinybar); // what went to the other side, apart from the fee
+    const top = {
+      transaction_id: id,
+      consensus_timestamp: at,
+      parent_consensus_timestamp: null,
+      nonce: 0,
+      scheduled: false,
+      name: name[record.kind],
+      result: record.failed ? 'CONTRACT_REVERT_EXECUTED' : 'SUCCESS',
+      charged_tx_fee: Number(feeTinybar),
+      transfers: [
+        { account: payer, amount: Number(hbarDelta), is_approval: false },
+        { account: '0.0.802', amount: Number(feeTinybar), is_approval: false },
+        ...(moved !== 0n ? [{ account: counterparty, amount: Number(moved), is_approval: false }] : []),
+      ],
+      token_transfers: [],
+      nft_transfers: [],
+    };
+    const children = Object.entries(tokenDeltas).map(([tokenId, delta], i) => ({
+      transaction_id: id,
+      consensus_timestamp: `${m[2]}.${String(Number(m[3]) + i + 1).padStart(9, '0')}`,
+      parent_consensus_timestamp: at,
+      nonce: i + 1,
+      scheduled: false,
+      name: 'CRYPTOTRANSFER',
+      result: 'SUCCESS',
+      charged_tx_fee: 0,
+      transfers: [],
+      token_transfers: [
+        { token_id: tokenId, account: payer, amount: Number(delta), is_approval: false },
+        { token_id: tokenId, account: counterparty, amount: Number(-delta), is_approval: false },
+      ],
+      nft_transfers: [],
+    }));
+    return { transactions: [top, ...children] };
   }
 
   async call(req: CallRequest): Promise<string> {
@@ -310,16 +372,19 @@ export class FakeWorld implements ChainReader {
       this.debit(account.evm, fee); // a failed transaction still pays its fee
       if (err instanceof Revert) {
         record.failed = err.message;
+        record.effect = { feeTinybar: fee, hbarDelta: -fee, tokenDeltas: {} };
         throw new TxFailed('CONTRACT_REVERT_EXECUTED', err.message, txId);
       }
       throw err;
     }
     this.debit(account.evm, fee);
+    this.recordMints(account, txId, snapshot);
     const tokenDeltas: Record<string, bigint> = {};
     for (const tokenId of this.tokenInfo.keys()) {
       const delta = this.tokenOf(tokenId, account.evm) - (snapshot.tokens.get(`${tokenId}|${account.evm}`) ?? 0n);
       if (delta !== 0n) tokenDeltas[tokenId] = delta;
     }
+    record.effect = { feeTinybar: fee, hbarDelta: this.hbarOf(account.evm) - (snapshot.hbar.get(account.evm) ?? 0n), tokenDeltas: { ...tokenDeltas } };
     const nfts: TxOutcome['nfts'] = [];
     for (const [serial, position] of this.state.positions) {
       if (!snapshot.positions.has(serial) && position.owner === account.evm) {
@@ -337,6 +402,49 @@ export class FakeWorld implements ChainReader {
       callResult,
       gasUsed: callResult === null ? 0 : 100_000,
     };
+  }
+
+  // ----- position NFT history, as the mirror node lists it -----
+
+  /** Every transfer of each position NFT, oldest first. */
+  private readonly nftRows = new Map<number, NftRow[]>();
+
+  /**
+   * Writes down the position NFTs a finished transaction minted. A mint is two rows under the payer's
+   * transaction id: the NFT minted to the position manager, then handed to the recipient. The adapter reads
+   * only the receiver and the transaction id of a row.
+   */
+  private recordMints(payer: FakeAccount, txId: string, before: State): void {
+    const [sec, nanos] = txId.split('@')[1]!.split('.') as [string, string];
+    const manager = this.cfg.saucer.positionManager;
+    const row = (nonce: number, type: string, sender: string | null, receiver: string | null): NftRow => ({
+      consensus_timestamp: `${sec}.${String(Number(nanos) * 10 + nonce).padStart(9, '0')}`,
+      is_approval: false,
+      nonce,
+      receiver_account_id: receiver,
+      sender_account_id: sender,
+      transaction_id: `${payer.id}-${sec}-${nanos}`,
+      type,
+    });
+    for (const [serial, position] of this.state.positions) {
+      if (before.positions.has(serial)) continue;
+      const receiver = [...this.accounts.values()].find((a) => a.evm === position.owner)?.id ?? null;
+      this.nftRows.set(serial, [row(1, 'TOKENMINT', null, manager), row(2, 'CRYPTOTRANSFER', manager, receiver)]);
+    }
+  }
+
+  /** GET /api/v1/tokens/{id}/nfts/{serial}/transactions: newest first unless asked otherwise, `limit` rows a page. */
+  private nftTransactions(serial: number, url: URL): { transactions: NftRow[]; links: { next: string | null } } {
+    const rows = this.nftRows.get(serial);
+    if (!rows) throw new NotFound(url.pathname);
+    const order = url.searchParams.get('order') ?? 'desc';
+    const limit = Number(url.searchParams.get('limit') ?? 25);
+    if ((order !== 'asc' && order !== 'desc') || !Number.isInteger(limit) || limit < 1) throw new Error(`mirror node answered 400 for ${url.pathname}`);
+    const listed = order === 'desc' ? [...rows].reverse() : rows;
+    const page = listed.slice(0, Math.min(limit, 100));
+    const last = page[page.length - 1];
+    const next = listed.length > page.length && last ? `${url.pathname}?order=${order}&limit=${limit}&timestamp=${order === 'desc' ? 'lt' : 'gt'}:${last.consensus_timestamp}` : null;
+    return { transactions: page, links: { next } };
   }
 
   // ----- the contracts -----
@@ -650,6 +758,17 @@ function cloneState(state: State): State {
     nextSerial: state.nextSerial,
     pools: new Map([...state.pools].map(([id, pool]) => [id, { ...pool }])),
   };
+}
+
+/** One row of a position NFT's history, in the mirror node's shape. */
+interface NftRow {
+  consensus_timestamp: string;
+  is_approval: boolean;
+  nonce: number;
+  receiver_account_id: string | null;
+  sender_account_id: string | null;
+  transaction_id: string;
+  type: string;
 }
 
 class FakeSender implements TxSender {
