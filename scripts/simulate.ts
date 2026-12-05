@@ -8,13 +8,15 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execSync } from 'node:child_process';
-import { LIMITS, NETWORKS } from '../src/config.js';
+import { featuresFromEnv, LIMITS, NETWORKS } from '../src/config.js';
 import { Agent, type RoundReport } from '../src/app/agent.js';
 import { answersFile, type AnswerRecord } from '../src/app/answers.js';
 import type { Parts, Tuning } from '../src/app/parts.js';
+import { readPolicy, tuningFromEnv } from '../src/app/wire.js';
 import { settingsFromEnv } from '../src/brain/settings.js';
 import { BRAINS_DIR } from '../src/heir/active.js';
 import { Books } from '../src/log/books.js';
+import { DEFAULT_CHALLENGE_PERIOD_MS } from '../src/log/governance.js';
 import { HcsLog } from '../src/log/hcs-log.js';
 import { Mirror } from '../src/log/mirror.js';
 import { firstLeash } from '../src/log/samples.js';
@@ -144,25 +146,10 @@ const readers = makeReaders('mainnet', { http, now: () => clockMs });
 const work = mkdtempSync(join(tmpdir(), 'stakeout-sim-'));
 const brainsDir = join(work, 'brains');
 cpSync(BRAINS_DIR, brainsDir, { recursive: true });
-const policyText = readFileSync('POLICY.md', 'utf8');
-const policy = { text: policyText, hash: `sha256:${createHash('sha256').update(policyText).digest('hex')}` };
-const tune: Tuning = {
-  publishDeadlineMs: LIMITS.publishDeadlineMs,
-  lateWaitMs: 2_000,
-  hourlyMs: LIMITS.hourlyMs,
-  feeReserveTinybar: 5n * HBAR_TINY,
-  minMoveUsd: 1,
-  collectMinUsd: 1,
-  marketWindowMs: LIMITS.marketWindowMs,
-  marketChallengeSec: 4 * 3600,
-  marketLeavePct: 60,
-  minBetTinybar: 10_000_000n,
-  maxBetTinybar: 10_000_000_000n,
-  costlyFalseAlarmUsd: LIMITS.costlyFalseAlarmUsd,
-  assumeCapitalUsd: 500,
-  leashRaise: 1.5,
-  callFreshMs: 15 * 60_000,
-};
+// The policy, the waits and the money thresholds come from the same place the live wiring takes them for mainnet
+// (src/app/wire.ts), read with an empty environment: a replay of mainnet runs on mainnet's own numbers.
+const policy = readPolicy({});
+const tune: Tuning = tuningFromEnv('mainnet', {});
 // A replay of past dates never looks anything up: a lookup would read today's web, not the day being replayed.
 // Both modes read the same settings from the environment and differ only in the login, which is not part of a
 // question. A recorded answer is found again by the arguments of its call, and those name the model, so the
@@ -172,11 +159,11 @@ const settings = mode === 'record' ? fromEnv : { ...fromEnv, login: 'own-login' 
 const parts: Parts = {
   network: 'mainnet',
   dryRun: false,
-  features: new Set(), // market, heir, shop and leash requests: off
+  features: featuresFromEnv('mainnet', {}), // mainnet's default: market, heir, shop and leash requests off
   dataDir: join(work, 'data'),
   agentAccount: account.id,
   roles: { owner: OWNER, arbitrator: ARBITRATOR, agent: account.id },
-  challengePeriodMs: 4 * 3_600_000,
+  challengePeriodMs: DEFAULT_CHALLENGE_PERIOD_MS,
   policy,
   chain: world,
   sender: world.sender(account),
