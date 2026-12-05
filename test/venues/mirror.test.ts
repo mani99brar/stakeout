@@ -78,6 +78,31 @@ describe('mirror node client', () => {
     expect(await getAllPages(chain, '/api/v1/accounts/0.0.1/nfts', 'nfts')).toEqual([{ n: 1 }, { n: 2 }]);
     expect(requests[1]!.url).toContain('page=2');
   });
+
+  it('fails a list read whose answer has no list, rather than reading it as empty', async () => {
+    const { fetchFn } = fakeFetch([
+      { status: 200, body: JSON.stringify({ links: { next: null } }) },
+      { status: 200, body: 'null' },
+      { status: 200, body: JSON.stringify({ nfts: [{ n: 1 }], links: { next: '/api/v1/accounts/0.0.1/nfts?page=2' } }) },
+      { status: 200, body: JSON.stringify({ nfts: 'none', links: { next: null } }) },
+    ]);
+    const chain = new MirrorChain('testnet', { fetchFn, pause: noPause });
+    await expect(getAllPages(chain, '/api/v1/accounts/0.0.1/nfts', 'nfts')).rejects.toThrow(/without a list of nfts/);
+    await expect(getAllPages(chain, '/api/v1/accounts/0.0.1/nfts', 'nfts')).rejects.toThrow(/without a list of nfts/);
+    await expect(getAllPages(chain, '/api/v1/accounts/0.0.1/nfts', 'nfts')).rejects.toThrow(/without a list of nfts/);
+  });
+
+  it('fails a list read that still points to another page at the page limit, rather than cutting it there', async () => {
+    const page = (n: number, next: string | null): Reply => ({ status: 200, body: JSON.stringify({ nfts: [{ n }], links: { next } }) });
+    const cut = fakeFetch([page(1, '/api/v1/accounts/0.0.1/nfts?page=2'), page(2, '/api/v1/accounts/0.0.1/nfts?page=3'), page(3, null)]);
+    const chain = new MirrorChain('testnet', { fetchFn: cut.fetchFn, pause: noPause });
+    await expect(getAllPages(chain, '/api/v1/accounts/0.0.1/nfts', 'nfts', 2)).rejects.toThrow(/more than 2 pages/);
+    expect(cut.requests).toHaveLength(2);
+    // A list that ends on the last page allowed is whole.
+    const whole = fakeFetch([page(1, '/api/v1/accounts/0.0.1/nfts?page=2'), page(2, null)]);
+    const wholeChain = new MirrorChain('testnet', { fetchFn: whole.fetchFn, pause: noPause });
+    expect(await getAllPages(wholeChain, '/api/v1/accounts/0.0.1/nfts', 'nfts', 2)).toEqual([{ n: 1 }, { n: 2 }]);
+  });
 });
 
 describe('transaction sender', () => {
