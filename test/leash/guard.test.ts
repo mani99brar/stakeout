@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkAction, makeGuard } from '../../src/leash/guard.js';
+import { checkAction, enterRoom, makeGuard } from '../../src/leash/guard.js';
 import type { Action, GuardContext } from '../../src/types.js';
 import { context, hbar, leash, POOL, position, profile, STABLE, TOKEN, usdc, USDC, venueState, WHBAR } from './fixtures.js';
 
@@ -256,5 +256,46 @@ describe('how money already placed is counted', () => {
     expect(checkAction(action, context())).toEqual({ ok: true }); // 500 x $0.20 + $100 = $200, the grade B cap
     const more: Action = { kind: 'enter', venueId: POOL, give: [{ token: 'HBAR', amount: hbar(501) }, { token: USDC, amount: usdc(100) }], min: [] };
     expect(checkAction(more, context()).ok).toBe(false);
+  });
+});
+
+describe('the room an enter has, as the check counts it', () => {
+  const giving = (dollars: number): { token: string; amount: bigint }[] => [{ token: USDC, amount: usdc(dollars) }];
+  // For each cap: an enter worth exactly the room passes the check, and a cent more is refused.
+  const agrees = (ctx: GuardContext, room: number): void => {
+    const r = enterRoom(giving(room), ctx, POOL)!;
+    expect(r.roomUsd).toBeCloseTo(room, 6);
+    expect(r.worthUsd).toBeCloseTo(room, 6);
+    expect(checkAction(enter(POOL, room), ctx)).toEqual({ ok: true });
+    expect(checkAction(enter(POOL, room + 0.01), ctx).ok).toBe(false);
+  };
+  it("is what the grade's cap leaves", () => {
+    agrees(context({ positions: [position(POOL, 150)] }), 50);
+  });
+  it("is what the leash's total leaves when that is less", () => {
+    agrees(context({ leash: leash({ maxTotalUsd: 480 }), positions: [position(STABLE, 300), position(POOL, 150)] }), 30);
+  });
+  it('is what the moving cap leaves when that is less', () => {
+    agrees(
+      context({
+        leash: leash({ allowedVenues: [POOL, STABLE, TOKEN] }),
+        profiles: [profile(POOL, 'B', 'moving'), profile(STABLE, 'A', 'steady'), profile(TOKEN, 'B', 'moving')],
+        positions: [position(TOKEN, 150)],
+      }),
+      100,
+    );
+  });
+  it('values what is given at the venue state the check reads, HBAR included', () => {
+    const ctx = context();
+    const r = enterRoom([{ token: USDC, amount: usdc(10) }, { token: WHBAR, amount: hbar(100) }], ctx, POOL)!;
+    const state = ctx.venues.filter((v) => v.venueId === POOL).at(-1)!;
+    expect(r.worthUsd).toBeCloseTo(10 + 100 * state.priceUsd[WHBAR]!, 6);
+  });
+  it('says nothing when the sums cannot be made: no profile, no state, a position that cannot be read, nothing given', () => {
+    expect(enterRoom(giving(10), context({ profiles: [] }), POOL)).toBeUndefined();
+    expect(enterRoom(giving(10), context({ venues: [] }), POOL)).toBeUndefined();
+    expect(enterRoom(giving(10), context({ positions: [position(POOL, Number.NaN)] }), POOL)).toBeUndefined();
+    expect(enterRoom([], context(), POOL)).toBeUndefined();
+    expect(enterRoom(giving(10), {} as GuardContext, POOL)).toBeUndefined();
   });
 });
