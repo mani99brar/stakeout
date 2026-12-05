@@ -10,6 +10,7 @@ import { mirrorConfirmer, networkHbarUsd } from '../shop/confirm.js';
 import { x402Network } from '../shop/pricing.js';
 import { DEFAULT_CHECK_RULES, type ProfileSource } from '../shop/reads.js';
 import { FACILITATOR_URL, createShop, type Shop, type ShopDeps } from '../shop/server.js';
+import { makeTokenScan } from '../shop/token-scan.js';
 import { makeXray } from '../shop/xray.js';
 import type { RiskProfile, VenueState } from '../types.js';
 import type { Agent } from './agent.js';
@@ -67,6 +68,7 @@ export async function buildShop(opts: ShopOptions): Promise<Shop> {
       parts.say(`SHOP sale booked as ${stored.side}/${stored.source}: ${stored.txId ?? ''}`);
     },
     xray: makeXray({ network: parts.network }),
+    scan: makeTokenScan({ network: parts.network }),
     confirm: mirrorConfirmer(parts.network, { waitMs: 60_000 }),
     hbarUsd: () => networkHbarUsd(parts.network),
     // The pre-deposit check uses the floor of the leash in force; with none in force, the shop's own default.
