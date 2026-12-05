@@ -46,6 +46,17 @@ export const LeashSchema = z
   })
   .refine((l) => l.maxUsdByGrade.D === 0, 'grade D may never hold money');
 
+/** At most this many lookups travel with one message; the brain drops an answer that made more. */
+export const LOOKUPS_MAX = 12;
+export const LOOKUP_TARGET_MAX = 500;
+export const LookupSchema = z.strictObject({
+  tool: z.enum(['fetch', 'search']),
+  target: z.string().min(1).max(LOOKUP_TARGET_MAX),
+  at: isoTime,
+  outcome: z.enum(['ok', 'refused', 'failed']),
+});
+const lookups = z.array(LookupSchema).min(1).max(LOOKUPS_MAX).optional();
+
 const DecidedBySchema = z.discriminatedUnion('by', [
   z.strictObject({ by: z.literal('model'), model: text, promptHash: text, thresholdsHash: text.optional() }),
   z.strictObject({
@@ -70,6 +81,7 @@ export const CallSchema = z.strictObject({
     .strictObject({ lossAvoidedUsd: z.number().optional(), feesGivenUpPerHourUsd: z.number().optional() })
     .optional(),
   drill: z.boolean().optional(),
+  lookups,
 });
 
 export const QuestionSchema = z
@@ -212,6 +224,7 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
     parentHash: z.string().regex(/^[0-9a-f]{64}$/),
     changed: z.array(z.enum(['prompt', 'thresholds', 'model'])).max(3),
     drill,
+    lookups,
   }),
 ]);
 
