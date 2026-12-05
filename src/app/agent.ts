@@ -29,7 +29,7 @@ import { readGovernance } from '../log/standing.js';
 import { collectFacts, watchTargetFor } from '../profile/collect.js';
 import { scoreVenue } from '../profile/score.js';
 import { forMoney, steadyFromLetter, steadyGrade, type SteadyGrade } from '../profile/steady.js';
-import { floorRule, logSlowRule, plainRules } from '../rules/plain.js';
+import { capsRule, floorRule, logSlowRule, plainRules } from '../rules/plain.js';
 import type {
   Action,
   ActionReceipt,
@@ -730,6 +730,44 @@ export class Agent {
             decidedBy: { by: 'rule', rule: 'leash' },
           });
         }
+      }
+    }
+
+    // Money above the leash's cap on moving money or on the total comes out. A leash that was cut (a drop of
+    // one tier) lowers these caps under money already placed, and the guard only refuses entries. A placement
+    // another rule spoke for this round is counted at what that rule leaves in it and is not trimmed again.
+    if (!exitOnly && !stopFired && open.length > 0) {
+      const spoken = new Map(decisions.map((d) => [d.venueId, d]));
+      const kept = (p: PositionState): number => {
+        const d = spoken.get(p.venueId);
+        if (!d) return p.valueUsd;
+        return d.word === 'LEAVE' ? 0 : d.word === 'PARTIAL' ? (p.valueUsd * (FULL - (d.fractionBps ?? FULL))) / FULL : p.valueUsd;
+      };
+      const gradeOf = (venueId: string): RiskProfile['grade'] | undefined => s.profiles.find((x) => x.venue.id === venueId)?.grade;
+      const trims = capsRule({
+        placements: open.map((p) => ({
+          venueId: p.venueId,
+          usd: kept(p),
+          ...(gradeOf(p.venueId) ? { grade: gradeOf(p.venueId)! } : {}),
+          moving: s.refs.find((r) => r.id === p.venueId)?.exposure !== 'steady',
+          fixed: spoken.has(p.venueId) || this.market.holds(p.venueId),
+        })),
+        leash,
+        minMoveUsd: this.parts.tune.minMoveUsd,
+      });
+      for (const t of trims) {
+        const p = open.find((x) => x.venueId === t.venueId)!;
+        const whole = t.outUsd >= p.valueUsd - 1e-9;
+        const capText = t.over === 'moving' ? `$${leash.maxMovingUsd.toFixed(2)} in placements whose value moves` : `$${leash.maxTotalUsd.toFixed(2)} in all`;
+        decisions.push({
+          venueId: p.venueId,
+          word: whole ? 'LEAVE' : 'PARTIAL',
+          ...(whole ? {} : { fractionBps: Math.min(FULL - 1, Math.max(1, Math.ceil((t.outUsd / p.valueUsd) * FULL))) }),
+          reason: `Plain rule (leash): the leash in force allows ${capText}, and more than that is placed. Taking $${t.outUsd.toFixed(2)} out of this venue${whole ? ', which is all of it' : ''}. This is the leash's cap, not a security alarm.`,
+          kind: 'allocation',
+          evidence: [this.venueLink(s, p.venueId)],
+          decidedBy: { by: 'rule', rule: 'leash' },
+        });
       }
     }
 

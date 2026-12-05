@@ -13,10 +13,14 @@
 // only: venues and paid data still come through a request that names them.
 //
 // The next tier is earned over a window (six hours unless set longer) by three tests, all of which must hold:
-//   1. it beat just holding: the book gained on the hold line of the books;
-//   2. it is net positive: pool fees earned, less every cost that left the account, less what its exits lost;
-//   3. its record is clean: no cut to the leash in the window.
-// The model's cost is shown beside the figures and is not counted: the model runs on the owner's plan.
+//   1. it beat just holding: the book gained on the hold line of the books, with every dollar that came in from
+//      outside its placements left out (the owner's money, a sale of the shop, a payment nobody can name);
+//   2. it is net positive: pool fees earned, less network fees, less what its exits lost;
+//   3. its record is clean: no cut to the leash in the window, and nothing the agent itself found that should
+//      have cut it (a cut that did not reach the log still counts).
+// The model's cost is shown beside the figures and is not counted: the model runs on the owner's plan. Costs
+// that are neither network fees nor losses (a venue's fee, a market's reward, paid data) are shown the same way.
+// The books must cover the window with no hole: a gap in them longer than two hours fails the record.
 //
 // After a cut the leash drops one tier, by the agent's own leash message (a cut counts at once). On the lowest
 // tier there is no tier to drop to, and the older rule for that cut applies.
@@ -31,6 +35,10 @@ import type { Leash } from '../types.js';
 export const TIER_WINDOW_HOURS = 6;
 /** What a test network multiplies the ladder's dollars by: tier 1 is $5 there. */
 export const TESTNET_TIER_SCALE = 0.01;
+/** The smallest scale a test network may set: tier 1 is 5 cents there, and every cap is still a whole cent apart. */
+export const MIN_TIER_SCALE = 0.0001;
+/** The longest hole the books may have inside the window, in hours. The books are published a little under hourly. */
+export const MAX_BOOKS_GAP_HOURS = 2;
 
 const TIER_TOTALS_USD = [500, 1_000, 2_500, 5_000]; // tiers 1 to 4; every later tier doubles the one before
 const GRADE_B_SHARE = 0.6; // of the tier's total, the most one grade B venue may hold
@@ -55,8 +63,8 @@ type Env = Record<string, string | undefined>;
 
 /**
  * The settings for a network. STAKEOUT_TIER_WINDOW_HOURS lengthens the window; a shorter one is read on a
- * test network only. STAKEOUT_TIER_SCALE is for a test network only. A value that is not a number above
- * zero is not used.
+ * test network only. STAKEOUT_TIER_SCALE is for a test network only, from 0.0001 up to 1: under that the lowest
+ * tiers would round to the same cents. A value that is not a number above zero is not used.
  */
 export function tierSettings(network: Network, env: Env = {}): TierSettings {
   const read = (name: string): number | undefined => {
@@ -66,7 +74,7 @@ export function tierSettings(network: Network, env: Env = {}): TierSettings {
   const hours = read('STAKEOUT_TIER_WINDOW_HOURS');
   const scale = read('STAKEOUT_TIER_SCALE');
   if (network === 'mainnet') return { scale: 1, windowHours: Math.max(TIER_WINDOW_HOURS, hours ?? TIER_WINDOW_HOURS) };
-  return { scale: scale !== undefined && scale <= 1 ? scale : TESTNET_TIER_SCALE, windowHours: hours ?? TIER_WINDOW_HOURS };
+  return { scale: scale !== undefined && scale <= 1 && scale >= MIN_TIER_SCALE ? scale : TESTNET_TIER_SCALE, windowHours: hours ?? TIER_WINDOW_HOURS };
 }
 
 // ---------- the ladder ----------
@@ -171,23 +179,29 @@ export interface RecordSample {
 export interface RecordInput {
   now: string;
   windowMs: number;
+  maxGapMs: number; // the longest hole the books may have between the window's start and now
   armedSince: string; // the arming the live figures are measured from
   leashSince: string; // when the leash in force came into force
   samples: readonly RecordSample[];
   live: Omit<RecordSample, 'at' | 'since'>; // the same figures now
   lines: readonly { at: string; side: string; source: string; usd: number }[]; // the book lines
-  scoredExits: readonly { seq: number; at: string; savedUsd: number }[]; // exits scored against staying put
+  // Exits scored against staying put. `savedUsd` has the exit's own network fee taken out already (`costUsd`),
+  // and that fee is a line of the books too. An exit that could not be scored has a `savedUsd` that is no number.
+  scoredExits: readonly { seq: number; at: string; savedUsd: number; costUsd?: number }[];
   unscoredExits: readonly { seq: number; at: string }[]; // exits whose score is not known yet
-  cuts: readonly { at: string; what: string }[]; // every cut to the leash on the public log
+  // Every cut to the leash on the public log, and everything the agent found that should have cut it.
+  cuts: readonly { at: string; what: string }[];
+  feesNotBooked: number; // network fees of earlier rounds that are not in the books yet
 }
 
 export interface RecordFigures {
   from: string; // where the window starts: the last published books at or before `now` less the window
   hours: number;
-  beatHoldUsd: number; // the book's gain on the hold line, money the owner put in left out
+  beatHoldUsd: number; // the book's gain on the hold line, money that came in from outside its placements left out
   poolFeesUsd: number;
-  costsUsd: number;
-  exitLossesUsd: number;
+  networkFeesUsd: number; // the network's fees, and the fees of actions that failed
+  exitLossesUsd: number; // what exits lost against staying put, before their own network fee (that is in the line above)
+  otherCostsUsd: number; // every other cost line: shown beside the figures and not counted
   netUsd: number;
   cuts: number;
   modelCostUsd: number; // an estimate, shown beside the figures and not counted
@@ -217,46 +231,66 @@ export function judgeRecord(input: RecordInput): RecordVerdict {
   if (!(ms(input.leashSince) <= ms(base.at))) return { ok: false, why: [`the leash in force is younger than the window of ${hoursText}`] };
   const numbers = [base.nowUsd, base.holdUsd, base.unclaimedUsd, input.live.nowUsd, input.live.holdUsd, input.live.unclaimedUsd];
   if (!numbers.every((n) => Number.isFinite(n))) return { ok: false, why: ['a figure of the books cannot be read'] };
+  // The books must cover the window with no hole: from the window's first books to now, no two are further
+  // apart than the gap allowed. A record with a hole in it says nothing about the hours it does not cover.
+  if (!Number.isFinite(input.maxGapMs) || !(input.maxGapMs > 0)) return { ok: false, why: ['the gap allowed in the books cannot be read'] };
+  const marks = [ms(base.at), ...input.samples.map((s) => ms(s.at)).filter((t) => Number.isFinite(t) && t > ms(base.at) && t <= now).sort((a, b) => a - b), now];
+  if (start - marks[0]! > input.maxGapMs) return { ok: false, why: [`the last books before the window of ${hoursText} are more than ${input.maxGapMs / 3_600_000} h older than it`] };
+  for (let i = 1; i < marks.length; i += 1) {
+    if (marks[i]! - marks[i - 1]! > input.maxGapMs) return { ok: false, why: [`the books have a hole of ${Math.round(((marks[i]! - marks[i - 1]!) / 3_600_000) * 10) / 10} h inside the window`] };
+  }
 
   const from = ms(base.at);
   const inWindow = (at: string): boolean => ms(at) > from && ms(at) <= now;
-  const sum = { fees: 0, costs: 0, model: 0, funding: 0 };
+  // An exit or a cut carries the time of its round. The books of a round show the book as that round first
+  // read it, so what the same round did afterwards belongs to the window that starts at those books.
+  const sinceBooks = (at: string): boolean => ms(at) >= from && ms(at) <= now;
+  const sum = { fees: 0, network: 0, other: 0, model: 0, cameIn: 0 };
   for (const line of input.lines) {
     if (!inWindow(line.at)) continue;
     if (!Number.isFinite(line.usd) || line.usd < 0) return { ok: false, why: ['a book line of the window has no readable amount'] };
     if (line.side === 'revenue' && line.source === 'pool-fees') sum.fees += micro(line.usd);
-    else if (line.side === 'cost') sum.costs += micro(line.usd);
+    else if (line.side === 'cost' && (line.source === 'network-fee' || line.source === 'failed-action')) sum.network += micro(line.usd);
+    else if (line.side === 'cost') sum.other += micro(line.usd);
     else if (line.side === 'disclosed') sum.model += micro(line.usd);
-    else if (line.side === 'not-revenue' && line.source === 'owner-funding') sum.funding += micro(line.usd);
+    // Every other line is money that came in and that no placement earned: the owner's, a sale's, a stranger's.
+    else if (line.side === 'revenue' || line.side === 'not-revenue') sum.cameIn += micro(line.usd);
+    else return { ok: false, why: ['a book line of the window is of a kind the record cannot read'] };
   }
   let losses = 0;
   for (const exit of input.scoredExits) {
-    if (!inWindow(exit.at)) continue;
+    if (!sinceBooks(exit.at)) continue;
     if (!Number.isFinite(exit.savedUsd)) return { ok: false, why: [`the score of exit #${exit.seq} cannot be read`] };
-    if (exit.savedUsd < 0) losses += micro(-exit.savedUsd);
+    // The exit's own network fee is a line of the books already: it is put back here, so it counts once.
+    const fee = exit.costUsd !== undefined && Number.isFinite(exit.costUsd) && exit.costUsd > 0 ? exit.costUsd : 0;
+    const lost = micro(-(exit.savedUsd + fee));
+    if (lost > 0) losses += lost;
   }
+  if (!Number.isInteger(input.feesNotBooked) || input.feesNotBooked < 0) return { ok: false, why: ['the count of network fees not yet in the books cannot be read'] };
   // Fees earned are the fees collected, plus what the uncollected fees grew by.
   const fees = sum.fees + micro(input.live.unclaimedUsd) - micro(base.unclaimedUsd);
-  // Money the owner put in raises the book and not the hold line: it is no gain of the agent's.
-  const beat = micro(input.live.nowUsd - input.live.holdUsd) - micro(base.nowUsd - base.holdUsd) - sum.funding;
-  const net = fees - sum.costs - losses;
-  const cuts = input.cuts.filter((c) => inWindow(c.at));
+  // Money that came in from outside raises the book and not the hold line: it is no gain of the agent's.
+  const beat = micro(input.live.nowUsd - input.live.holdUsd) - micro(base.nowUsd - base.holdUsd) - sum.cameIn;
+  const net = fees - sum.network - losses;
+  const cuts = input.cuts.filter((c) => sinceBooks(c.at));
   const usd = (millionths: number): number => millionths / 1_000_000;
   const figures: RecordFigures = {
     from: base.at,
     hours: Math.round(((now - from) / 3_600_000) * 10) / 10,
     beatHoldUsd: usd(beat),
     poolFeesUsd: usd(fees),
-    costsUsd: usd(sum.costs),
+    networkFeesUsd: usd(sum.network),
     exitLossesUsd: usd(losses),
+    otherCostsUsd: usd(sum.other),
     netUsd: usd(net),
     cuts: cuts.length,
     modelCostUsd: usd(sum.model),
   };
 
   const why: string[] = [];
-  const waiting = input.unscoredExits.filter((e) => inWindow(e.at));
+  const waiting = input.unscoredExits.filter((e) => sinceBooks(e.at));
   if (waiting.length > 0) why.push(`exit #${waiting[0]!.seq} of the window is not scored yet`);
+  if (input.feesNotBooked > 0) why.push(`${input.feesNotBooked} network fee${input.feesNotBooked === 1 ? '' : 's'} of earlier rounds ${input.feesNotBooked === 1 ? 'is' : 'are'} not in the books yet`);
   if (!(beat > 0)) why.push(`it did not beat holding (${dollars(figures.beatHoldUsd)} against the hold line)`);
   if (!(net > 0)) why.push(`it is not net positive (${dollars(figures.netUsd)})`);
   if (cuts.length > 0) why.push(`its record is not clean (${cuts[0]!.what} at ${cuts[0]!.at})`);
@@ -277,9 +311,9 @@ export function requestWhy(input: { from: number; to: Tier; leashTotalUsd: numbe
   return (
     `${standing} asks for tier ${input.to.n} ($${input.to.maxTotalUsd} in all). Record since ${f.from} (${f.hours} h): ` +
     `1. beat holding by ${dollars(f.beatHoldUsd)}. ` +
-    `2. net ${dollars(f.netUsd)}: pool fees ${dollars(f.poolFeesUsd)}, less costs ${dollars(f.costsUsd)}, less exit losses ${dollars(f.exitLossesUsd)}. ` +
+    `2. net ${dollars(f.netUsd)}: pool fees ${dollars(f.poolFeesUsd)}, less network fees ${dollars(f.networkFeesUsd)}, less exit losses ${dollars(f.exitLossesUsd)}. ` +
     `3. clean: no cut to the leash. ` +
-    `Model cost beside these, not counted (an estimate, on the owner's plan): ${dollars(f.modelCostUsd)}. ` +
+    `Beside these, not counted: model cost ${dollars(f.modelCostUsd)} (an estimate, on the owner's plan); other costs ${dollars(f.otherCostsUsd)}. ` +
     `The agent holds ${dollars(input.holdsUsd)}; a tier adds room only.`
   );
 }

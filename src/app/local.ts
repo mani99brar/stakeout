@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SteadyGrade } from '../profile/steady.js';
-import type { CandidateRecord, LogRef, Signal } from '../types.js';
+import type { CandidateRecord, Leash, LogRef, Signal } from '../types.js';
 
 export interface LocalState {
   // The loss stop's measure: the book's dollar value when the leash now in force was armed.
@@ -28,7 +28,15 @@ export interface LocalState {
   // was last judged. `stopRebasedAt`: when the sale of a loss stop that dropped the leash one tier was done;
   // the loss stop is measured from the book's value at that time.
   tierSamples?: { at: string; since: string; nowUsd: number; holdUsd: number; unclaimedUsd: number }[];
-  tierExits?: { seq: number; at: string; savedUsd: number }[];
+  // `savedUsd` is null for an exit that could not be scored; `costUsd` is the exit's own network fee.
+  tierExits?: { seq: number; at: string; savedUsd: number | null; costUsd?: number }[];
+  // What the agent itself found that cuts the leash, whether or not the cut reached the log: the gate's clean
+  // test reads these beside the cuts on the log.
+  tierBlemishes?: { cause: string; at: string; what: string }[];
+  // A cut that was decided and is not known to be on the log yet. Each leash sent for it is kept before it is
+  // sent, with the version it was sent over, so a send whose fate is unknown is looked for on the log before
+  // anything is cut again.
+  cutOwed?: { cause: string; at: string; tries: { over: number; leash: Leash }[] }[];
   tierCheckedAt?: string;
   stopRebasedAt?: string;
   snapBacks: string[]; // what already shortened the leash, so no cause is applied twice

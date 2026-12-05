@@ -54,6 +54,12 @@ describe('the settings', () => {
     expect(tierSettings('testnet', { STAKEOUT_TIER_WINDOW_HOURS: '0.5', STAKEOUT_TIER_SCALE: '0.005' })).toEqual({ scale: 0.005, windowHours: 0.5 });
     expect(tierSettings('testnet', { STAKEOUT_TIER_WINDOW_HOURS: '-1', STAKEOUT_TIER_SCALE: 'x' })).toEqual({ scale: 0.01, windowHours: 6 });
     expect(tierSettings('testnet', { STAKEOUT_TIER_SCALE: '3' }).scale).toBe(0.01);
+    // A scale so small that the lowest tiers would round to the same cents is not used.
+    expect(tierSettings('testnet', { STAKEOUT_TIER_SCALE: '0.000001' }).scale).toBe(0.01);
+    const least = tierSettings('testnet', { STAKEOUT_TIER_SCALE: '0.0001' });
+    expect(least.scale).toBe(0.0001);
+    expect(tier(1, least)).toMatchObject({ maxTotalUsd: 0.05, maxUsdByGrade: { A: 0.05, B: 0.03, C: 0 }, maxMovingUsd: 0.03 });
+    expect(tier(2, least)).toMatchObject({ maxTotalUsd: 0.1, maxUsdByGrade: { A: 0.1, B: 0.06, C: 0.02 } });
   });
 });
 
@@ -92,28 +98,35 @@ describe('dropping one tier', () => {
 describe('the record', () => {
   const T0 = '2026-12-05T00:00:00.000Z';
   const at = (hours: number): string => new Date(Date.parse(T0) + hours * 3_600_000).toISOString();
+  const flat = (hours: number) => ({ at: at(hours), since: T0, nowUsd: 490, holdUsd: 491, unclaimedUsd: 0.2 });
   const good = (over: Partial<RecordInput> = {}): RecordInput => ({
     now: at(7),
     windowMs: 6 * 3_600_000,
+    maxGapMs: 2 * 3_600_000,
     armedSince: T0,
     leashSince: T0,
     samples: [
       { at: at(0.1), since: T0, nowUsd: 500, holdUsd: 500, unclaimedUsd: 0 },
       { at: at(1), since: T0, nowUsd: 499, holdUsd: 499.5, unclaimedUsd: 0.1 },
       { at: at(2), since: T0, nowUsd: 480, holdUsd: 485, unclaimedUsd: 0.2 },
+      flat(3),
+      flat(4),
+      flat(5),
+      flat(6),
     ],
     live: { nowUsd: 510, holdUsd: 509.2, unclaimedUsd: 0.3 },
     lines: [
       { at: at(0.5), side: 'revenue', source: 'pool-fees', usd: 9 }, // before the window: not counted
+      { at: at(0.5), side: 'revenue', source: 'check-sale', usd: 7 }, // the same
       { at: at(3), side: 'revenue', source: 'pool-fees', usd: 0.4 },
       { at: at(3), side: 'cost', source: 'network-fee', usd: 0.05 },
       { at: at(4), side: 'cost', source: 'venue-fee', usd: 0.1 },
       { at: at(4), side: 'disclosed', source: 'inference-on-owner-plan', usd: 2.5 },
-      { at: at(5), side: 'revenue', source: 'check-sale', usd: 7 }, // a sale is not a pool fee
     ],
-    scoredExits: [{ seq: 4, at: at(3), savedUsd: -0.2 }, { seq: 5, at: at(4), savedUsd: 1 }],
+    scoredExits: [{ seq: 4, at: at(3), savedUsd: -0.2, costUsd: 0.03 }, { seq: 5, at: at(4), savedUsd: 1, costUsd: 0.02 }],
     unscoredExits: [],
     cuts: [{ at: at(0.5), what: 'cut' }],
+    feesNotBooked: 0,
     ...over,
   });
 
@@ -121,7 +134,27 @@ describe('the record', () => {
     const verdict = judgeRecord(good());
     expect(verdict.ok).toBe(true);
     // The window starts at the last books at or before now less six hours: the sample at hour 1.
-    expect(verdict.figures).toEqual({ from: at(1), hours: 6, beatHoldUsd: 1.3, poolFeesUsd: 0.6, costsUsd: 0.15, exitLossesUsd: 0.2, netUsd: 0.25, cuts: 0, modelCostUsd: 2.5 });
+    expect(verdict.figures).toEqual({ from: at(1), hours: 6, beatHoldUsd: 1.3, poolFeesUsd: 0.6, networkFeesUsd: 0.05, exitLossesUsd: 0.17, otherCostsUsd: 0.1, netUsd: 0.38, cuts: 0, modelCostUsd: 2.5 });
+  });
+
+  it('counts network fees and losses against the fees, as ruled: another cost is shown beside and not counted', () => {
+    // $5 paid for data is neither a network fee nor a loss.
+    const data = judgeRecord(good({ lines: [...good().lines, { at: at(5), side: 'cost', source: 'data-purchase', usd: 5 }] }));
+    expect(data).toMatchObject({ ok: true, figures: { netUsd: 0.38, otherCostsUsd: 5.1 } });
+    // The fee of an action that failed is a network fee.
+    const failed = judgeRecord(good({ lines: [...good().lines, { at: at(5), side: 'cost', source: 'failed-action', usd: 0.38 }] }));
+    expect(failed).toMatchObject({ ok: false, figures: { netUsd: 0, networkFeesUsd: 0.43 }, why: [expect.stringMatching(/not net positive/)] });
+  });
+
+  it("counts an exit's own network fee once: it is a line of the books, and is put back into the exit's loss", () => {
+    // The exit lost $0.20 with its fee of $0.03 in that figure; the same $0.03 is a network-fee line of the books.
+    const lines = [...good().lines, { at: at(3), side: 'cost', source: 'network-fee', usd: 0.03 }];
+    const verdict = judgeRecord(good({ lines }));
+    expect(verdict.figures).toMatchObject({ networkFeesUsd: 0.08, exitLossesUsd: 0.17, netUsd: 0.35 });
+    // An exit that only lost its fee lost nothing against staying put.
+    expect(judgeRecord(good({ scoredExits: [{ seq: 4, at: at(3), savedUsd: -0.03, costUsd: 0.03 }] })).figures!.exitLossesUsd).toBe(0);
+    // An exit kept without its fee (an older file) counts in full.
+    expect(judgeRecord(good({ scoredExits: [{ seq: 4, at: at(3), savedUsd: -0.2 }] })).figures!.exitLossesUsd).toBe(0.2);
   });
 
   it('does not count the model cost: a cost far above the fees changes nothing', () => {
@@ -129,13 +162,13 @@ describe('the record', () => {
     const verdict = judgeRecord(good({ lines }));
     expect(verdict.ok).toBe(true);
     expect(verdict.figures!.modelCostUsd).toBe(502.5);
-    expect(verdict.figures!.netUsd).toBe(0.25);
+    expect(verdict.figures!.netUsd).toBe(0.38);
   });
 
   it('fails each test on its own', () => {
     const behind = judgeRecord(good({ live: { nowUsd: 508, holdUsd: 509.2, unclaimedUsd: 0.3 } }));
     expect(behind).toMatchObject({ ok: false, why: [expect.stringMatching(/did not beat holding/)] });
-    const costly = judgeRecord(good({ lines: [...good().lines, { at: at(6), side: 'cost', source: 'network-fee', usd: 0.25 }] }));
+    const costly = judgeRecord(good({ lines: [...good().lines, { at: at(6), side: 'cost', source: 'network-fee', usd: 0.38 }] }));
     expect(costly).toMatchObject({ ok: false, why: [expect.stringMatching(/not net positive \(\$0\.00\)/)] });
     const lossy = judgeRecord(good({ scoredExits: [{ seq: 4, at: at(3), savedUsd: -3 }] }));
     expect(lossy).toMatchObject({ ok: false, why: [expect.stringMatching(/not net positive/)] });
@@ -143,10 +176,19 @@ describe('the record', () => {
     expect(cut).toMatchObject({ ok: false, why: [expect.stringMatching(/not clean/)] });
   });
 
-  it('does not count money the owner put in as beating holding', () => {
-    const funded = good({ live: { nowUsd: 610, holdUsd: 509.2, unclaimedUsd: 0.3 }, lines: [...good().lines, { at: at(5), side: 'not-revenue', source: 'owner-funding', usd: 102 }] });
+  it('does not count money that came in from outside as beating holding', () => {
+    const live = { nowUsd: 610, holdUsd: 509.2, unclaimedUsd: 0.3 };
+    const owner = good({ live, lines: [...good().lines, { at: at(5), side: 'not-revenue', source: 'owner-funding', usd: 102 }] });
     // The book stands $101.30 further ahead of the hold line, and $102 of that is the owner's money.
-    expect(judgeRecord(funded)).toMatchObject({ ok: false, figures: { beatHoldUsd: -0.7 }, why: [expect.stringMatching(/did not beat holding/)] });
+    expect(judgeRecord(owner)).toMatchObject({ ok: false, figures: { beatHoldUsd: -0.7 }, why: [expect.stringMatching(/did not beat holding/)] });
+    // A sale of the shop, a payment from a team wallet and one nobody can name are no gain of a placement either.
+    for (const [side, source] of [['revenue', 'check-sale'], ['revenue', 'watch-sale'], ['not-revenue', 'team-test'], ['not-revenue', 'unidentified-payer']] as const) {
+      const paid = good({ live, lines: [...good().lines, { at: at(5), side, source, usd: 102 }] });
+      expect(judgeRecord(paid), source).toMatchObject({ ok: false, figures: { beatHoldUsd: -0.7, poolFeesUsd: 0.6 } });
+    }
+    // One dollar from a team wallet on a book that only matched holding does not pass the first test.
+    const level = good({ live: { nowUsd: 509.7, holdUsd: 509.2, unclaimedUsd: 0.3 }, lines: [...good().lines, { at: at(5), side: 'not-revenue', source: 'team-test', usd: 1 }] });
+    expect(judgeRecord(level)).toMatchObject({ ok: false, figures: { beatHoldUsd: 0 } });
   });
 
   it('waits while the books do not cover the window, the leash is younger than it, or the measure was set again', () => {
@@ -155,22 +197,49 @@ describe('the record', () => {
     expect(judgeRecord(good({ armedSince: at(3) }))).toMatchObject({ ok: false, why: [expect.stringMatching(/set again inside the window/)] });
   });
 
+  it('fails on a hole in the books: the window is not stretched over hours the books do not cover', () => {
+    // The agent was down from hour 2 to hour 24. Without this the window would start at hour 2 and be 22 hours long.
+    const down = good({ now: at(24), samples: good().samples.slice(0, 3) });
+    expect(judgeRecord(down)).toMatchObject({ ok: false, why: [expect.stringMatching(/the last books before the window of 6 h are more than 2 h older than it/)] });
+    expect(judgeRecord(down).figures).toBeUndefined();
+    // A hole inside the window: no books between hour 2 and hour 6.
+    const hole = good({ samples: good().samples.filter((s) => ![at(3), at(4), at(5)].includes(s.at)) });
+    expect(judgeRecord(hole)).toMatchObject({ ok: false, why: [expect.stringMatching(/the books have a hole of 4 h inside the window/)] });
+    // Books a little under two hours apart are whole.
+    expect(judgeRecord(good({ samples: good().samples.filter((s) => s.at !== at(4)) })).ok).toBe(true);
+    expect(judgeRecord(good({ maxGapMs: NaN })).ok).toBe(false);
+  });
+
   it('waits for an exit of the window that is not scored yet, and fails on a figure it cannot read', () => {
     expect(judgeRecord(good({ unscoredExits: [{ seq: 9, at: at(6.5) }] }))).toMatchObject({ ok: false, why: [expect.stringMatching(/exit #9 of the window is not scored yet/)] });
     expect(judgeRecord(good({ live: { nowUsd: NaN, holdUsd: 1, unclaimedUsd: 0 } })).ok).toBe(false);
-    expect(judgeRecord(good({ scoredExits: [{ seq: 4, at: at(3), savedUsd: NaN }] })).ok).toBe(false);
+    expect(judgeRecord(good({ scoredExits: [{ seq: 4, at: at(3), savedUsd: NaN }] }))).toMatchObject({ ok: false, why: ['the score of exit #4 cannot be read'] });
   });
 
-  it('states the three figures and the model cost beside them in the reason, within the length a request allows', () => {
+  it('counts what a round did after its own books: an exit or a cut stamped with the time of the first books of the window', () => {
+    expect(judgeRecord(good({ cuts: [{ at: at(1), what: 'cut' }] }))).toMatchObject({ ok: false, why: [expect.stringMatching(/not clean/)] });
+    expect(judgeRecord(good({ scoredExits: [{ seq: 4, at: at(1), savedUsd: -3 }] }))).toMatchObject({ ok: false, figures: { exitLossesUsd: 3 } });
+    expect(judgeRecord(good({ unscoredExits: [{ seq: 9, at: at(1) }] }))).toMatchObject({ ok: false, why: [expect.stringMatching(/exit #9 of the window is not scored yet/)] });
+  });
+
+  it('waits for a network fee of an earlier round that is not in the books yet', () => {
+    expect(judgeRecord(good({ feesNotBooked: 2 }))).toMatchObject({ ok: false, why: ['2 network fees of earlier rounds are not in the books yet'] });
+    expect(judgeRecord(good({ feesNotBooked: NaN })).ok).toBe(false);
+  });
+
+  it('states the three figures, and the model cost and the other costs beside them, within the length a request allows', () => {
     const verdict = judgeRecord(good());
     const leash = firstLeash('mainnet');
     const why = requestWhy({ from: 1, to: tierAbove(leash, main)!, leashTotalUsd: 500, figures: verdict.figures!, holdsUsd: 510.3 });
     expect(why).toContain('Tier 1 ($500 in all) asks for tier 2 ($1000 in all)');
     expect(why).toContain('beat holding by $1.30');
-    expect(why).toContain('net $0.25: pool fees $0.60, less costs $0.15, less exit losses $0.20');
+    expect(why).toContain('net $0.38: pool fees $0.60, less network fees $0.05, less exit losses $0.17');
     expect(why).toContain('clean: no cut to the leash');
-    expect(why).toContain("Model cost beside these, not counted (an estimate, on the owner's plan): $2.50");
+    expect(why).toContain("Beside these, not counted: model cost $2.50 (an estimate, on the owner's plan); other costs $0.10.");
     expect(why.length).toBeLessThanOrEqual(500);
+    // The longest it gets: a high tier and six-figure sums still fit a request.
+    const big = { ...verdict.figures!, beatHoldUsd: 123456.78, poolFeesUsd: 234567.89, networkFeesUsd: 12345.67, exitLossesUsd: 23456.78, netUsd: 198765.44, modelCostUsd: 12345.67, otherCostsUsd: 12345.67, hours: 12.5 };
+    expect(requestWhy({ from: 11, to: tier(12, main), leashTotalUsd: 640000, figures: big, holdsUsd: 1234567.89 }).length).toBeLessThanOrEqual(500);
     expect(requestWhy({ from: 0, to: tier(1, test), leashTotalUsd: 3, figures: verdict.figures!, holdsUsd: 3.37 })).toContain('A leash of $3 in all, under tier 1, asks for tier 1 ($5 in all)');
   });
 });
