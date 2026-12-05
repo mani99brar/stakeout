@@ -19,6 +19,8 @@ import { type BuiltRecord, buildTrackRecord, recordCounts, takenOut } from '../h
 import { BrainStore, type StoredVersion } from '../heir/store.js';
 import { changedParts } from '../heir/version.js';
 import { writeCandidate } from '../heir/writer.js';
+import { lookupWords } from '../brain/lookups.js';
+import { LOOKUPS_MAX } from '../log/schema.js';
 import { proposalStanding } from '../log/governance.js';
 import { bookFromPositions, bookValueUsd, ghostLine, type SeriesPoint, type TokenTable } from '../score/index.js';
 import type { Decision, DecisionInput, CandidateRecord, PositionState, ProposalState } from '../types.js';
@@ -212,7 +214,8 @@ export class HeirFlow {
     );
     const ask = parts.heirAsk ?? writerAsk(parts);
     let answer: ClaudeAnswer | undefined;
-    let asked = false;
+    let asked = 0;
+    const lookups = (parts.brain.settings?.lookups ?? DEFAULT_SETTINGS.lookups).writer;
     const result = await writeCandidate({
       parent: live,
       record: built.record,
@@ -222,19 +225,32 @@ export class HeirFlow {
       now: parts.now,
       // The round waits for the writer: it gets no longer than a deep review.
       timeoutMs: parts.brain.settings?.reviewTimeoutMs ?? DEFAULT_SETTINGS.reviewTimeoutMs,
+      // The writer may look things up, read-only, in one first call; code records each lookup.
+      lookups,
       ask: async (a) => {
-        asked = true;
+        asked += 1;
         answer = await ask(a);
         return answer;
       },
     });
-    if (asked) agent.report.modelCalls += 1;
+    agent.report.modelCalls += asked;
+    if (result.lookupProblem) agent.note(`heir: the writer's call with lookups was dropped and it was asked again without them: ${result.lookupProblem}`);
+    const looked = [...(result.droppedLookups ?? []), ...result.lookups];
+    if (looked.length > 0) agent.note(`heir: the writer looked up${result.lookups.length > 0 ? '' : ', in the call that was dropped'}: ${looked.map(lookupWords).join('; ')}`);
     const kept = result.ok && result.stored !== undefined;
     if (kept) {
       // On disk before anything else can fail, so a kept draft is never tried before its message is public.
       const hash = result.stored!.hash;
       d.last = { at: s.at, ok: true, why: result.why.slice(0, 1000), hash };
-      d.unannounced = { hash, why: result.why, record: counts, changed: result.changed, ...(order !== undefined ? { order } : {}) };
+      d.unannounced = {
+        hash,
+        why: result.why,
+        record: counts,
+        changed: result.changed,
+        ...(order !== undefined ? { order } : {}),
+        // What the writer looked up before this draft is announced with it.
+        ...(result.lookups.length > 0 ? { lookups: result.lookups.slice(0, LOOKUPS_MAX) } : {}),
+      };
       agent.save();
     }
     if (answer) {
@@ -298,6 +314,7 @@ export class HeirFlow {
         hash: draft.hash,
         parentHash: parent.hash,
         changed: pending.changed ?? changedParts(parent.config, draft.config),
+        ...(pending.lookups && pending.lookups.length > 0 ? { lookups: pending.lookups } : {}),
       });
     } catch (err) {
       agent.note(`heir: the draft ${pending.hash.slice(0, 12)} is kept but its message did not reach the log; tried again at the next pass: ${err instanceof Error ? err.message : String(err)}`);

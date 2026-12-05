@@ -6,7 +6,8 @@
 // is a Brain to ask and a PublicLog to write to.
 import { SCREEN_MODELS } from '../brain/settings.js';
 import { WORDS } from '../config.js';
-import type { Brain, BrainConfig, Call, Decision, DecisionInput, Evidence, LogRef, PublicLog } from '../types.js';
+import { LOOKUPS_MAX } from '../log/schema.js';
+import type { Brain, BrainConfig, Call, Decision, DecisionInput, Evidence, LogRef, Lookup, PublicLog } from '../types.js';
 import { canonical, fromCanonical, hashOf, sha256Hex } from './canon.js';
 import { type BrainVersion, sameConfig, sharedDecidedBy, stampedBy, stampOf, type VersionedDecidedBy, type VersionedDecision } from './version.js';
 
@@ -118,7 +119,22 @@ export function cleanDecision(raw: unknown, input: DecisionInput, version: Brain
     decidedBy: cleanBy,
   };
   if (fractionBps !== undefined) decision.fractionBps = fractionBps as number;
+  // What the version looked up before it answered is rebuilt the same way, and goes on the log with its call.
+  const looked = cleanLookups(raw.lookups);
+  if (looked.length > 0) decision.lookups = looked;
   return { decision };
+}
+
+/** The lookups of an answer, rebuilt field by field; anything that is not one is left out. */
+function cleanLookups(raw: unknown): Lookup[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Lookup[] = [];
+  for (const item of raw.slice(0, LOOKUPS_MAX)) {
+    if (!isRecord(item) || (item.tool !== 'fetch' && item.tool !== 'search') || typeof item.target !== 'string' || typeof item.at !== 'string') continue;
+    if (item.outcome !== 'ok' && item.outcome !== 'refused' && item.outcome !== 'failed') continue;
+    out.push({ tool: item.tool, target: item.target, at: item.at, outcome: item.outcome });
+  }
+  return out;
 }
 
 interface Snapshot {
@@ -328,6 +344,7 @@ export class GhostRun {
       leashVersion: entry.input.leash.version,
     };
     if (decision.fractionBps !== undefined) call.fractionBps = decision.fractionBps;
+    if (decision.lookups && decision.lookups.length > 0) call.lookups = decision.lookups;
     if (entry.replay) call.drill = true;
     try {
       const ref = await this.log.publish(

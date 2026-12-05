@@ -19,6 +19,8 @@ import { callSteps, hbarNeeded, hbarSpent, hbarText, leaveSteps, roundTripUsd, t
 import { PlanRefused, planEnter, planEntry, planExit, planFullExit, planStopSales, usdcAmount } from '../actions/plan.js';
 import { allocate, type Allocation } from '../allocator/allocate.js';
 import { brainFromVersion, type BrainDecision, type BrainTrace } from '../brain/claude-brain.js';
+import { lookupWords } from '../brain/lookups.js';
+import { LOOKUPS_MAX } from '../log/schema.js';
 import { type JudgementInput, type PlacementView, venuesInPlay as venuesInPlayOf } from '../brain/prompt.js';
 import { loadActiveJudgement } from '../heir/active.js';
 import { makeGuard } from '../leash/guard.js';
@@ -1369,6 +1371,8 @@ export class Agent {
       policyHash: this.parts.policy.hash,
       leashVersion: s.leash!.version,
       ...(this.report.drill ? { drill: true } : {}),
+      // What the model looked up before this answer goes on the log with it.
+      ...(decision.lookups && decision.lookups.length > 0 ? { lookups: decision.lookups.slice(0, LOOKUPS_MAX) } : {}),
     };
   }
 
@@ -2004,7 +2008,8 @@ export function describe(msg: LogMessage): string {
     case 'call': {
       const c = msg.call;
       const by = c.decidedBy.by === 'rule' ? `rule: ${c.decidedBy.rule}` : `model ${c.decidedBy.model}`;
-      return `call #${c.seq}${drill} ${c.word}${c.fractionBps ? ` ${c.fractionBps} bps` : ''} ${c.venueId} (${c.kind}; ${by}): ${c.reason}`;
+      const looked = c.lookups?.length ? ` [looked up: ${c.lookups.map(lookupWords).join('; ')}]` : '';
+      return `call #${c.seq}${drill} ${c.word}${c.fractionBps ? ` ${c.fractionBps} bps` : ''} ${c.venueId} (${c.kind}; ${by}): ${c.reason}${looked}`;
     }
     case 'receipt':
       return `receipt${drill} for call #${msg.callSeq}: ${msg.action} in ${msg.venueId}, ${msg.txId}`;

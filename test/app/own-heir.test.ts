@@ -7,13 +7,13 @@ import { readGovernance } from '../../src/log/standing.js';
 import type { ClaudeAnswer, ClaudeAsk } from '../../src/heir/claude.js';
 import { BrainStore } from '../../src/heir/store.js';
 import type { Book } from '../../src/score/book.js';
-import type { Call, LogMessage } from '../../src/types.js';
+import type { Call, LogMessage, Lookup } from '../../src/types.js';
 import { ENTER, type Harness, makeHarness } from './harness.js';
 
 const HOUR = 3_600_000;
 
 /** The writer's model, as the CLI answers: a changed set of thresholds and a reason. */
-function writer(h: () => Harness, opts: { fail?: boolean } = {}) {
+function writer(h: () => Harness, opts: { fail?: boolean; looked?: Lookup[] } = {}) {
   const asked: ClaudeAsk[] = [];
   const ask = async (a: ClaudeAsk): Promise<ClaudeAnswer> => {
     asked.push(a);
@@ -28,6 +28,7 @@ function writer(h: () => Harness, opts: { fail?: boolean } = {}) {
       models: [live.model],
       durationMs: 42_000,
       costUsd: 0.37,
+      ...(a.lookups && opts.looked ? { lookups: opts.looked } : {}),
     };
   };
   return { asked, ask };
@@ -87,7 +88,8 @@ async function hourOn(h: Harness): Promise<string[]> {
 describe('the agent drafts its own heir', () => {
   it('waits a day and for six scored calls, then drafts once, keeps it, says so, books its cost and starts its trial', async () => {
     let h!: Harness;
-    const w = writer(() => h);
+    const looked: Lookup[] = [{ tool: 'search', target: 'usdc depeg march 2023', at: '2026-12-04T10:00:00.000Z', outcome: 'ok' }];
+    const w = writer(() => h, { looked });
     h = makeHarness({ features: ['heir'], heirAsk: w.ask });
     await h.signLeash();
     const first = await h.round(); // the first hourly pass: the agent begins keeping drafts now
@@ -102,6 +104,9 @@ describe('the agent drafts its own heir', () => {
     h.advance(HOUR);
     const notes = await hourOn(h); // the sixth is scored: the draft is due
     expect(w.asked).toHaveLength(1);
+    // The writer may look things up, read-only; what it looked up is announced with the draft.
+    expect(w.asked[0]!.lookups).toBe(true);
+    expect(w.asked[0]!.prompt).toContain('You have two tools and no others: web fetch and web search.');
     expect(w.asked[0]!.prompt).toContain('6 calls');
     expect(w.asked[0]!.prompt).toContain('1 false alarms');
 
@@ -114,7 +119,9 @@ describe('the agent drafts its own heir', () => {
       parentHash: store.activeHash(),
       changed: ['thresholds'],
       record: { scored: 6, misses: 0, falseAlarms: 1, leftOut: 0 },
+      lookups: looked,
     });
+    expect(notes.some((n) => n.includes('heir: the writer looked up: search "usdc depeg march 2023"'))).toBe(true);
     expect(store.get(kept).meta).toMatchObject({ parent: store.activeHash(), writtenBy: 'the agent' });
     expect(draft!.version).toEqual(store.get(kept).config);
     // Its cost is in the books as an estimate on the owner's plan.
@@ -134,13 +141,14 @@ describe('the agent drafts its own heir', () => {
     await seedCalls(h, first.at, ['STAY', 'STAY', 'STAY', 'STAY', 'STAY', 'LEAVE']);
     h.advance(HOUR);
     for (let i = 0; i < 24; i++) await hourOn(h);
-    expect(w.asked).toHaveLength(1);
+    // One attempt is two calls: the one with lookups failed, so the writer was asked once more without them.
+    expect(w.asked.map((x) => x.lookups === true)).toEqual([true, false]);
     expect(h.lines.some((l) => l.includes('no draft this time'))).toBe(true);
     expect(await drafts(h)).toEqual([]);
 
     h.restart();
     for (let i = 0; i < 26; i++) await hourOn(h); // another day: the record has not changed
-    expect(w.asked).toHaveLength(1);
+    expect(w.asked).toHaveLength(2);
 
     // One more scored call makes it a new record, and a day has passed, but six newer calls are needed.
     const r = await h.round();
@@ -148,14 +156,14 @@ describe('the agent drafts its own heir', () => {
     h.advance(HOUR);
     await hourOn(h);
     await hourOn(h);
-    expect(w.asked).toHaveLength(1);
+    expect(w.asked).toHaveLength(2);
     // Six scored calls newer than the last attempt's record: it is asked again.
     const r2 = await h.round();
     await seedCalls(h, r2.at, ['STAY', 'STAY', 'STAY', 'STAY', 'STAY']);
     h.advance(HOUR);
     await hourOn(h);
     await hourOn(h);
-    expect(w.asked).toHaveLength(2);
+    expect(w.asked).toHaveLength(4);
   });
 
   it('drafts nothing under an exit-only leash, and refuses an order there with the reason, once', async () => {
