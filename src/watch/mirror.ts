@@ -266,11 +266,12 @@ export class Mirror {
     );
   }
 
-  /** Event logs one contract emitted in a time window (bounds included), oldest first. */
-  logs(contractId: string, fromTs: string, untilTs: string, maxPages = 10): Promise<Page<MirrorLog>> {
+  /** Event logs one contract emitted in a time window (bounds included), oldest first; with `topic0`, only that event. */
+  logs(contractId: string, fromTs: string, untilTs: string, maxPages = 10, topic0?: string): Promise<Page<MirrorLog>> {
     assertId(contractId);
+    if (topic0 !== undefined && !/^0x[0-9a-f]{64}$/.test(topic0)) throw new Error(`not an event topic: ${topic0}`);
     return this.pages<MirrorLog>(
-      `/contracts/${contractId}/results/logs?timestamp=gte:${fromTs}&timestamp=lte:${untilTs}&order=asc&limit=100`,
+      `/contracts/${contractId}/results/logs?${topic0 ? `topic0=${topic0}&` : ''}timestamp=gte:${fromTs}&timestamp=lte:${untilTs}&order=asc&limit=100`,
       'logs',
       maxPages,
       0,
