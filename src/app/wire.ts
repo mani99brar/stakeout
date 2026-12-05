@@ -31,6 +31,7 @@ import { throughQueue } from '../venues/key-queue.js';
 import { MirrorChain } from '../venues/mirror.js';
 import { HederaSender } from '../venues/sender.js';
 import { Http } from '../watch/http.js';
+import { tierSettings } from '../leash/tiers.js';
 import type { MarketPart, Parts, Tuning } from './parts.js';
 
 type Env = Record<string, string | undefined>;
@@ -276,6 +277,7 @@ export async function wire(opts: WireOptions): Promise<Wired> {
     logTxIds,
     drillFile,
     tune: tuningFromEnv(network, env, say),
+    tiers: tierSettings(network, env),
     now: () => new Date(),
     say,
   };

@@ -4,7 +4,17 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SteadyGrade } from '../profile/steady.js';
-import type { CandidateRecord, LogRef, Signal } from '../types.js';
+import type { CandidateRecord, Leash, LogRef, Lookup, Signal } from '../types.js';
+import type { ActivityTally } from '../watch/activity.js';
+
+/** The mark a send leaves on disk from just before it goes out until it is accounted for. */
+export interface SendMark {
+  callSeq: number;
+  venueId: string;
+  action: string;
+  since: string;
+  before?: number;
+}
 
 export interface LocalState {
   // The loss stop's measure: the book's dollar value when the leash now in force was armed.
@@ -23,6 +33,22 @@ export interface LocalState {
   fundingSeenThrough?: string; // consensus time through which transfers from the owner were booked
   heirTried: string[]; // candidate versions whose ghost run was already started
   leashRequestAt?: string;
+  // The tier gate's record. `tierSamples`: the capital lines of each published books message, with the fees
+  // not yet collected. `tierExits`: every exit scored against staying put. `tierCheckedAt`: when the record
+  // was last judged. `stopRebasedAt`: when the sale of a loss stop that dropped the leash one tier was done;
+  // the loss stop is measured from the book's value at that time.
+  tierSamples?: { at: string; since: string; nowUsd: number; holdUsd: number; unclaimedUsd: number }[];
+  // `savedUsd` is null for an exit that could not be scored; `costUsd` is the exit's own network fee.
+  tierExits?: { seq: number; at: string; savedUsd: number | null; costUsd?: number }[];
+  // What the agent itself found that cuts the leash, whether or not the cut reached the log: the gate's clean
+  // test reads these beside the cuts on the log.
+  tierBlemishes?: { cause: string; at: string; what: string }[];
+  // A cut that was decided and is not known to be on the log yet. Each leash sent for it is kept before it is
+  // sent, with the version it was sent over, so a send whose fate is unknown is looked for on the log before
+  // anything is cut again.
+  cutOwed?: { cause: string; at: string; tries: { over: number; leash: Leash }[] }[];
+  tierCheckedAt?: string;
+  stopRebasedAt?: string;
   snapBacks: string[]; // what already shortened the leash, so no cause is applied twice
   // Markets the agent opened: the opening transaction, the reward it put in, and the alarms recorded while it ran.
   markets: Record<string, { openTx?: string; rewardTinybar?: string; alarms: { what: string; url: string; at?: string }[]; mismatch?: boolean }>;
@@ -32,9 +58,14 @@ export interface LocalState {
   // stops before it is accounted for; the next start learns its fate before money moves again.
   // `before`: how many receipts of the same call, action and venue were on the log when it went out, so a
   // receipt of an earlier slice under the same call never stands for this one.
-  unsettled?: { callSeq: number; venueId: string; action: string; since: string; before?: number };
+  unsettled?: SendMark;
+  // Further sends in doubt, oldest first. An exit may go out while an earlier send's fate is unknown; when
+  // that exit's own fate is unknown too, its mark waits here behind the first.
+  unsettledMore?: SendMark[];
   // Money moves held after a send whose fate is unknown, until the owner marks it resolved on the log.
   held?: { since: string; why: string; txIds: string[]; reported: boolean; venueId: string };
+  // The transactions of earlier holds that the owner marked resolved (the newest 200): they never hold a later send.
+  resolvedTxIds?: string[];
   // The leash cuts published for costly false alarms: the public record a clean-record promise reads.
   falseAlarmCuts?: { seq: number; ref: LogRef }[];
   // Grants whose promise code could not settle, already put to the arbitrator on the log.
@@ -66,7 +97,7 @@ export interface LocalState {
     throughSeq?: number;
     ordersThrough?: number;
     last?: { at: string; ok: boolean; why: string; hash?: string };
-    unannounced?: { hash: string; why: string; record: CandidateRecord; order?: number; changed?: ('prompt' | 'thresholds' | 'model')[] };
+    unannounced?: { hash: string; why: string; record: CandidateRecord; order?: number; changed?: ('prompt' | 'thresholds' | 'model')[]; lookups?: Lookup[]; lookupsDropped?: Lookup[] };
   };
 }
 
@@ -77,6 +108,8 @@ export interface WatchBaselines {
   pools?: Record<string, { at: string; reserve0: string; reserve1: string; liquidity: string; sqrtPriceX96: string }>;
   // venue id -> its price at the last look: a pool's sqrtPriceX96 as a decimal string, and each token's dollar price
   prices?: Record<string, { at: string; sqrtPriceX96?: string; priceUsd: Record<string, number> }>;
+  // pool account -> the swap-activity watcher's tally of its last hour, one line a minute
+  activity?: Record<string, ActivityTally>;
 }
 
 /** The baselines a dry run keeps between runs, in a file of their own. A file that cannot be read starts afresh. */

@@ -3,6 +3,7 @@
 // at the network's edge (the mirror node, the consensus service, the relay, the model's CLI).
 import type { Feature, Network } from '../config.js';
 import type { BrainOptions } from '../brain/claude-brain.js';
+import type { TierSettings } from '../leash/tiers.js';
 import type { AskClaude } from '../heir/claude.js';
 import type { Books } from '../log/books.js';
 import type { HcsLog } from '../log/hcs-log.js';
@@ -29,7 +30,7 @@ export interface Tuning {
   maxBetTinybar: bigint;
   costlyFalseAlarmUsd: number;
   assumeCapitalUsd: number; // a dry run with no account: the dollars it is assumed to hold
-  leashRaise: number; // what a leash request multiplies the money caps by
+  leashRaise: number; // not read any more: a request asks for exactly the next tier (src/leash/tiers.ts)
   callFreshMs: number; // how old a call that landed late may be and still be acted on
   ghostSettleMs?: number; // how long an heir's ghost run waits for outcomes after it ends
 }
@@ -64,6 +65,8 @@ export interface Parts {
   logTxIds: string[];
   drillFile: string | null; // test networks only
   tune: Tuning;
+  /** The tier ladder's settings. Default: the network's own, read from the environment (src/leash/tiers.ts). */
+  tiers?: TierSettings;
   /** How the heir's writer asks its model. Default: the `claude` tool, with the brain's login settings. */
   heirAsk?: AskClaude;
   now: () => Date;

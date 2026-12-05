@@ -7,7 +7,7 @@ import { ENTER, makeHarness } from './harness.js';
 const REAL_QUERY_PAYMENTS: { transaction_id: string; consensus_timestamp: string }[] = JSON.parse(readFileSync(new URL('./fixtures/query-payments.testnet.json', import.meta.url), 'utf8'));
 
 describe('a send the process never saw the end of', () => {
-  it('holds every money move when the chain shows money moved with no receipt, until the owner marks it resolved', async () => {
+  it('holds entries and sales when the chain shows money moved with no receipt, until the owner marks it resolved', async () => {
     const h = makeHarness({ usdc: 40_000_000n });
     await h.signLeash();
     h.drill('B');
@@ -33,7 +33,8 @@ describe('a send the process never saw the end of', () => {
     expect(incident).toBeDefined();
     expect(incident!.type === 'incident' && incident!.evidence.length).toBeGreaterThan(0);
 
-    // A loss stop that would fire waits too: nothing moves while the book's state is unknown.
+    // Nothing is placed, so there is nothing to leave: the loss stop is not measured on a book that may be
+    // mismeasured, and nothing is sold while the hold stands.
     h.world.setTick(h.poolId, 37524 + 6000);
     h.drill('B');
     const still = await h.round();

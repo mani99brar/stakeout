@@ -52,6 +52,18 @@ export interface Evidence {
   at?: string; // when the record was made
 }
 
+/**
+ * One read-only lookup a model made before it answered: a web fetch of one address, or a web search. Code
+ * records it from the model's own process and publishes it with the call it informed, so that anyone can see
+ * what the model looked at. `refused`: the address was outside the allowed hosts and was never opened.
+ */
+export interface Lookup {
+  tool: 'fetch' | 'search';
+  target: string; // the address fetched, or the words searched for
+  at: string; // when the lookup came back
+  outcome: 'ok' | 'refused' | 'failed';
+}
+
 export type Grade = 'A' | 'B' | 'C' | 'D'; // D = do not put money here
 
 export type FactorKey =
@@ -126,6 +138,18 @@ export interface Leash {
   paidSources: string[]; // the paid sources that budget may buy, e.g. ["x"]
   lossStopPct: number | null; // null = the owner switched the stop off
   exitOnly: boolean; // true after a stop, a guilty ruling or the owner's order: it may leave, never enter
+  // The read-only lookup tools a model call may use, by role. Absent: the fixed set of src/leash/tools.ts.
+  tools?: LeashTools;
+}
+
+/**
+ * Lookup tools by role: the deep review, and the heir's writer. The quick check has no entry: it never gets a
+ * tool. An entry is "fetch:<host>" (web fetch of that one host, over https) or "search" (web search). Code
+ * refuses any other entry before a model call is built (src/leash/tools.ts).
+ */
+export interface LeashTools {
+  review: string[];
+  writer: string[];
 }
 
 /** The leash as read from the public log, with proof of who signed it. */
@@ -174,6 +198,8 @@ export interface Call {
   // What the agent expects this call to cost or save. Scored later against the ghost.
   expects?: { lossAvoidedUsd?: number; feesGivenUpPerHourUsd?: number };
   drill?: boolean; // true for a labelled rehearsal
+  lookups?: Lookup[]; // what the model looked up before this answer; absent when it looked up nothing
+  lookupsDropped?: Lookup[]; // lookups of a try whose answer was dropped: made in this call, read by no word of it
 }
 
 /** A pointer to one message on a Hedera topic. */
@@ -314,6 +340,9 @@ export type LogMessage =
       parentHash: string;
       changed: ('prompt' | 'thresholds' | 'model')[];
       drill?: boolean;
+      lookups?: Lookup[]; // what the writer looked up before it drafted; absent when it looked up nothing
+      lookupsDropped?: Lookup[]; // what the writer looked up in a call whose draft was dropped
+      toolsTried?: LeashTools; // the tools its ghost run adds for the deep review, whatever the leash gives; the writer's list is empty
     };
 
 /** What the record a draft was written from held, in counts. */
@@ -392,6 +421,10 @@ export interface Handover {
   // Both versions answered the same held-out cases; the case list was fingerprinted on the log beforehand.
   trial: { casesHash: string; scoreFrom: number; scoreTo: number };
   approvedBy: 'owner' | 'market';
+  // Tools the heir asks for that the leash did not give when the comparison was made. Its ghost run used the
+  // deep review's; the writer's were only asked for. They are owed: the heir uses none of them in the seat
+  // until a leash in force lists it.
+  toolsOwed?: LeashTools;
 }
 
 // ---------- deciding ----------
@@ -417,6 +450,8 @@ export interface Decision {
   evidence: Evidence[];
   decidedBy: DecidedBy;
   needsDeepReview?: boolean; // the quick check asks for a closer look instead of deciding
+  lookups?: Lookup[]; // what the model looked up before this answer
+  lookupsDropped?: Lookup[]; // what it looked up in a try whose answer was dropped
   ask?: Pick<Question, 'text' | 'closesAt' | 'settlesBy'>; // unsure, and a better answer is worth paying for
 }
 

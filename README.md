@@ -6,7 +6,11 @@ An AI security agent that keeps its own money in the venues it grades.
   tokens it can buy and hold (`hedera:token:<id>`).
 - It says STAY, PARTIAL, LEAVE or RE-ENTER on Hedera's public log **before** its money moves. The model gives
   the word; code sizes and sends the move.
-- Its owner sets a leash on that log: which venues it may enter and how much each risk grade may hold.
+- Its owner sets a leash on that log: which venues it may enter and how much each risk grade may hold. Today
+  the agent's own code enforces it; moving it on chain is next ([SPEC.md](SPEC.md), "The leash"). The leash
+  grows in tiers the agent earns by its record, and drops a tier after a cut.
+- Its deep review, and the writer of its next version, may look things up first, read-only. Every lookup is
+  published with its call, and the tools are on the leash.
 - It sells the same risk read to other agents for cents over x402, and publishes its books.
 - If its words and its money ever disagree, anyone can take it to a Kleros court.
 
@@ -25,12 +29,12 @@ The owner's orders, each a labelled message on the public log (`npx tsx scripts/
 | --- | --- |
 | `exit-only <note>` | The agent leaves every venue and enters nothing until re-armed. |
 | `re-arm <note>` | Ends exit-only; the loss stop is measured afresh. |
-| `policy` | Puts the sha256 of `POLICY.md` on the log. Without it the agent only watches. |
+| `policy` | Puts the sha256 of `POLICY.md` on the log. Without it the agent enters nothing; exits still run. |
 | `resolved <note>` | Ends the hold after a send whose fate the agent could not learn. |
 | `bypass <proposal id> <note>` | Lets a waiting proposal through before its challenge period ends. |
 | `end-market <question id> <note>` | Ends a market answer's challenge period, on the contract and on the log. |
 | `end-ghost-run <run id> <note>` | Ends an heir's ghost run early. |
-| `draft-heir <note>` | The agent drafts its heir at its next hourly pass, without the day's wait; applied once. |
+| `draft-heir <note>` | The agent drafts its heir at its next hourly pass, without the day's wait, with your note as its direction; applied once. |
 | `state` | Prints what is in force. Signs nothing. |
 
 Two settings of note (the rest are in the runbook, section 4): `STAKEOUT_SCREEN_MODEL` picks the model of
