@@ -9,6 +9,7 @@ import { makeBuyer } from '../../src/shop/buyer.js';
 import type { Confirmation, Sale } from '../../src/shop/book.js';
 import { HBAR_ASSET, priceFor } from '../../src/shop/pricing.js';
 import { createShop, type ShopDeps } from '../../src/shop/server.js';
+import { makeTokenScan } from '../../src/shop/token-scan.js';
 import { XrayError, type XrayReport } from '../../src/shop/xray.js';
 import type { RiskProfile, VenueState } from '../../src/types.js';
 import { FEE_PAYER, SELLER, TESTNET, bookRecorder, listen, makeLedger, newWallet, profile, stubProfiles, type Ledger, type Wallet } from './helpers.js';
@@ -17,6 +18,19 @@ import { createClientHederaSigner, type ClientHederaSigner } from './sdk.js';
 const PRICE = priceFor('testnet');
 const VENUE = 'hedera:saucerswap-v2:USDC-HBAR-1500';
 const EXTERNAL = profile({ id: 'base:aave-v3:USDC', chain: 'base' });
+const TOKEN = '0.0.5449';
+const TOKEN_RECORD = {
+  token_id: TOKEN, name: 'USD Coin', symbol: 'USDC', decimals: '6', deleted: false, freeze_default: false, pause_status: 'UNPAUSED',
+  supply_type: 'INFINITE', max_supply: '0', total_supply: '1000', treasury_account_id: '0.0.7',
+  admin_key: null, supply_key: { _type: 'ED25519', key: '11'.repeat(32) }, freeze_key: null, wipe_key: null, pause_key: null, kyc_key: null, fee_schedule_key: null,
+  custom_fees: { fixed_fees: [], fractional_fees: [] },
+};
+/** The real scan over a mirror node that knows one token, or (down) answers nothing but errors. */
+const scanOver = (down = false) =>
+  makeTokenScan({
+    network: 'testnet',
+    getJson: async (url) => (down ? { status: 503, json: undefined } : url.includes(`/tokens/${TOKEN}`) ? { status: 200, json: TOKEN_RECORD } : { status: 404, json: { _status: { messages: [{ message: 'Not found' }] } } }),
+  });
 
 interface Rig {
   url: string;
@@ -55,6 +69,7 @@ async function rig(over: Partial<ShopDeps> & { profiles_?: RiskProfile[]; funds?
     books: books.sink,
     team: teamWallets({ list: 'none' }),
     xray: async (account) => ({ kind: 'xray', account, network: 'testnet', at: 'now', positions: [], tokens: [], notes: [] }) satisfies XrayReport,
+    scan: scanOver(),
     confirm,
     hbarUsd: async () => 0.05,
     log: (line) => void logs.push(line),
@@ -440,6 +455,49 @@ describe('paid routes', () => {
     expect(r.ledger.submitted).toHaveLength(1);
   });
 
+  it('sells a token key scan: the money moves, the scan is served, the sale is booked', async () => {
+    const r = await rig();
+    const res = await r.pay(`${r.url}/scan/token/${TOKEN}`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      kind: 'token-scan',
+      token: { id: TOKEN, symbol: 'USDC', canMint: { held: true, kind: 'single-key' }, admin: { held: false, by: 'nobody' } },
+      findings: [{ concern: 'low', finding: 'The supply key is held by one ED25519 key, so it can mint more at any time, or burn.' }],
+      changedLately: { keys: [], supply: { changed: false } },
+    });
+    expect(body).not.toHaveProperty('grade');
+    expect(r.ledger.balances.get(SELLER)).toBe(PRICE.amount);
+    await r.idle();
+    expect(r.entries).toHaveLength(1);
+    // Booked like every other paid call: revenue from a sale, its route in the note.
+    expect(r.entries[0]).toMatchObject({ side: 'revenue', source: 'check-sale', amount: PRICE.amount, note: expect.stringContaining('GET /scan/token/:tokenId') });
+  });
+
+  it('takes no money for a malformed token id, an unknown token, a mirror failure, or a shop without the scan', async () => {
+    const r = await rig();
+    const malformed = await fetch(`${r.url}/scan/token/not-a-token`);
+    expect(malformed.status).toBe(400);
+    const unknown = await fetch(`${r.url}/scan/token/0.0.999999`);
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toMatchObject({ error: 'unknown_token' });
+    const down = await rig({ scan: scanOver(true) });
+    expect((await fetch(`${down.url}/scan/token/${TOKEN}`)).status).toBe(503);
+    const none = await rig({ scan: undefined });
+    expect((await fetch(`${none.url}/scan/token/${TOKEN}`)).status).toBe(503);
+    for (const x of [r, down, none]) {
+      expect(x.ledger.calls.settle).toBe(0);
+      expect(x.entries).toHaveLength(0);
+    }
+  });
+
+  it('limits how often one client may make the scan look a token up', async () => {
+    const r = await rig({ xrayPerMinute: 2 });
+    expect((await fetch(`${r.url}/scan/token/${TOKEN}`)).status).toBe(402);
+    expect((await fetch(`${r.url}/scan/token/${TOKEN}`)).status).toBe(402);
+    expect((await fetch(`${r.url}/scan/token/${TOKEN}`)).status).toBe(429);
+  });
+
   it('charges the same for odd spellings of a paid path, or does not serve them at all', async () => {
     const r = await rig();
     for (const path of [`/READ/${VENUE}`, `/read/${VENUE}/`, `/read/${encodeURIComponent(VENUE)}`, `//read/${VENUE}`, `/read/${VENUE}?x=1`]) {
@@ -467,7 +525,9 @@ describe('free routes', () => {
       'GET /read/:venueId 0.4 HBAR',
       'POST /check 0.4 HBAR',
       'GET /read/external/:protocol 0.4 HBAR',
+      'GET /scan/token/:tokenId 0.4 HBAR',
     ]);
+    expect(JSON.stringify(doc)).toContain('second opinion');
     expect(doc.venues.map((v) => v.id)).toEqual([VENUE, 'base:aave-v3:USDC']);
     expect(JSON.stringify(doc)).not.toContain('"grade"');
   });

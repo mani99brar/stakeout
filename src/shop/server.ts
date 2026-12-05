@@ -4,6 +4,7 @@
 //        POST /check                    a pre-deposit check: { venueId, amountUsd } in, yes or no out;
 //                                       no while an alarm of the agent's stands for the venue
 //        GET  /read/external/:protocol  reads on a protocol on another chain
+//        GET  /scan/token/:tokenId      who holds a Hedera token's keys, its fees, and what changed in 7 days
 // Free:  GET  /xray/:accountId          an account's SaucerSwap positions and who controls their tokens
 //        GET  /                         the discovery document
 //
@@ -21,6 +22,7 @@ import { bookEntryFor, bookEntryToJson, payersOf, txUrl, type BookSink, type Sal
 import type { PaymentConfirmer } from './confirm.js';
 import { formatPrice, isEntityId, priceFor, x402Network, type ShopPrice } from './pricing.js';
 import { DEFAULT_CHECK_RULES, externalProfiles, externalRead, preDepositCheck, venueRead, type CheckRules, type ProfileSource, type ReadContext } from './reads.js';
+import type { TokenScan } from './token-scan.js';
 import { XrayError, type XrayReport } from './xray.js';
 
 /** The facilitator that settles Hedera payments for the shop. */
@@ -48,7 +50,8 @@ export interface ShopDeps {
   context?: (venueId: string, now: Date) => Promise<ReadContext>;
   now?: () => Date;
   log?: (line: string) => void;
-  xrayPerMinute?: number; // free calls allowed per client address per minute
+  xrayPerMinute?: number; // free calls allowed per client address per minute; the token scan's lookups have the same limit
+  scan?: (tokenId: string) => Promise<TokenScan>; // the token key scan; without it the route answers 503 and charges nothing
 }
 
 export interface Shop {
@@ -61,6 +64,7 @@ const PAID = {
   external: 'GET /read/external/:protocol',
   read: 'GET /read/:venueId',
   check: 'POST /check',
+  scan: 'GET /scan/token/:tokenId',
 } as const;
 
 const SETTLED_KEEP_MS = 5 * 60_000;
@@ -95,8 +99,10 @@ export function createShop(deps: ShopDeps): Shop {
       ? "A venue's risk read: grade, four scores, evidence, the alarms of the agent's watchers that stand for the venue, and whether the agent's own money is there."
       : "A venue's risk read: grade, four scores, evidence, and whether the agent's own money is there.",
     [PAID.check]: deps.context
-      ? 'A pre-deposit check: send { venueId, amountUsd }, get yes or no with reasons. While an alarm stands for the venue the answer is no.'
-      : 'A pre-deposit check: send { venueId, amountUsd }, get yes or no with reasons.',
+      ? "A second opinion on another agent's move: send the venue and the dollar amount as { venueId, amountUsd }, get go (answer yes) or no-go (answer no) with the venue's grade and the reasons. While an alarm stands for the venue the answer is no."
+      : "A second opinion on another agent's move: send the venue and the dollar amount as { venueId, amountUsd }, get go (answer yes) or no-go (answer no) with the venue's grade and the reasons.",
+    [PAID.scan]:
+      "A Hedera token's key scan: who holds its admin, supply, wipe, freeze, pause, KYC and fee-schedule keys, the fees it charges, and which keys or supply changed in the last 7 days, with plain findings.",
   };
   // The fields of a read and a check that come from the agent beside the profile, for the discovery document.
   const fields = deps.context
@@ -280,6 +286,48 @@ export function createShop(deps: ShopDeps): Shop {
     return out;
   }
 
+  /** Counts a client's calls in a one-minute window; answers 429 and returns false past the limit. */
+  function perClientLimit(): (req: Request, res: Response) => boolean {
+    const perMinute = deps.xrayPerMinute ?? 30;
+    const calls = new Map<string, { windowStart: number; count: number }>();
+    return (req, res) => {
+      const client = req.ip ?? 'unknown';
+      const at = now().getTime();
+      if (calls.size > 10_000) calls.clear();
+      const seen = calls.get(client);
+      if (!seen || at - seen.windowStart >= 60_000) calls.set(client, { windowStart: at, count: 1 });
+      else if (++seen.count > perMinute) {
+        res.status(429).json({ error: 'too_many_requests', retryAfterSeconds: 60 });
+        return false;
+      }
+      return true;
+    };
+  }
+
+  // -- paid: a token key scan. The lookup runs before the price is quoted, so it is limited and cached like the X-ray.
+  const scanLimit = perClientLimit();
+  app.get(
+    '/scan/token/:tokenId',
+    guard(async (req, res, next) => {
+      if (!scanLimit(req, res)) return;
+      if (!deps.scan) {
+        res.status(503).json({ error: 'scan_unavailable', why: 'the token scan is not set up on this shop; nothing was charged' });
+        return;
+      }
+      try {
+        res.locals.scan = await deps.scan(String(req.params.tokenId ?? '')); // the whole answer, before payment
+      } catch (err) {
+        if (!(err instanceof XrayError)) throw err;
+        const status = err.status === 400 || err.status === 404 ? err.status : 503;
+        res.status(status).json({ error: status === 400 ? 'bad_request' : status === 404 ? 'unknown_token' : 'mirror_unavailable', why: err.message });
+        return;
+      }
+      next();
+    }),
+    mustPay,
+    serve((res) => res.locals.scan as TokenScan),
+  );
+
   // -- paid: reads on other chains (declared before /read/:venueId so "external" is never taken for a venue id)
   app.get(
     '/read/external/:protocol',
@@ -375,20 +423,11 @@ export function createShop(deps: ShopDeps): Shop {
   );
 
   // -- free: the X-ray
-  const perMinute = deps.xrayPerMinute ?? 30;
-  const calls = new Map<string, { windowStart: number; count: number }>();
+  const xrayLimit = perClientLimit();
   app.get(
     '/xray/:accountId',
     guard(async (req, res) => {
-      const client = req.ip ?? 'unknown';
-      const at = now().getTime();
-      if (calls.size > 10_000) calls.clear();
-      const seen = calls.get(client);
-      if (!seen || at - seen.windowStart >= 60_000) calls.set(client, { windowStart: at, count: 1 });
-      else if (++seen.count > perMinute) {
-        res.status(429).json({ error: 'too_many_requests', retryAfterSeconds: 60 });
-        return;
-      }
+      if (!xrayLimit(req, res)) return;
       try {
         res.json(await deps.xray(String(req.params.accountId ?? '')));
       } catch (err) {
@@ -416,6 +455,7 @@ export function createShop(deps: ShopDeps): Shop {
           { method: 'GET', path: '/read/:venueId', price: display, description: describe[PAID.read] },
           { method: 'POST', path: '/check', price: display, description: describe[PAID.check], body: { venueId: 'string', amountUsd: 'number' } },
           { method: 'GET', path: '/read/external/:protocol', price: display, description: describe[PAID.external] },
+          { method: 'GET', path: '/scan/token/:tokenId', price: display, description: describe[PAID.scan] },
         ],
         fields,
         free: [
