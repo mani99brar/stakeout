@@ -30,6 +30,7 @@
 // 6. A market answer or a handover counts only as a proposal that came into force. A bare `answer`
 //    or `handover` message puts nothing in force.
 import type { Network } from '../config.js';
+import { longerOnTools } from '../leash/tools.js';
 import type { Evidence, Handover, Leash, LogRef, Proposal, ProposalState, SignedLeash } from '../types.js';
 import { hashOf } from './codec.js';
 import { LogMessageSchema } from './schema.js';
@@ -134,6 +135,8 @@ export function longerOn(next: Leash, current: Leash): string[] {
   if (next.securityFloor < current.securityFloor) longer.push('securityFloor');
   if (next.dataBudgetUsdPerDay > current.dataBudgetUsdPerDay) longer.push('dataBudgetUsdPerDay');
   if (next.paidSources.some((source) => !current.paidSources.includes(source))) longer.push('paidSources');
+  // A tool the leash in force does not give, for either role. A leash without lists gives the fixed set.
+  if (longerOnTools(next, current)) longer.push('tools');
   if (current.lossStopPct !== null && (next.lossStopPct === null || next.lossStopPct > current.lossStopPct)) {
     longer.push('lossStopPct');
   }

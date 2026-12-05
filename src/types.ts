@@ -138,6 +138,18 @@ export interface Leash {
   paidSources: string[]; // the paid sources that budget may buy, e.g. ["x"]
   lossStopPct: number | null; // null = the owner switched the stop off
   exitOnly: boolean; // true after a stop, a guilty ruling or the owner's order: it may leave, never enter
+  // The read-only lookup tools a model call may use, by role. Absent: the fixed set of src/leash/tools.ts.
+  tools?: LeashTools;
+}
+
+/**
+ * Lookup tools by role: the deep review, and the heir's writer. The quick check has no entry: it never gets a
+ * tool. An entry is "fetch:<host>" (web fetch of that one host, over https) or "search" (web search). Code
+ * refuses any other entry before a model call is built (src/leash/tools.ts).
+ */
+export interface LeashTools {
+  review: string[];
+  writer: string[];
 }
 
 /** The leash as read from the public log, with proof of who signed it. */
@@ -330,6 +342,7 @@ export type LogMessage =
       drill?: boolean;
       lookups?: Lookup[]; // what the writer looked up before it drafted; absent when it looked up nothing
       lookupsDropped?: Lookup[]; // what the writer looked up in a call whose draft was dropped
+      toolsTried?: LeashTools; // tools its ghost run may use that the leash in force does not give
     };
 
 /** What the record a draft was written from held, in counts. */
@@ -408,6 +421,9 @@ export interface Handover {
   // Both versions answered the same held-out cases; the case list was fingerprinted on the log beforehand.
   trial: { casesHash: string; scoreFrom: number; scoreTo: number };
   approvedBy: 'owner' | 'market';
+  // Tools the heir was tried with in its ghost run that the leash did not give. They are owed: the heir uses
+  // none of them in the seat until a leash in force lists it.
+  toolsOwed?: LeashTools;
 }
 
 // ---------- deciding ----------

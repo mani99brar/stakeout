@@ -11,6 +11,7 @@
 //
 // These are the rules on the lowest tier of the leash's ladder. Above it the running agent drops the leash one
 // tier for any of the four instead, and earns the tier back by its record (src/leash/tiers.ts).
+import { toolsOfBoth } from '../leash/tools.js';
 import type { Call, Evidence, Grade, Leash } from '../types.js';
 
 const GRADES: Grade[] = ['A', 'B', 'C', 'D'];
@@ -105,7 +106,10 @@ export function shorterOf(a: Leash, b: Leash): Leash {
   if (a.network !== b.network) throw new Error(`leashes are for different networks: ${a.network} and ${b.network}`);
   const maxUsdByGrade = { ...a.maxUsdByGrade };
   for (const g of GRADES) maxUsdByGrade[g] = Math.min(a.maxUsdByGrade[g], b.maxUsdByGrade[g]);
+  // A tool stays only where both leashes give it. Where neither carries lists, the result carries none.
+  const tools = toolsOfBoth(a, b);
   return {
+    ...(tools ? { tools } : {}),
     version: a.version,
     network: a.network,
     allowedVenues: a.allowedVenues.filter((v) => b.allowedVenues.includes(v)),

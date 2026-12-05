@@ -17,6 +17,10 @@ const wholeNumber = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const isoTime = z.string().refine((s) => isoToNanos(s) !== null, 'must be an ISO 8601 UTC time ending in Z');
 const unique = (items: string[]): boolean => new Set(items).size === items.length;
 
+/** The most tools one role's list may hold, and the longest entry ("fetch:" and a host name). */
+export const TOOLS_MAX = 40;
+export const TOOL_ENTRY_MAX = 259;
+
 export const NetworkSchema = z.enum(['testnet', 'mainnet']);
 export const GradeSchema = z.enum(['A', 'B', 'C', 'D']);
 export const WordSchema = z.enum(['STAY', 'PARTIAL', 'LEAVE', 'RE-ENTER']);
@@ -29,6 +33,11 @@ export const EvidenceSchema = z.strictObject({
   url: text,
   at: isoTime.optional(),
 });
+
+// A tool entry is short text with no space in it. Which entries are tools at all is decided in
+// src/leash/tools.ts, entry by entry: a leash that lists something else is still read, and that entry is refused.
+const toolEntries = z.array(z.string().min(1).max(TOOL_ENTRY_MAX).regex(/^\S+$/, 'a tool entry has a space in it')).max(TOOLS_MAX).refine(unique, 'a tool is listed twice');
+export const LeashToolsSchema = z.strictObject({ review: toolEntries, writer: toolEntries });
 
 export const LeashSchema = z
   .strictObject({
@@ -43,6 +52,7 @@ export const LeashSchema = z
     paidSources: z.array(id).max(50).refine(unique, 'a paid source is listed twice'),
     lossStopPct: z.number().positive().max(100).nullable(),
     exitOnly: z.boolean(),
+    tools: LeashToolsSchema.optional(),
   })
   .refine((l) => l.maxUsdByGrade.D === 0, 'grade D may never hold money');
 
@@ -111,6 +121,7 @@ export const HandoverSchema = z.strictObject({
   proposedBy: z.enum(['the agent', 'an outsider']),
   trial: z.strictObject({ casesHash: text, scoreFrom: z.number(), scoreTo: z.number() }),
   approvedBy: z.enum(['owner', 'market']),
+  toolsOwed: LeashToolsSchema.optional(),
 });
 
 export const ProposalSchema = z
@@ -227,6 +238,7 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
     drill,
     lookups,
     lookupsDropped: lookups,
+    toolsTried: LeashToolsSchema.optional(),
   }),
 ]);
 
