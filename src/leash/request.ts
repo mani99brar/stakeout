@@ -7,6 +7,7 @@
 // loss stop, the network and exit-only mode are the owner's alone.
 import { createHash } from 'node:crypto';
 import { renderPromise, type LeashPromise } from '../rules/promise.js';
+import { TOOLS_MAX } from '../log/schema.js';
 import type { Leash, LeashTools, Proposal } from '../types.js';
 import { ROLE_WORDS, TOOL_ROLES, readTool, toolsBeyond, toolsInForce } from './tools.js';
 
@@ -148,6 +149,8 @@ export function buildLeashRequest(current: Leash, wish: LeashWish, opts: { now: 
         const read = readTool(entry);
         if (!read.ok) throw new LeashRequestError(read.why);
         if (next[role].includes(entry)) continue;
+        // The log takes no longer list. Said here, so the caller can ask for what fits (toolsThatFit).
+        if (next[role].length >= TOOLS_MAX) throw new LeashRequestError(`the list for ${ROLE_WORDS[role]} is full: a leash names at most ${TOOLS_MAX} tools a role`);
         next[role].push(entry);
         added += 1;
       }

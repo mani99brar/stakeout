@@ -206,6 +206,47 @@ describe('more tools is a longer leash, fewer is a cut', () => {
     expect(state.leash?.leash.tools).toEqual({ review: ['fetch:hashscan.io', 'search'], writer: [] });
   });
 
+  it('a later leash message that names no tools keeps the lists in force: a cap cut after a tool cut is taken at once', () => {
+    const topic = new FakeTopic();
+    topic.leash(OWNER, leash(), T0);
+    topic.leash(OWNER, leash({ version: 2, tools: { review: ['fetch:hashscan.io'], writer: [] } }), T0 + MINUTE);
+    // The owner halves the caps from a file written before the tool cut: it has no lists.
+    const halved = leash({ version: 3, maxTotalUsd: leash().maxTotalUsd / 2 });
+    expect('tools' in halved).toBe(false);
+    topic.leash(OWNER, halved, T0 + 2 * MINUTE);
+    const state = reduceGovernance(topic.entries, config(T0 + 3 * MINUTE));
+    expect(state.ignored).toEqual([]);
+    expect(state.leash?.leash.version).toBe(3);
+    expect(state.leash?.via).toBe('cut');
+    expect(state.leash?.leash.maxTotalUsd).toBe(leash().maxTotalUsd / 2);
+    expect(state.leash?.leash.tools).toEqual({ review: ['fetch:hashscan.io'], writer: [] }); // web search stays cut
+    expect(state.leash?.note).toBe('this message names no tools: the lists in force stay');
+    // The agent's own cut reads the same way.
+    topic.leash(AGENT, leash({ version: 4, maxTotalUsd: 1 }), T0 + 4 * MINUTE);
+    const after = reduceGovernance(topic.entries, config(T0 + 5 * MINUTE));
+    expect(after.leash?.leash).toMatchObject({ version: 4, maxTotalUsd: 1, tools: { review: ['fetch:hashscan.io'], writer: [] } });
+  });
+
+  it('a cap cut that names no tools does not take a granted tool back; a message that names its lists still cuts them', () => {
+    const topic = new FakeTopic();
+    topic.leash(OWNER, leash(), T0);
+    const granted = { review: FIXED, writer: [...FIXED, 'fetch:api.coingecko.com'] };
+    topic.proposal(AGENT, leashProposal('leash-v2-tools', leash({ version: 2, tools: granted }), T0 + MINUTE), T0 + MINUTE);
+    expect(reduceGovernance(topic.entries, config(T0 + 5 * HOUR)).leash?.leash.tools).toEqual(granted);
+    topic.leash(OWNER, leash({ version: 3, maxTotalUsd: 1 }), T0 + 6 * HOUR);
+    let state = reduceGovernance(topic.entries, config(T0 + 7 * HOUR));
+    expect(state.leash?.leash).toMatchObject({ version: 3, maxTotalUsd: 1, tools: granted });
+    // Naming the lists is how tools are cut, back to the fixed set or to none.
+    topic.leash(OWNER, leash({ version: 4, maxTotalUsd: 1, tools: { review: FIXED, writer: [] } }), T0 + 8 * HOUR);
+    state = reduceGovernance(topic.entries, config(T0 + 9 * HOUR));
+    expect(state.leash?.leash.tools).toEqual({ review: FIXED, writer: [] });
+    expect(state.leash?.note).toBeUndefined();
+    // A first leash with no lists still gives the fixed set and carries none.
+    const fresh = new FakeTopic();
+    fresh.leash(OWNER, leash(), T0);
+    expect('tools' in reduceGovernance(fresh.entries, config(T0 + MINUTE)).leash!.leash).toBe(false);
+  });
+
   it('the tighter of two leashes keeps a tool only where both give it, and stays a cut against each', () => {
     const before = leash({ tools: { review: ['fetch:hashscan.io'], writer: ['search'] } });
     const now = leash({ version: 5, tools: { review: ['fetch:hashscan.io', 'fetch:api.coingecko.com', 'search'], writer: ['search'] } });

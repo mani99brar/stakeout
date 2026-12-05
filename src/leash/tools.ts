@@ -11,10 +11,12 @@
 // Every entry is read here before a flag is built from it. An entry that is not one of the two kinds (a
 // shell, a file, a tool server, a host that is not a plain public name) is refused with a note and gives
 // nothing; the other entries still count. More tools than the leash in force gives is a longer leash, so it
-// comes only through the agent's public request; fewer is a cut and counts at once.
+// comes only through the agent's public request; fewer is a cut and counts at once. A later leash message
+// that names no lists keeps the lists in force (src/log/governance.ts): tools change only where they are named.
 //
 // This module is pure: it reads no clock, no file and no network.
 import { LOOKUP_HOSTS, type LookupGrant, plainHost } from '../brain/lookups.js';
+import { TOOLS_MAX } from '../log/schema.js';
 import type { Leash, LeashTools } from '../types.js';
 
 export type ToolRole = 'review' | 'writer';
@@ -114,6 +116,36 @@ export function toolsBeyond(next: LeashTools | undefined, current: LeashTools): 
 /** The tools a version asks for that the leash does not give: owed, and not used until a leash lists them. */
 export function owedTools(wish: unknown, leash: Pick<Leash, 'tools'> | null | undefined): LeashTools | undefined {
   return toolsBeyond(cleanTools(wish, Number.MAX_SAFE_INTEGER).tools, toolsInForce(leash));
+}
+
+/**
+ * The tools a candidate's ghost run adds for its deep review: the review entries of its wish that are tools,
+ * whatever the leash gives. The ghost brain is built from this list and the draft's announcement names the
+ * same list, so a cut to the leash during the run cannot leave a tool that was used and never named. The
+ * writer's entries are no part of it: no ghost call is a writer's call.
+ */
+export function trialTools(wish: unknown): string[] {
+  return cleanTools(wish, Number.MAX_SAFE_INTEGER).tools?.review ?? [];
+}
+
+/**
+ * Keeps a request inside the room the leash's lists have left (at most TOOLS_MAX entries a role). What does
+ * not fit is named in `noRoom` and not asked for, so the rest of the request can still be made.
+ */
+export function toolsThatFit(current: LeashTools, ask: LeashTools | undefined): { ask: LeashTools | undefined; noRoom: { role: ToolRole; entry: string }[] } {
+  const fit: LeashTools = { review: [], writer: [] };
+  const noRoom: { role: ToolRole; entry: string }[] = [];
+  for (const role of TOOL_ROLES) {
+    let room = TOOLS_MAX - current[role].length;
+    for (const entry of ask?.[role] ?? []) {
+      if (current[role].includes(entry) || fit[role].includes(entry)) continue;
+      if (room > 0) {
+        fit[role].push(entry);
+        room -= 1;
+      } else noRoom.push({ role, entry });
+    }
+  }
+  return { ask: fit.review.length + fit.writer.length > 0 ? fit : undefined, noRoom };
 }
 
 /** True when `next` gives a tool that `current` does not: a longer leash. */

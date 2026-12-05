@@ -119,8 +119,9 @@ export interface CompareOptions {
   approvedBy?: Handover['approvedBy'];
   allowUnfinished?: boolean; // tests only: compare before the run's period is over
   /**
-   * The tools the candidate was tried with that the leash does not give. The handover says them, so the
-   * comparison on the log names what is owed before the heir may use it.
+   * The tools the candidate asks for that the leash does not give (its ghost run used the deep review's; the
+   * writer's were only asked for). The handover says them, so the comparison on the log names what is owed
+   * before the heir may use it.
    */
   toolsOwed?: LeashTools;
 }

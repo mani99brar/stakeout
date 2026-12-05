@@ -342,7 +342,7 @@ export type LogMessage =
       drill?: boolean;
       lookups?: Lookup[]; // what the writer looked up before it drafted; absent when it looked up nothing
       lookupsDropped?: Lookup[]; // what the writer looked up in a call whose draft was dropped
-      toolsTried?: LeashTools; // tools its ghost run may use that the leash in force does not give
+      toolsTried?: LeashTools; // the tools its ghost run adds for the deep review, whatever the leash gives; the writer's list is empty
     };
 
 /** What the record a draft was written from held, in counts. */
@@ -421,8 +421,9 @@ export interface Handover {
   // Both versions answered the same held-out cases; the case list was fingerprinted on the log beforehand.
   trial: { casesHash: string; scoreFrom: number; scoreTo: number };
   approvedBy: 'owner' | 'market';
-  // Tools the heir was tried with in its ghost run that the leash did not give. They are owed: the heir uses
-  // none of them in the seat until a leash in force lists it.
+  // Tools the heir asks for that the leash did not give when the comparison was made. Its ghost run used the
+  // deep review's; the writer's were only asked for. They are owed: the heir uses none of them in the seat
+  // until a leash in force lists it.
   toolsOwed?: LeashTools;
 }
 

@@ -61,10 +61,12 @@ describe('a candidate\'s own tool', () => {
     h.model(ENTER);
     const first = await h.round();
 
-    // The announcement names what the ghost run may use beyond the leash; web search is in the fixed set already.
+    // The announcement names the very list the ghost brain is built from: the deep review's entries of the wish,
+    // web search included though the leash gives it now. The writer's host is tried by no ghost call: not named.
     const announced = (await h.messages()).find((m): m is Extract<LogMessage, { type: 'heir-candidate' }> => m.type === 'heir-candidate')!;
     expect(announced.hash).toBe(candidate.hash);
-    expect(announced.toolsTried).toEqual({ review: [COINGECKO], writer: [LLAMA] });
+    expect(announced.toolsTried).toEqual({ review: [COINGECKO, 'search'], writer: [] });
+    expect(announced.toolsTried!.review).toEqual(h.agent.heir.trialBrain(store, candidate).trialTools);
     expect(first.notes.some((n) => n.includes('ghost run') && n.includes(candidate.hash.slice(0, 12)))).toBe(true);
     const before = h.asked.length;
     const receiptsBefore = (await h.messages()).filter((m) => m.type === 'receipt').length;
@@ -95,10 +97,57 @@ describe('a candidate\'s own tool', () => {
     await h.ownerLog.publish({ v: 1, type: 'bypass', target: 'ghost-run', proposalId: runId, note: 'end the run', at: h.now().toISOString() });
     h.advance(60_000);
     const third = await h.round();
-    expect(third.notes.join('\n')).toMatch(/heir: the candidate was tried with tools the leash does not give \(fetch:api\.coingecko\.com for the deep review; fetch:api\.llama\.fi for the heir's writer\); the comparison says so/);
+    // The note keeps tried and asked apart: the writer's host was asked for and never tried.
+    expect(third.notes.join('\n')).toContain("heir: the candidate was tried with fetch:api.coingecko.com for the deep review and asks for fetch:api.llama.fi for the heir's writer (asked for only: no ghost call used it). The leash does not give that; the comparison says so");
     // No start of the live version, before or after, ever had the candidate's hosts.
     expect(starts(h).filter((s) => s.all.includes('coingecko'))).toHaveLength(1);
     expect(new BrainStore(h.parts.brainsDir).activeHash()).toBe(live.hash);
+  });
+});
+
+describe('what the announcement names as tried', () => {
+  /** Keeps a draft of the live version with this wish, unannounced, signs the leash and runs one round. */
+  async function announcedWith(tools: { review: string[]; writer: string[] }, leashTools?: { review: string[]; writer: string[] }) {
+    const h = makeHarness({ usdc: 40_000_000n, features: ['heir'], tune: { ghostSettleMs: 0 } });
+    cleanLookupRuns(h);
+    const store = new BrainStore(h.parts.brainsDir);
+    const live = store.active();
+    const candidate = store.putCandidate(
+      live.hash,
+      { model: live.model, promptTemplate: live.promptTemplate, thresholds: { ...live.thresholds, unsureBand: live.thresholds.unsureBand + 1 } },
+      { createdAt: h.now().toISOString(), writtenBy: 'the agent', note: 'for a test', tools },
+    );
+    h.agent.state.ownDrafts = { since: h.now().toISOString(), unannounced: { hash: candidate.hash, why: 'for a test', record: { from: h.now().toISOString(), to: h.now().toISOString(), scored: 6, misses: 1, falseAlarms: 0, leftOut: 0 } } };
+    h.agent.save();
+    await h.signLeash(leashTools ? { tools: leashTools } : {});
+    h.drill('B');
+    h.model(ENTER);
+    await h.round();
+    const announced = (await h.messages()).find((m): m is Extract<LogMessage, { type: 'heir-candidate' }> => m.type === 'heir-candidate')!;
+    return { h, store, candidate, announced };
+  }
+
+  it('a draft that asks only for a writer tool is not said to be tried with it: no ghost call could use it', async () => {
+    const { h, store, candidate, announced } = await announcedWith({ review: [], writer: [LLAMA] });
+    expect(announced.hash).toBe(candidate.hash);
+    expect('toolsTried' in announced).toBe(false);
+    expect(h.agent.heir.trialBrain(store, candidate).trialTools).toEqual([]);
+  });
+
+  it('a tool the leash gives at the announcement is still named, so a cut during the ghost run leaves nothing used and unnamed', async () => {
+    const { h, store, candidate, announced } = await announcedWith({ review: ['search'], writer: [] });
+    expect(announced.toolsTried).toEqual({ review: ['search'], writer: [] });
+    // The owner cuts web search while the ghost run is on. The candidate's deep review keeps it, for its ghost
+    // run only: that is the tool the announcement named.
+    await h.ownerLog.publish({ v: 1, type: 'leash', leash: { ...h.leash, version: 2, tools: { review: ['fetch:hashscan.io'], writer: [] } } });
+    const before = h.asked.length;
+    h.advance(HOUR);
+    h.drill('B');
+    h.checks({ venues: [{ word: 'STAY', reason: 'Something needs a closer look.' }], needsDeepReview: true }, { reason: 'Nothing unusual (live).' }, { reason: 'Nothing unusual (candidate).' });
+    await h.round();
+    const reviews = starts(h).slice(before).filter((s) => s.tools !== '');
+    expect(reviews.map((s) => s.tools)).toEqual(['WebFetch', 'WebFetch,WebSearch']); // live: the cut leash; candidate: its named wish on top
+    expect(h.agent.heir.trialBrain(store, candidate).trialTools).toEqual(announced.toolsTried!.review);
   });
 });
 
@@ -178,6 +227,56 @@ describe('after a takeover the tool is owed, not used', () => {
     expect(h.agent.heir.toolsOwed({ leash: body.leash })).toEqual({ review: [COINGECKO], writer: [] });
     // And only now may the writer be handed it; the deep review's grant is unchanged.
     for (const s of starts(h)) expect(s.all).not.toMatch(/coingecko/);
+  });
+
+  it('the round of the takeover says on its notes that the grant is owed, and which tool was tried and which only asked for', async () => {
+    const h = makeHarness({ usdc: 15_000_000n, features: ['heir'], leash, tiers });
+    cleanLookupRuns(h);
+    await h.signLeash();
+    // The cycle reports a takeover this round: the store's seat now holds a version with a wish for tools.
+    seatAsksFor(h, { review: [COINGECKO], writer: [LLAMA] });
+    const cycle = { where: 'proposed', droppedOnStart: undefined, tick: async () => ({ phase: 'idle', did: 'takeover', result: { switched: true } }) };
+    (h.agent.heir as unknown as { cycle: unknown }).cycle = cycle;
+    h.drill('B');
+    h.model({});
+    const report = await h.round();
+    expect(report.notes.join('\n')).toContain(
+      "heir: the version now in the seat was tried with fetch:api.coingecko.com for the deep review and asks for fetch:api.llama.fi for the heir's writer (asked for only: no ghost call used it). The leash does not give that: the grant is owed (the handover on the log says so), it is asked for with the next tier, and it is not used before a leash in force lists it",
+    );
+    // Owed is not used: no start of the model in that round had either host.
+    for (const s of starts(h)) expect(s.all).not.toMatch(/coingecko|llama/);
+
+    // A seat that asks for nothing beyond the leash: a takeover says nothing about a grant.
+    const plain = makeHarness({ usdc: 15_000_000n, features: ['heir'], leash, tiers });
+    await plain.signLeash();
+    (plain.agent.heir as unknown as { cycle: unknown }).cycle = cycle;
+    plain.drill('B');
+    plain.model({});
+    expect((await plain.round()).notes.join('\n')).not.toContain('the grant is owed');
+  });
+
+  it('a list that is full: the tool that fits is asked for with the tier, the other is named and waits, and the caps are still asked for', async () => {
+    // The writer's list holds 39 of the 40 entries a role may have. The seat asks for two more.
+    const full = [...FIXED, ...Array.from({ length: 33 }, (_, i) => `fetch:h${i}.example.org`)];
+    const h = makeHarness({ usdc: 15_000_000n, features: ['leash-requests', 'heir'], leash: { ...leash, tools: { review: FIXED, writer: full } }, tiers });
+    cleanLookupRuns(h);
+    seatAsksFor(h, { review: [], writer: [LLAMA, COINGECKO] });
+    await h.signLeash();
+    h.drill('B');
+    h.model(ENTER);
+    await h.round();
+    for (let i = 0; i < 6; i += 1) await hourOn(h);
+    for (const p of h.world.positionsOf(h.account.evm)) p.owed[0] += 3_000_000n;
+    await hourOn(h);
+    const report = await hourOn(h);
+    const made = await requests(h);
+    expect(made).toHaveLength(1);
+    const body = made[0]!.body;
+    if (body.kind !== 'leash') throw new Error('not a leash request');
+    expect(body.leash.maxTotalUsd).toBe(40);
+    expect(body.leash.tools).toEqual({ review: FIXED, writer: [...full, LLAMA] });
+    expect(report.notes.join('\n')).toContain("the tool fetch:api.coingecko.com for the heir's writer is owed and not asked for: the leash's list for the heir's writer is full");
+    expect(report.notes.join('\n')).not.toContain('no leash request was made');
   });
 
   it('a version that asks for nothing adds nothing to the request', async () => {

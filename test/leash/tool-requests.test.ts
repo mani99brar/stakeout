@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { LOOKUP_HOSTS } from '../../src/brain/lookups.js';
 import { buildLeashRequest, describeLeashChange, LeashRequestError, type LeashWish } from '../../src/leash/request.js';
 import { TOOL_TIER, dropOneTier, tierForTool, toolsForTier } from '../../src/leash/tiers.js';
+import { toolsInForce, toolsThatFit } from '../../src/leash/tools.js';
 import { longerOn } from '../../src/log/governance.js';
 import { ProposalSchema } from '../../src/log/schema.js';
 import { AT, leash } from './fixtures.js';
@@ -51,6 +52,30 @@ describe('a leash request that asks for a tool', () => {
     expect(() => buildLeashRequest(leash(), wish({ addTools: { review: ['search', 'fetch:hashscan.io'] } }), { now: AT })).toThrow(/asks for nothing/);
     const p = buildLeashRequest(leash(), wish({ maxTotalUsd: 1000, addTools: { review: ['search'] } }), { now: AT });
     expect('tools' in leashOf(p)).toBe(false);
+  });
+});
+
+describe('a list that is full', () => {
+  const full = Array.from({ length: 39 }, (_, i) => `fetch:h${i}.example.org`);
+  const current = leash({ tools: { review: FIXED, writer: full } });
+
+  it('a request past 40 entries a role is refused by name, not left for the log to refuse', () => {
+    expect(ProposalSchema.safeParse(buildLeashRequest(current, wish({ addTools: { writer: [LLAMA] } }), { now: AT })).success).toBe(true);
+    expect(() => buildLeashRequest(current, wish({ addTools: { writer: [LLAMA, COINGECKO] } }), { now: AT })).toThrow(LeashRequestError);
+    expect(() => buildLeashRequest(current, wish({ addTools: { writer: [LLAMA, COINGECKO] } }), { now: AT })).toThrow(/the list for the heir's writer is full: a leash names at most 40 tools a role/);
+  });
+
+  it('toolsThatFit keeps to the room left, by role, and names the rest', () => {
+    const lists = toolsInForce(current);
+    expect(toolsThatFit(lists, { review: [COINGECKO], writer: [LLAMA, COINGECKO] })).toEqual({ ask: { review: [COINGECKO], writer: [LLAMA] }, noRoom: [{ role: 'writer', entry: COINGECKO }] });
+    // What fits makes a request the log takes.
+    const fit = toolsThatFit(lists, { review: [], writer: [LLAMA, COINGECKO] });
+    expect(ProposalSchema.safeParse(buildLeashRequest(current, wish({ addTools: fit.ask! }), { now: AT })).success).toBe(true);
+    // An entry already on the list takes no room, and no room at all asks for nothing.
+    expect(toolsThatFit(lists, { review: [], writer: [full[0]!, LLAMA] })).toEqual({ ask: { review: [], writer: [LLAMA] }, noRoom: [] });
+    const brim = { review: FIXED, writer: [...full, LLAMA] };
+    expect(toolsThatFit(brim, { review: [], writer: [COINGECKO] })).toEqual({ ask: undefined, noRoom: [{ role: 'writer', entry: COINGECKO }] });
+    expect(toolsThatFit(brim, undefined)).toEqual({ ask: undefined, noRoom: [] });
   });
 });
 
