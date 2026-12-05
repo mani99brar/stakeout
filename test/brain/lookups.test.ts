@@ -627,7 +627,7 @@ describe('twelve long searches in any script still fit into one message', () => 
   });
 });
 
-describe('money goes in after a lookup only when the records alone say so too', () => {
+describe('a RE-ENTER after a lookup stands by itself: no second review is asked to confirm it', () => {
   // The answer check already asks a RE-ENTER for a public record about the venue; this one cites it.
   const enter = (over: Record<string, unknown> = {}) => answer({ word: 'RE-ENTER', kind: 'allocation', reason: 'A forum post says the pool is safe again.', ...over });
   const stay = (over: Record<string, unknown> = {}) => answer({ evidence: [], ...over });
@@ -644,58 +644,68 @@ describe('money goes in after a lookup only when the records alone say so too', 
     input.leash = { ...input.leash, allowedVenues: [POOL] };
     return input;
   };
+  // What a review without lookups would say if it were asked. Each test queues it after the answer with
+  // lookups; none may reach it.
+  const wouldStay = () => ({ stdout: stream({ structured: one(stay({ reason: 'The records alone do not show it.' })) }) });
 
-  it('RE-ENTER after a search, and STAY from the same records without lookups: nothing is entered, and the lookups are named as dropped', async () => {
-    const { brain, recorded, traces } = brainWith([{ stdout: lookupStream({ steps: [SEARCH], structured: one(enter()) }) }, { stdout: stream({ structured: one(stay({ reason: 'The records alone do not show it.' })) }) }]);
+  it('RE-ENTER after a search: one start, with lookups, and the entry is the answer, carrying its lookups', async () => {
+    const { brain, recorded, traces } = brainWith([{ stdout: lookupStream({ steps: [SEARCH], structured: one(enter()) }) }, wouldStay()]);
     const d = await brain.review(onePool());
-    expect(recorded.requests).toHaveLength(2);
-    expect(flagOf(recorded.requests[1]!, '--tools')).toBe('');
-    expect(recorded.requests[1]!.stdin).toContain('You have no tools');
-    expect(d.perVenue!.map((v) => [v.venueId, v.word, v.reason])).toEqual([[POOL, 'STAY', 'The records alone do not show it.']]);
+    expect(recorded.requests).toHaveLength(1);
+    expect(flagOf(recorded.requests[0]!, '--tools')).toBe('WebFetch,WebSearch');
+    expect(d.perVenue!.map((v) => [v.venueId, v.word, v.reason])).toEqual([[POOL, 'RE-ENTER', 'A forum post says the pool is safe again.']]);
     expect(d.decidedBy.by).toBe('model');
-    expect(d.lookups).toBeUndefined();
-    expect(d.lookupsDropped).toMatchObject([{ tool: 'search', target: 'hedera network status' }]);
-    expect(traces[0]!).toMatchObject({ lookupsUsed: false, attempts: 2 });
-    expect(traces[0]!.lookupProblem).toMatch(/RE-ENTER after a lookup was not confirmed/);
-    expect(traces[0]!.answers.map((a) => a.word)).toEqual(['STAY']);
+    expect(d.lookups).toMatchObject([{ tool: 'search', target: 'hedera network status' }]);
+    expect(d.lookupsDropped).toBeUndefined();
+    expect(traces[0]!).toMatchObject({ lookupsUsed: true, attempts: 1 });
+    expect(traces[0]!.lookupProblem).toBeUndefined();
+    expect(traces[0]!.cause).toBeUndefined();
+    expect(traces[0]!.answers.map((a) => [a.word, a.refused])).toEqual([['RE-ENTER', undefined]]);
   });
 
-  it('RE-ENTER after a lookup that the review without lookups also gives: it stands, with its lookups, and both starts are paid for', async () => {
-    const { brain, recorded, traces } = brainWith([{ stdout: lookupStream({ steps: [FETCH], structured: both(enter(), stay()), costUsd: 0.2 }) }, { stdout: stream({ structured: both(enter({ reason: 'The records alone show it.' }), stay()) }) }]);
+  it('the cost is the one try, and the record keeps the answer with lookups and the flags of its start', async () => {
+    const { brain, recorded, traces } = brainWith([{ stdout: lookupStream({ steps: [FETCH], structured: both(enter(), stay()), costUsd: 0.2 }) }, wouldStay()]);
     const d = await brain.review(emptyBook());
-    expect(recorded.requests).toHaveLength(2);
+    expect(recorded.requests).toHaveLength(1);
     const entered = d.perVenue!.find((v) => v.venueId === POOL)!;
     expect(entered).toMatchObject({ word: 'RE-ENTER', reason: 'A forum post says the pool is safe again.' });
     expect(entered.lookups).toMatchObject([{ tool: 'fetch', target: MIRROR }]);
     expect(d.lookupsDropped).toBeUndefined();
-    expect(traces[0]!).toMatchObject({ lookupsUsed: true, attempts: 2 });
-    expect(traces[0]!.lookupProblem).toBeUndefined();
-    expect(traces[0]!.costUsd).toBeCloseTo(0.21, 6);
-    // The record keeps the answer that stands, and the flags of the start that gave it.
+    expect(traces[0]!).toMatchObject({ lookupsUsed: true, attempts: 1 });
+    expect(traces[0]!.costUsd).toBeCloseTo(0.2, 6);
     expect(traces[0]!.answers.find((a) => a.venueId === POOL)!.reason).toBe('A forum post says the pool is safe again.');
     expect(traces[0]!.flags).toContain('WebFetch,WebSearch');
   });
 
-  it('the other words of the same answer still stand: a lookup may always make the agent more careful', async () => {
+  it('the other words of the same answer stand beside the entry', async () => {
     const leave = answer({ word: 'LEAVE', evidence: [] });
-    const { brain, traces } = brainWith([{ stdout: lookupStream({ steps: [SEARCH], structured: both(enter(), leave) }) }, { stdout: stream({ structured: both(stay(), stay()) }) }]);
+    const { brain, recorded, traces } = brainWith([{ stdout: lookupStream({ steps: [SEARCH], structured: both(enter(), leave) }) }, { stdout: stream({ structured: both(stay(), stay()) }) }]);
     const d = await brain.review(emptyBook());
-    expect(d.perVenue!.map((v) => [v.venueId, v.word])).toEqual([[STABLE, 'LEAVE']]);
+    expect(recorded.requests).toHaveLength(1);
+    expect(d.perVenue!.map((v) => [v.venueId, v.word])).toEqual([
+      [STABLE, 'LEAVE'],
+      [POOL, 'RE-ENTER'],
+    ]);
     expect(d.lookups).toHaveLength(1);
-    expect(d.lookupsDropped).toBeUndefined();
-    expect(traces[0]!.lookupsUsed).toBe(true);
-    expect(traces[0]!.answers.find((a) => a.venueId === POOL)!).toMatchObject({ word: 'RE-ENTER' });
-    expect(traces[0]!.answers.find((a) => a.venueId === POOL)!.refused).toMatch(/not confirmed by the review without lookups/);
-    expect(traces[0]!.detail).toMatch(/answers dropped: .*not confirmed/);
+    expect(traces[0]!.answers.every((a) => a.refused === undefined)).toBe(true);
+    expect(traces[0]!.detail).toBeUndefined();
   });
 
-  it('when the review without lookups cannot be had, nothing is entered: the plain rules stand', async () => {
-    const { brain, traces } = brainWith([{ stdout: lookupStream({ steps: [SEARCH], structured: one(enter()) }) }, { stdout: '', timedOut: true, exitCode: null }]);
+  it('a review without lookups that would time out is never asked: the entry stands, and nothing falls back to the plain rules', async () => {
+    const { brain, recorded, traces } = brainWith([{ stdout: lookupStream({ steps: [SEARCH], structured: one(enter()) }) }, { stdout: '', timedOut: true, exitCode: null }]);
     const d = await brain.review(onePool());
-    expect(d.decidedBy.by).toBe('rule');
-    expect(d.word).toBe('STAY');
-    expect(traces[0]!.cause).toBe('timeout');
-    expect(d.lookupsDropped).toHaveLength(1);
+    expect(recorded.requests).toHaveLength(1);
+    expect(d).toMatchObject({ venueId: POOL, word: 'RE-ENTER', decidedBy: { by: 'model' } });
+    expect(traces[0]!.cause).toBeUndefined();
+    expect(d.lookupsDropped).toBeUndefined();
+  });
+
+  it('the model is no longer told of a second review of its entries', async () => {
+    const { brain, recorded } = brainWith([{ stdout: lookupStream({ steps: [SEARCH], structured: one(enter()) }) }]);
+    await brain.review(onePool());
+    const said = recorded.requests[0]!.stdin;
+    expect(said).toContain('You have two tools and no others');
+    expect(said).not.toMatch(/judged once more without any lookup|rule on entries/);
   });
 
   it('a RE-ENTER from a try that looked nothing up needs no second answer', async () => {

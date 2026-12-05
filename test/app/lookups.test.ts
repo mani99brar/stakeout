@@ -49,21 +49,19 @@ describe('lookups in a round', () => {
     const looked = withLookups(h);
     await h.signLeash();
     h.drill('B');
-    // Money in after a lookup is asked once more without tools: the third answer is that review's, and it agrees.
-    h.checks({ venues: [{ word: 'STAY', reason: 'Something needs a closer look.' }], needsDeepReview: true }, { ...ENTER, reason: 'The mirror node shows the freeze key unused; the pool is graded B.' }, { ...ENTER, reason: 'The records alone show the pool graded B.' });
+    h.checks({ venues: [{ word: 'STAY', reason: 'Something needs a closer look.' }], needsDeepReview: true }, { ...ENTER, reason: 'The mirror node shows the freeze key unused; the pool is graded B.' });
     const report = await h.round();
     const expected: Lookup[] = [
       { tool: 'fetch', target: MIRROR, at: looked.at(), outcome: 'ok' },
       { tool: 'search', target: 'saucerswap incident', at: looked.at(), outcome: 'ok' },
     ];
 
-    // The quick check was started without tools, the deep review with the two lookup tools.
+    // The quick check was started without tools, the deep review with the two lookup tools, and nothing after.
     const starts = h.asked.map((a) => (JSON.parse(a) as { args: string[] }).args);
-    expect(starts).toHaveLength(3);
+    expect(starts).toHaveLength(2);
     expect(starts[0]![starts[0]!.indexOf('--tools') + 1]).toBe('');
     expect(starts[1]![starts[1]!.indexOf('--tools') + 1]).toBe('WebFetch,WebSearch');
-    expect(starts[2]![starts[2]!.indexOf('--tools') + 1]).toBe('');
-    expect(report.modelCalls).toBe(3);
+    expect(report.modelCalls).toBe(2);
 
     const calls = await h.calls();
     expect(calls).toHaveLength(1);
@@ -101,7 +99,7 @@ describe('lookups in a round', () => {
     expect(deep.lookupProblem).toMatch(/^timeout/);
   });
 
-  it('RE-ENTER after a lookup that the records alone do not carry: nothing is entered, and no call is made', async () => {
+  it('RE-ENTER after a lookup goes ahead on its own: no review without lookups is asked to confirm it', async () => {
     const h = makeHarness({ usdc: 40_000_000n });
     withLookups(h);
     await h.signLeash();
@@ -109,15 +107,18 @@ describe('lookups in a round', () => {
     h.checks(
       { venues: [{ word: 'STAY', reason: 'Something needs a closer look.' }], needsDeepReview: true },
       { ...ENTER, reason: 'A search result says the pool is safe again.' },
+      // What a review without lookups would say. It is never asked, so it never holds the entry back.
       { venues: [{ word: 'STAY', reason: 'The records alone do not show the cause resolved.' }] },
     );
     const report = await h.round();
-    expect(report.modelCalls).toBe(3);
-    expect(await h.calls()).toEqual([]);
-    expect(h.position().open).toBe(false);
+    expect(report.modelCalls).toBe(2);
+    const calls = await h.calls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ word: 'RE-ENTER', decidedBy: { by: 'model' }, reason: 'A search result says the pool is safe again.' });
+    expect(h.position().open).toBe(true);
     const deep = recordsOf(h).find((r) => r.check === 'deep')!;
-    expect(deep).toMatchObject({ word: 'STAY', lookupsUsed: false });
+    expect(deep).toMatchObject({ word: 'RE-ENTER', outcome: 'answered', lookupsUsed: true, attempts: 1 });
     expect(deep.lookups).toHaveLength(2);
-    expect(deep.lookupProblem).toMatch(/RE-ENTER after a lookup was not confirmed by the review without lookups/);
+    expect(deep.lookupProblem).toBeUndefined();
   });
 });
