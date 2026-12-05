@@ -9,7 +9,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { brainFromVersion, ghostBrainFromVersion } from '../brain/claude-brain.js';
+import { type ClaudeBrain, brainFromVersion, ghostBrainFromVersion } from '../brain/claude-brain.js';
 import { DEFAULT_SETTINGS } from '../brain/settings.js';
 import { LIMITS, NETWORKS } from '../config.js';
 import { type AskClaude, type ClaudeAnswer, askClaude } from '../heir/claude.js';
@@ -17,7 +17,7 @@ import type { CaseOutcome } from '../heir/compare.js';
 import { HeirCycle } from '../heir/cycle.js';
 import { type BuiltRecord, buildTrackRecord, recordCounts, takenOut } from '../heir/record.js';
 import { BrainStore, type StoredVersion } from '../heir/store.js';
-import { changedParts } from '../heir/version.js';
+import { type BrainVersion, changedParts } from '../heir/version.js';
 import { writeCandidate } from '../heir/writer.js';
 import { grantIsEmpty, lookupWords } from '../brain/lookups.js';
 import { lookupGrant, owedTools, toolsInForce, toolWords } from '../leash/tools.js';
@@ -48,9 +48,7 @@ export class HeirFlow {
     this.cycle = new HeirCycle({
       store,
       log,
-      // A candidate's ghost run may use the tools it asks for; the version in the seat gets none of its own,
-      // in a ghost run's replays too. Nothing built here ever answers for the live agent.
-      brainFor: (version) => (version.hash === store.activeHash() ? brainFromVersion(version, parts.brain) : ghostBrainFromVersion(version, parts.brain, this.wishOf(store, version.hash)?.review ?? [])),
+      brainFor: (version) => this.trialBrain(store, version),
       toolsOwed: (hash) => owedTools(this.wishOf(store, hash), this.latest?.leash),
       outcomes: async (trialCase) => this.outcome(trialCase.input),
       stateOf: async (proposalId): Promise<ProposalState> => {
@@ -64,6 +62,17 @@ export class HeirFlow {
     });
     if (this.cycle.droppedOnStart) this.agent.note(`heir: ${this.cycle.droppedOnStart}`);
     return this.cycle;
+  }
+
+  /**
+   * The Brain a version answers with inside a trial. A candidate's ghost run may use the tools it asks for
+   * for the deep review. The version in the seat gets none of its own, in a trial's replays too. Nothing
+   * built here ever answers for the live agent: that brain is built in the round, from the leash alone.
+   */
+  trialBrain(store: BrainStore, version: BrainVersion): ClaudeBrain {
+    const { parts } = this.agent;
+    if (version.hash === store.activeHash()) return brainFromVersion(version, parts.brain);
+    return ghostBrainFromVersion(version, parts.brain, this.wishOf(store, version.hash)?.review ?? []);
   }
 
   /** The tools a stored version asks for, or nothing when it asks for none or cannot be read. */

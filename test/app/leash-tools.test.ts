@@ -125,6 +125,18 @@ describe('after a takeover the tool is owed, not used', () => {
     cleanLookupRuns(h);
     seatAsksFor(h, { review: [COINGECKO], writer: [LLAMA] });
     expect(h.agent.heir.toolsOwed({ leash: h.leash })).toEqual({ review: [COINGECKO], writer: [LLAMA] });
+    // Inside a trial too (a ghost run's replays), the version in the seat answers without its own tools; a
+    // candidate written from it has the deep review's of its wish.
+    const store = new BrainStore(h.parts.brainsDir);
+    const seat = store.active();
+    expect(h.agent.heir.trialBrain(store, seat).trialTools).toEqual([]);
+    const child = store.putCandidate(
+      seat.hash,
+      { model: seat.model, promptTemplate: seat.promptTemplate, thresholds: { ...seat.thresholds, unsureBand: seat.thresholds.unsureBand + 1 } },
+      { createdAt: h.now().toISOString(), writtenBy: 'the agent', note: 'for a test', tools: { review: [COINGECKO], writer: [LLAMA] } },
+    );
+    expect(h.agent.heir.trialBrain(store, child).trialTools).toEqual([COINGECKO]);
+    h.agent.state.heirTried.push(child.hash); // not tried in this test
     await h.signLeash();
     h.drill('B');
     h.model(ENTER);
