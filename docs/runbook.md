@@ -276,7 +276,8 @@ What it costs to run:
   HBAR (about $0.08). Collecting fees: about 1.5 HBAR. Buying a held token with HBAR: about 0.4 HBAR;
   selling it: about 2.7 HBAR with its allowance.
 - A market: about 0.3 HBAR to open and settle, plus the reward the agent puts in, which is never more
-  than `STAKEOUT_MAX_REWARD_USD`.
+  than 0.4% of the total of the leash in force, rounded down to the cent ($2 under a $500 leash), and
+  never more than `STAKEOUT_MAX_REWARD_USD` when that is set (0 there opens no market).
 - The model: a quiet round asks nothing. Otherwise one quick check, and a deep review only when the
   quick check asks for one or says RE-ENTER. The deep review may first try with lookups, inside its own
   time limit. How often it is asked is in section 5.
