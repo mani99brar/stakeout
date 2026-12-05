@@ -3,7 +3,8 @@
 An AI security agent that keeps its own money in the venues it grades.
 
 - It watches Hedera's public records and grades each venue's risk, with evidence: liquidity pools, and
-  tokens it can buy and hold (`hedera:token:<id>`).
+  tokens it can buy and hold (`hedera:token:<id>`). Among what it watches: an hour in which a pool's swaps
+  are many and their gross volume reaches the pool's own size.
 - It says STAY, PARTIAL, LEAVE or RE-ENTER on Hedera's public log **before** its money moves. The model gives
   the word; code sizes and sends the move.
 - Its owner sets a leash on that log: which venues it may enter and how much each risk grade may hold. Today

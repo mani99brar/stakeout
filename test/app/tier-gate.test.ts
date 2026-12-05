@@ -208,7 +208,7 @@ describe('a cut above the lowest tier', () => {
 
     // The agent's own leash message: tier 1, and not exit-only.
     const cut = (await leashes(h)).at(-1)!;
-    expect(cut).toMatchObject({ version: 2, maxTotalUsd: 250, maxUsdByGrade: { A: 250, B: 150, C: 0, D: 0 }, maxMovingUsd: 150, exitOnly: false });
+    expect(cut).toMatchObject({ version: 2, maxTotalUsd: 250, maxUsdByGrade: { A: 250, B: 150, C: 50, D: 0 }, maxMovingUsd: 150, exitOnly: false });
     expect(report.notes.join('\n')).toContain('the leash drops one tier, to $250 in all');
     expect(h.agent.state.stopSale).toBeUndefined();
     expect(h.agent.state.stopRebasedAt).toBeDefined();
@@ -325,7 +325,7 @@ describe('a cut above the lowest tier', () => {
     await ruledAgainst(h, h.leash, 250);
     h.drill('A');
     const report = await h.round(); // no model answer is queued: the rule speaks first
-    expect((await leashes(h)).at(-1)).toMatchObject({ maxTotalUsd: 50, maxUsdByGrade: { A: 50, B: 30, C: 0, D: 0 }, maxMovingUsd: 30, exitOnly: false });
+    expect((await leashes(h)).at(-1)).toMatchObject({ maxTotalUsd: 50, maxUsdByGrade: { A: 50, B: 30, C: 10, D: 0 }, maxMovingUsd: 30, exitOnly: false });
     const trim = (await h.calls()).at(-1)!;
     expect(trim).toMatchObject({ word: 'PARTIAL', decidedBy: { by: 'rule', rule: 'leash' } });
     expect(trim.reason).toMatch(/the leash in force allows \$30\.00 in placements whose value moves, and more than that is placed\. Taking \$9\.\d\d out of this venue/);
@@ -406,7 +406,7 @@ describe('a cut above the lowest tier', () => {
     broken.mend();
     const sent = await hourOn(h, {}, { drill: false });
     expect(sent.leash).toMatchObject({ version: 2, exitOnly: false });
-    expect((await leashes(h)).at(-1)).toMatchObject({ version: 2, maxTotalUsd: 20, maxUsdByGrade: { A: 20, B: 12, C: 0, D: 0 }, maxMovingUsd: 12, exitOnly: false });
+    expect((await leashes(h)).at(-1)).toMatchObject({ version: 2, maxTotalUsd: 20, maxUsdByGrade: { A: 20, B: 12, C: 4, D: 0 }, maxMovingUsd: 12, exitOnly: false });
     expect(h.agent.state.falseAlarmCuts).toMatchObject([{ seq: exit.seq }]);
     expect(h.agent.state.cutOwed).toEqual([]);
     await hourOn(h, {}, { drill: false });

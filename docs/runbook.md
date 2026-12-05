@@ -279,8 +279,7 @@ What it costs to run:
   than `STAKEOUT_MAX_REWARD_USD`.
 - The model: a quiet round asks nothing. Otherwise one quick check, and a deep review only when the
   quick check asks for one or says RE-ENTER. The deep review may first try with lookups, inside its own
-  time limit, and a RE-ENTER after a lookup costs one more deep review without tools. How often it is
-  asked is in section 5.
+  time limit. How often it is asked is in section 5.
 
 On mainnet every extra part is off unless you name it in `STAKEOUT_FEATURES`: `market`, `heir`, `shop`,
 `leash-requests`.
@@ -329,7 +328,11 @@ The same command with `re-arm "why"` in place of `exit-only "why"` lets it enter
 "what you found"` ends a hold: when a send was under way as the process stopped and the agent could not
 learn its fate from the mirror node (or found money moved with no receipt), it holds entries and sales,
 says so on the log, and waits for this order; positions are still left meanwhile ([POLICY.md](../POLICY.md),
-section 5). Look at the transactions its incident names first. `resolved` covers only what that incident
+section 5). Look at the transactions its incident names first. An exit or a collect the agent sent itself
+that the mirror node shows went through is booked from the mirror node's record of that transaction,
+marked as taken from the chain with no receipt and with its transaction id: check that book line against
+the transaction on HashScan. Nothing else that moved with no receipt is booked, nor anything whose
+record could not be read or whose transaction failed. `resolved` covers only what that incident
 reported: if an exit sent under the hold also went through with no receipt, a second incident names it
 and needs its own `resolved`.
 `end-market <question id> "why"` ends the challenge period of a market's answer early, on the market
@@ -356,8 +359,9 @@ asks, read its notes: each hour it says which test failed (`no request for tier 
 about a network fee not in the books means the mirror node has not returned that fee yet.
 
 After a loss stop, a ruling against the agent, a costly false alarm or a broken promise, the leash drops
-one tier with no step from you. You re-arm only after your own exit-only order, or after a cut on the
-lowest tier.
+one tier with no step from you. You re-arm only after your own exit-only order, or after a loss stop or a
+ruling against the agent on the lowest tier. Every tier gives grade C 20% of its total, tier 1 included, so
+on mainnet a drop to tier 1 lowers the caps to those of the starting leash, with $100 of the $500 for grade C.
 
 On a test network the ladder's dollars are multiplied by `STAKEOUT_TIER_SCALE` (default 0.01, so tier 1 is
 $5). Set it so the leash you signed stands on a tier: a leash under tier 1, such as a $3 leash at the
@@ -424,8 +428,7 @@ or differs, or a send in doubt), the model is not asked.
 
 To see what the model looked up: the SAY line of a call ends with `[looked up: ...]` or `[looked up, in a
 try that was dropped: ...]`. The answers file has the full list, and `lookupProblem` says why a try was
-dropped. A note `RE-ENTER after a lookup was not confirmed by the review without lookups` means that entry
-was not made; nothing needs doing.
+dropped.
 
 It is asked at once when a finding is unusual or worse, or when something it weighs changed (the leash,
 a steady grade, a position opened or closed, room appearing or going, an entry becoming possible or not,
@@ -445,10 +448,12 @@ Claude plan nothing is billed per call.
 ## 6. What is not covered
 
 - A send whose fate is unknown holds entries and sales until its fate is known or you mark it `resolved`;
-  positions are still left. Nothing books money that moved with no receipt. After `resolved`, HBAR or
-  tokens such a send left in the account are outside the book until a later move books them. So after an
-  exit that landed with no receipt the book reads lower than it is, and the loss stop can fire with no real
-  loss (a drop of one tier, or exit-only on the lowest tier).
+  positions are still left. An exit or a collect the agent sent itself that the mirror node shows went
+  through with no receipt is booked from the mirror node's record of that transaction, once, marked as
+  taken from the chain with no receipt. Nothing is booked for a transaction it did not send, from a balance
+  difference alone, or when the record cannot be read or the transaction failed. In those cases what moved
+  stays outside the book until a later move books it, the book reads lower than it is, and the loss stop can
+  fire with no real loss (a drop of one tier, or exit-only on the lowest tier).
 - Exit-only stops the model. With nothing placed, a missing or different policy fingerprint or a hold means
   the model is not asked. With money placed it is still asked, and every word but RE-ENTER acts. The loss
   stop and an exit-only order are carried out in both cases; under a hold the loss stop's sale waits for
@@ -464,8 +469,8 @@ Claude plan nothing is billed per call.
   needed (with a 6% stop, about 22% of the book).
 - What a tier opens beyond its money caps is not built yet ([POLICY.md](../POLICY.md), section 5).
 - A lookup that hangs holds the deep review's answer for up to a third of its limit. A poisoned page can
-  still argue for STAY where LEAVE was right; only the prompt, the plain rules and the watchers stand
-  against it.
+  still argue for STAY where LEAVE was right, or for an entry; only the prompt, the plain rules, the
+  watchers and the checks code makes before every entry stand against it.
 - Idle dollar tokens other than USDC count in the book but are not used to pay for entries.
 - A costly false alarm is known from the agent's own files; a fresh data folder loses the older ones.
 - Moving tokens other than HBAR that sit idle in the account (not as a held-token venue) are not in the
@@ -473,8 +478,8 @@ Claude plan nothing is billed per call.
 - Not run live yet: a Kleros "broke" ruling cutting the leash, the `resolved`, `end-market` and `draft-heir`
   orders, the agent drafting its own heir, and a held token's buy and sale (the testnet rehearsal of it ran,
   but the model kept the money out). Nor: a hold with exits running under it, an exit ahead of a slow log
-  whose receipt is lost, a `draft-heir` order with a direction and a real model following one, a tier
-  request and a drop of one tier, a leash with `tools`, a draft's own host in a ghost run, and the
-  confirmation of a RE-ENTER after a lookup.
+  whose receipt is lost, the booking from the chain of an exit or a collect whose receipt is lost, a
+  `draft-heir` order with a direction and a real model following one, a tier request and a drop of one
+  tier, a leash with `tools`, and a draft's own host in a ghost run.
 - The heir's record scores STAY and exits only: an entry is left out (the book after it is not kept), and
   pool fees are not counted in it (the price record holds no fee counters).

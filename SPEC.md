@@ -9,8 +9,9 @@ decision: staying earns fees and carries the risk, leaving earns nothing and car
 1. **Watch.** Read-only watchers follow Hedera's public records (mirror node, HashScan, status and notice
    pages): admin-key use on tokens, freezes, supply jumps, payouts with no trade behind them, a pool
    holding much less than at the last look, a sharp price move between two looks (the agent's own trades
-   left out), contract changes, network actions. A held token's trading pool is watched like a pool venue. Watchers report signals; they
-   never decide.
+   left out), an hour in which a pool's swaps are many and their gross volume reaches the pool's own size,
+   contract changes, network actions. A held token's trading pool is watched like a pool venue. Watchers
+   report signals; they never decide.
 2. **Grade.** Each venue gets a risk profile with a grade A-D and the evidence for it. D means no money.
    Money follows the steady grade (rule 9), not the letter of one read; both are published.
 3. **Decide.** A round runs every five minutes. Plain rules (below) speak first; in a round where one
@@ -36,9 +37,9 @@ The owner signs one message on the approvals topic: which venues the agent may e
 positions may hold, the most a venue of each grade may hold, whether the loss stop is on, and the lookup
 tools each model role may use. The action module checks every action against the latest signed leash and
 refuses anything outside it. The leash grows in tiers the agent earns by its record, and a cut drops it one
-tier ([POLICY.md](POLICY.md), section 5; the code is rule 15). The owner's exit-only order, or a cut on the
-lowest tier, puts the agent in exit-only mode: every placement is left, whatever the cause, and nothing goes
-in until the owner re-arms.
+tier ([POLICY.md](POLICY.md), section 5; the code is rule 15). The owner's exit-only order, or a loss stop or
+a guilty ruling on the lowest tier, puts the agent in exit-only mode: every placement is left, whatever the
+cause, and nothing goes in until the owner re-arms.
 
 The leash is enforced off-chain, by the agent's own code. The money sits in the agent's own Hedera account
 under one key, and the agent obeys the leash, the owner's orders and the court's rulings because its code
@@ -151,8 +152,14 @@ These rules hold wherever two parts meet. Each part is tested against them.
     not said; a model LEAVE that waits is asked for again next round. While a send is in doubt the loss stop
     is measured only when there is a placement it would leave, and its sale waits on disk. If money moved
     with no receipt, or the mirror node cannot say, the agent holds: an incident on the log names the sends
-    in doubt that may have made it, and it waits for the owner's `resolved`. A send that went out under the hold keeps its mark, and
-    if it went through with no receipt a new hold names it. Nothing books money that moved with no receipt.
+    in doubt that may have made it, and it waits for the owner's `resolved`. A send that went out under the
+    hold keeps its mark, and if it went through with no receipt a new hold names it. When the mirror node
+    shows that an exit or a collect the agent sent itself went through with no receipt, the agent books what
+    that transaction moved to and from its own account, and its fee, from the mirror node's record of that
+    same transaction, once, marked as taken from the chain with no receipt and with the transaction id.
+    Nothing is booked for a transaction it did not send, from a balance difference alone, or when the record
+    cannot be read or the transaction failed: then the book may read low and the loss stop may fire. The
+    booking changes neither the hold, nor its incident, nor what `resolved` does.
 12. **The policy on the log.** The rule is at the top of [POLICY.md](POLICY.md): it holds while the owner's
     sha256 of `POLICY.md` on the governance topic is missing or differs from the agent's file. A model
     RE-ENTER is then not said, no market is opened, no leash request is made and an heir's trial does not move
@@ -172,12 +179,10 @@ These rules hold wherever two parts meet. Each part is tested against them.
     plugin, or if a model other than the one asked wrote a turn.
     The deep review makes one try with lookups on a third of `STAKEOUT_REVIEW_TIMEOUT_MS` (never more than
     half). If it fails in any way, the review is asked again without tools on the time left; if that fails,
-    the plain rules stand. Records that are not from the present (a replay) get no lookups. When the answer
-    with lookups says RE-ENTER and at least one lookup was made, the review is asked once more without tools:
-    RE-ENTER stands only for venues where that answer says it too, and the other words of the answer with
-    lookups stand. The heir's writer makes one call with lookups on six tenths of its limit, then one without
-    tools if it fails; the cost of a dropped call is booked on its own line. A trial candidate is shown a live
-    case only after the live answer has been said and acted on.
+    the plain rules stand. Records that are not from the present (a replay) get no lookups. The heir's
+    writer makes one call with lookups on six tenths of its limit, then one without tools if it fails; the
+    cost of a dropped call is booked on its own line. A trial candidate is shown a live case only after the
+    live answer has been said and acted on.
     On the log, `Call` and the `heir-candidate` message carry optional `lookups` and `lookupsDropped`, each at
     most 12 of `{ tool: 'fetch' | 'search', target, at, outcome: 'ok' | 'refused' | 'failed' }`, a target at
     most 500 bytes. `lookups` informed the answer; `lookupsDropped` were made in a try whose answer was not
