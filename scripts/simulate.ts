@@ -365,8 +365,9 @@ for (const r of reports) {
 }
 write('moves.csv', csv([['label', 'at', 'venue', 'action', 'call_round', 'tokens_in', 'tokens_out', 'network_fee_hbar', 'sale_cost_usd', 'value_before_usd', 'value_after_usd'], ...moveRows]));
 
-// Each round's own notes, as the agent wrote them: why it asked, what it read and could not read, what it did.
-write('notes.jsonl', reports.map((r) => JSON.stringify({ label, at: r.at, notes: r.notes })).join('\n') + '\n');
+// Each round's own notes, as the agent wrote them (why it asked, what it read and could not read, what it did),
+// and the signals the watchers raised in it.
+write('notes.jsonl', reports.map((r) => JSON.stringify({ label, at: r.at, notes: r.notes, signals: r.signals.map((x) => ({ id: x.id, at: x.at, watcher: x.watcher, severity: x.severity, summary: x.summary })) })).join('\n') + '\n');
 
 write('rules.csv', csv([
   ['label', 'at', 'venue', 'rule', 'value_usd'],
