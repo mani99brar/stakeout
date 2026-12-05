@@ -22,7 +22,7 @@ import { Mirror } from '../src/log/mirror.js';
 import { firstLeash } from '../src/log/samples.js';
 import { teamWallets } from '../src/log/team-wallets.js';
 import { makeReaders } from '../src/profile/profile.js';
-import { bookValueUsd, ghostLine, holdLine, positionAmounts, stepFees, twinLine, type Book, type SeriesPoint, type TokenTable } from '../src/score/index.js';
+import { bookValueUsd, ghostLine, holdLine, positionAmounts, twinLine, type Book, type PoolPlacement, type SeriesPoint, type TokenTable } from '../src/score/index.js';
 import { rangeAroundTick } from '../src/venues/v3-math.js';
 import type { Call } from '../src/types.js';
 import { Http } from '../src/watch/http.js';
@@ -31,6 +31,7 @@ import { FakeWorld } from '../test/venues/fakes.js';
 import { AnswerBook, modelCostUsd, type ModelMode } from './sim/answers.js';
 import { writeChart } from './sim/chart.js';
 import { History, POOLS, USDT0 } from './sim/history.js';
+import { creditFees, PoolBalances, type StandInPool, type StandInPosition } from './sim/stand-in.js';
 
 const arg = (name: string): string | undefined => {
   const i = process.argv.indexOf(name);
@@ -79,13 +80,16 @@ class SimDate extends RealDate {
 globalThis.Date = SimDate as DateConstructor;
 const now = (): Date => new Date(clockMs);
 
-// ----- the chain: a stand-in that follows the pools' recorded prices -----
+// ----- the chain: a stand-in that follows the pools' recorded prices and balances -----
 const world = new FakeWorld('mainnet');
 world.addToken(USDT0, 'USDT0', 6);
+const poolBalances = new PoolBalances(world);
+const standInPool = (pool: string): StandInPool => ({ id: pool, ...POOL_META[pool]! });
 for (const pool of POOLS) {
   const m = POOL_META[pool]!;
   const s = history.poolAt(pool, FROM);
-  world.addPool({ id: pool, address: m.address, token0: m.token0, token1: m.token1, fee: m.fee, spacing: m.spacing, tick: s.tick, liquidity: s.liquidity }, [10n ** 15n, 10n ** 15n]);
+  world.addPool({ id: pool, address: m.address, token0: m.token0, token1: m.token1, fee: m.fee, spacing: m.spacing, tick: s.tick, liquidity: s.liquidity }, [0n, 0n]);
+  poolBalances.follow(standInPool(pool), history.poolBalancesAt(pool, FROM, [m.token0, m.token1]));
 }
 const FEE_HBAR = 30n; // HBAR for network fees, beside the $500
 const account = world.addAccount('0.0.5001', '0x' + 'a1'.repeat(20), FEE_HBAR * HBAR_TINY);
@@ -118,6 +122,8 @@ function followHistory(t: number): void {
     const p = world.poolOf(pool);
     p.sqrtPriceX96 = s.sqrtPriceX96;
     p.liquidity = s.liquidity;
+    const m = POOL_META[pool]!;
+    poolBalances.follow(standInPool(pool), history.poolBalancesAt(pool, t, [m.token0, m.token1]));
   }
   world.rate = history.rateAt(t);
   world.nowSeconds = t;
@@ -199,11 +205,13 @@ await ownerLog.publish({ v: 1, type: 'policy', hash: policy.hash, at: now().toIS
 await ownerLog.publish({ v: 1, type: 'leash', leash: firstLeash('mainnet') });
 
 // ----- the agent's book, as the stand-in chain holds it -----
+function placementOf(p: StandInPosition): PoolPlacement {
+  const pool = world.poolOf(p.pool);
+  return { kind: 'pool', venueId: venueOf(p.pool), token0: pool.token0, token1: pool.token1, tickLower: p.tickLower, tickUpper: p.tickUpper, liquidity: p.liquidity, fees0: p.owed[0], fees1: p.owed[1] };
+}
+
 function agentBook(): Book {
-  const placements = world.positionsOf(account.evm).map((p) => {
-    const pool = world.poolOf(p.pool);
-    return { kind: 'pool' as const, venueId: venueOf(p.pool), token0: pool.token0, token1: pool.token1, tickLower: p.tickLower, tickUpper: p.tickUpper, liquidity: p.liquidity, fees0: p.owed[0], fees1: p.owed[1] };
-  });
+  const placements = world.positionsOf(account.evm).map(placementOf);
   const idle = [
     { token: usdc, amount: world.tokenOf(usdc, account.evm) },
     { token: USDT0, amount: world.tokenOf(USDT0, account.evm) },
@@ -246,6 +254,14 @@ const t0 = performance.now();
 const agent = new Agent(parts);
 for (let t = FROM; t < TO && reports.length < maxRounds; t += STEP) {
   setClock(t);
+  const point = (t - FROM) % HOUR === 0 ? seriesPoint(t) : null;
+  if (point && prevPoint) {
+    // The fees the agent's positions earned over the hour from other people's trades, by the pool's recorded
+    // counters, wait in the positions on the stand-in chain as they would on mainnet: the agent reads them as
+    // unclaimed, counts them in a position's value, and can collect them.
+    const earned = creditFees(world.positionsOf(account.evm), placementOf, prevPoint, point);
+    earnedBook = { placements: [], idle: [...earnedBook.idle, ...earned] };
+  }
   const before = readAnswerRecords().length;
   const report = await agent.round();
   reports.push(report);
@@ -266,17 +282,13 @@ for (let t = FROM; t < TO && reports.length < maxRounds; t += STEP) {
       startNote = 'the first round placed nothing: the allocator\'s targets for that round, placed at the first prices over the default range';
     }
   }
-  if ((t - FROM) % HOUR === 0) {
-    const point = seriesPoint(t);
-    // Fees the agent's own positions earned over the hour, from the pool's counters.
+  if (point) {
+    // The book holds the fees: those still owed in the positions, and those collected in the account.
+    // `feesUsd` is what was earned, collected or not, at this hour's prices.
     const book = agentBook();
-    if (prevPoint) {
-      const step = stepFees({ placements: book.placements.map((p) => (p.kind === 'pool' ? { ...p, fees0: 0n, fees1: 0n } : p)), idle: [] }, prevPoint, point);
-      earnedBook = { placements: [], idle: [...earnedBook.idle, ...step.earned.filter((e) => e.amount > 0n)] };
-    }
     series.push(point);
     const feesUsd = bookValueUsd(earnedBook, point, tokens);
-    agentRows.push({ at: point.at, valueUsd: bookValueUsd(book, point, tokens) + feesUsd - modelUsd, feesUsd, networkFeesUsd, modelUsd });
+    agentRows.push({ at: point.at, valueUsd: bookValueUsd(book, point, tokens) - modelUsd, feesUsd, networkFeesUsd, modelUsd });
     prevPoint = point;
     if ((t - FROM) % (24 * HOUR) === 0) console.log(`${point.at}: agent $${agentRows[agentRows.length - 1]!.valueUsd.toFixed(2)}, ${reports.length} rounds, ${Math.round((performance.now() - t0) / 1000)} s`);
   }

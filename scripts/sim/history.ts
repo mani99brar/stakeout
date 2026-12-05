@@ -199,6 +199,21 @@ export class History {
     return { sqrtPriceX96, tick, liquidity: s4.value };
   }
 
+  /**
+   * What a pool account held of each of its two tokens, from the hourly balance snapshot asked for at or before
+   * t (the mirror node's snapshot itself is up to about 15 minutes older than the moment asked for).
+   */
+  poolBalancesAt(pool: string, t: number, tokens: [string, string]): [bigint, bigint] {
+    const snap = asOf(this.balances.get(pool), t);
+    if (!snap) throw new Error(`no pinned balance for ${pool} at ${new Date(t * 1000).toISOString()}`);
+    const of = (id: string): bigint => {
+      const v = snap.tokens.get(id);
+      if (v === undefined) throw new Error(`the balance pinned for ${pool} at ${new Date(snap.at * 1000).toISOString()} has no ${id}`);
+      return BigInt(v);
+    };
+    return [of(tokens[0]), of(tokens[1])];
+  }
+
   feeGrowthAt(pool: string, t: number): [bigint, bigint] | undefined {
     const a = this.slotAt(pool, '0x1', t);
     const b = this.slotAt(pool, '0x2', t);
