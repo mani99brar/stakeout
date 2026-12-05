@@ -13,6 +13,7 @@ import { Agent, type RoundReport } from '../src/app/agent.js';
 import { answersFile, type AnswerRecord } from '../src/app/answers.js';
 import type { Parts, Tuning } from '../src/app/parts.js';
 import { readPolicy, tuningFromEnv } from '../src/app/wire.js';
+import type { Runner } from '../src/brain/runner.js';
 import { settingsFromEnv } from '../src/brain/settings.js';
 import { BRAINS_DIR } from '../src/heir/active.js';
 import { Books } from '../src/log/books.js';
@@ -28,7 +29,7 @@ import type { Call } from '../src/types.js';
 import { Http } from '../src/watch/http.js';
 import { FakeHedera } from '../test/log/fake-hedera.js';
 import { FakeWorld } from '../test/venues/fakes.js';
-import { AnswerBook, modelCostUsd, type ModelMode } from './sim/answers.js';
+import { AnswerBook, modelCostUsd, shownOf, type ModelMode } from './sim/answers.js';
 import { writeChart } from './sim/chart.js';
 import { History, POOLS, USDT0 } from './sim/history.js';
 import { creditFees, PoolBalances, type StandInPool, type StandInPosition } from './sim/stand-in.js';
@@ -162,6 +163,17 @@ const tune: Tuning = tuningFromEnv('mainnet', {});
 // replay must ask on the same models the recording did.
 const fromEnv = settingsFromEnv({ ...process.env, STAKEOUT_LOOKUPS: 'none' });
 const settings = mode === 'record' ? fromEnv : { ...fromEnv, login: 'own-login' as const };
+// What the model is shown, call by call: the records each prompt carries, read back from the prompt itself.
+// With the model off the prompt is still written and handed over, so a free run shows the same input.
+const shownLines: string[] = [];
+function showing(runner: Runner): Runner {
+  return async (req) => {
+    const shown = shownOf(req.stdin);
+    if (shown) shownLines.push(JSON.stringify({ label, at: now().toISOString(), check: shown.check, records: shown.records }));
+    return runner(req);
+  };
+}
+
 const parts: Parts = {
   network: 'mainnet',
   dryRun: false,
@@ -177,7 +189,7 @@ const parts: Parts = {
   draftLeash: null,
   readers,
   http,
-  brain: { settings, runner: answers.runner(), parentEnv: mode === 'record' ? (process.env as Record<string, string>) : {} },
+  brain: { settings, runner: showing(answers.runner()), parentEnv: mode === 'record' ? (process.env as Record<string, string>) : {} },
   brainsDir,
   market: null,
   books: new Books({ file: join(work, 'data', 'books.jsonl'), team: teamWallets({ list: [] }) }),
@@ -380,6 +392,8 @@ write('moves.csv', csv([['label', 'at', 'venue', 'action', 'call_round', 'tokens
 // Each round's own notes, as the agent wrote them (why it asked, what it read and could not read, what it did),
 // and the signals the watchers raised in it.
 write('notes.jsonl', reports.map((r) => JSON.stringify({ label, at: r.at, notes: r.notes, signals: r.signals.map((x) => ({ id: x.id, at: x.at, watcher: x.watcher, severity: x.severity, summary: x.summary })) })).join('\n') + '\n');
+// What the model was shown in each call, as the prompt carried it (written with the model off too).
+write('shown.jsonl', shownLines.map((l) => l + '\n').join(''));
 
 write('rules.csv', csv([
   ['label', 'at', 'venue', 'rule', 'value_usd'],

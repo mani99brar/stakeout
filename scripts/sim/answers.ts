@@ -38,6 +38,18 @@ export function modelCostUsd(records: { at: string; check: string; model: string
   return usd;
 }
 
+/**
+ * The records the model is shown in one call, read back from the prompt itself (src/brain/prompt.ts writes them
+ * as one line of JSON between two DATA fence lines), with which check it was. Undefined when the text holds no
+ * such block.
+ */
+export function shownOf(stdin: string): { check: 'quick' | 'deep'; records: Record<string, unknown> } | undefined {
+  const m = /<<<DATA ([0-9a-f]{24})>>>\n(.*)\n<<<END DATA \1>>>/.exec(stdin);
+  if (!m) return undefined;
+  const check = stdin.includes('deep review, run because something unusual is on record') ? 'deep' : 'quick';
+  return { check, records: JSON.parse(m[2]!) as Record<string, unknown> };
+}
+
 export class AnswerBook {
   private readonly answers = new Map<string, RunResult>();
   missing: string | null = null;

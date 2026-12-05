@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { answerKey, modelCostUsd } from '../../scripts/sim/answers.js';
+import { renderPrompt } from '../../src/brain/prompt.js';
+import { answerKey, modelCostUsd, shownOf } from '../../scripts/sim/answers.js';
+import { decisionInput, testVersion } from '../brain/fixtures.js';
 
 const req = (dir: string, fence: string, extra = '') => ({
   cwd: `${dir}/cwd`,
@@ -33,5 +35,17 @@ describe('the model\'s cost in a replay', () => {
     ];
     expect(modelCostUsd(records)).toBeCloseTo(0.6, 10);
     expect(modelCostUsd([])).toBe(0);
+  });
+});
+
+describe('what the model is shown', () => {
+  it('reads the records back out of the prompt the agent writes, with the check', () => {
+    const input = decisionInput();
+    const quick = shownOf(renderPrompt(testVersion(), 'screen', input).text);
+    const deep = shownOf(renderPrompt(testVersion(), 'review', input).text);
+    expect(quick?.check).toBe('quick');
+    expect(deep?.check).toBe('deep');
+    expect(quick?.records.venues).toEqual(JSON.parse(JSON.stringify(input.venues, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v))));
+    expect(shownOf('no records here')).toBeUndefined();
   });
 });
