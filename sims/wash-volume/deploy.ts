@@ -209,13 +209,20 @@ if (!done.pool) {
       npm.encodeFunctionData('refundETH'),
     ]]);
     // The exact call, run first on the mirror node as the deployer: a creation that would fail is never paid for.
-    let simulated: string;
-    try {
-      const raw = await chain.call({ to: longZero(cfg.saucer.positionManager), data, from: deployer.evmAddress, valueTinybar: value, gas: CREATION_GAS });
-      const results = npm.decodeFunctionResult('multicall', raw)[0] as string[];
-      simulated = npm.decodeFunctionResult('createAndInitializePoolIfNecessary', results[0]!)[0] as string;
-    } catch (err) {
-      throw new Error(`the pool creation fails on the mirror node's dry run, so it was not sent: ${err instanceof Error ? err.message : String(err)}`);
+    // The mirror node learns of a token a few seconds after it is made, and until then the dry run fails with
+    // INVALID_TOKEN_ID: that answer alone is waited out, for up to a minute. Any other failure stops the run.
+    let simulated: string | undefined;
+    for (let attempt = 1; simulated === undefined; attempt++) {
+      try {
+        const raw = await chain.call({ to: longZero(cfg.saucer.positionManager), data, from: deployer.evmAddress, valueTinybar: value, gas: CREATION_GAS });
+        const results = npm.decodeFunctionResult('multicall', raw)[0] as string[];
+        simulated = npm.decodeFunctionResult('createAndInitializePoolIfNecessary', results[0]!)[0] as string;
+      } catch (err) {
+        const why = err instanceof Error ? err.message : String(err);
+        if (!why.includes('INVALID_TOKEN_ID') || attempt >= 12) throw new Error(`the pool creation fails on the mirror node's dry run, so it was not sent: ${why}`);
+        console.log(`the mirror node does not know the token yet (try ${attempt} of 12); waiting 5 s`);
+        await new Promise((r) => setTimeout(r, 5_000));
+      }
     }
     console.log(`dry run of the creation passed: the pool will be at ${simulated}; sending with ${hbarText(value)} HBAR (fee ${hbarText(fee)})`);
     const out = await sender.contractCall({ contractId: cfg.saucer.positionManager, data, gas: CREATION_GAS, payableTinybar: value });

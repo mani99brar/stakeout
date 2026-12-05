@@ -110,7 +110,8 @@ Before anything is deployed, the dry run prints the schedule only; quotes need a
 | `--quiet-size-hbar 1` | 1 | Size of an ordinary trade, varied plus or minus 50%. |
 | `--accounts N` | every wash trader deployed | How many accounts take turns washing. |
 | `--every 180s` | 180s | Time between two wash swaps. |
-| `--size-hbar 3` | 3 | HBAR in each buy. The sale that follows sells exactly what was bought. A size the adapter cannot plan in the pool is refused. |
+| `--size-hbar 3` | 3 | HBAR in each buy. The sale that follows sells exactly what was bought. A size that cannot be planned in the pool is refused. |
+| `--buy-slack-pct 2` | 2 | Only where the venue's quoter cannot quote a buy (see below): how far under the pool's price, after its fee, a buy's minimum sits. |
 | `--duration 60m` | 60m | How long the washing runs. Only whole buy-and-sell pairs are played. |
 | `--ending none\|pull\|dump` | none | `pull`: the deployer takes all its liquidity out of the pool. `dump`: the deployer sells part of the pool's token reserve into it. |
 | `--ending-after 45m` | when the washing stops | When the ending runs, counted from the start of the washing. |
@@ -118,6 +119,14 @@ Before anything is deployed, the dry run prints the schedule only; quotes need a
 | `--seed 1` | 1 | Fixes the quiet trades' times, sides and sizes. |
 
 Every transaction is printed with its HashScan link and logged to `answer-key/run-<start>.jsonl`.
+
+**Buys of a new token.** The adapter takes a swap's minimum from the venue's quoter contract, and that quoter can
+only quote a swap whose output token it is associated with. SaucerSwap associates tokens with it by hand, so it
+cannot quote a buy of a token made for this run (it reverts `TOKEN_NOT_ASSOCIATED_TO_ACCOUNT`); a sale for HBAR it
+quotes as usual. For such a buy `wash.ts` works the minimum out from the pool's own price: what the HBAR is worth
+there after the pool's fee, less `--buy-slack-pct`. The swap is still sent through the adapter. The dry run says
+which of the two a buy's minimum came from. The same limit means the watching agent's own code cannot buy this
+token either; the tokens the go-live leash names are all associated with the mainnet quoter.
 
 **Cost:** network fees measured on testnet on 5 Dec 2026: a buy is about **0.4 test HBAR**; a sale is about **2.9**,
 because it sends an allowance ($0.05) and its router call unwraps the HBAR, which takes a five-cent token-service step.
