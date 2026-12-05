@@ -190,6 +190,7 @@ export class FakeWorld implements ChainReader {
       const pool = this.state.pools.get(parts[1]);
       if (pool) return { evm_address: pool.address } as T;
     }
+    if (parts[0] === 'tokens' && parts[1] === this.cfg.saucer.positionNft && parts[2] === 'nfts' && parts[4] === 'transactions') return this.nftTransactions(Number(parts[3]), url) as T;
     if (parts[0] === 'tokens' && parts[1]) {
       const info = this.tokenInfo.get(parts[1]);
       if (info) return { symbol: info.symbol, decimals: String(info.decimals), type: 'FUNGIBLE_COMMON' } as T;
@@ -315,6 +316,7 @@ export class FakeWorld implements ChainReader {
       throw err;
     }
     this.debit(account.evm, fee);
+    this.recordMints(account, txId, snapshot);
     const tokenDeltas: Record<string, bigint> = {};
     for (const tokenId of this.tokenInfo.keys()) {
       const delta = this.tokenOf(tokenId, account.evm) - (snapshot.tokens.get(`${tokenId}|${account.evm}`) ?? 0n);
@@ -337,6 +339,49 @@ export class FakeWorld implements ChainReader {
       callResult,
       gasUsed: callResult === null ? 0 : 100_000,
     };
+  }
+
+  // ----- position NFT history, as the mirror node lists it -----
+
+  /** Every transfer of each position NFT, oldest first. */
+  private readonly nftRows = new Map<number, NftRow[]>();
+
+  /**
+   * Writes down the position NFTs a finished transaction minted. A mint is two rows under the payer's
+   * transaction id: the NFT minted to the position manager, then handed to the recipient. The adapter reads
+   * only the receiver and the transaction id of a row.
+   */
+  private recordMints(payer: FakeAccount, txId: string, before: State): void {
+    const [sec, nanos] = txId.split('@')[1]!.split('.') as [string, string];
+    const manager = this.cfg.saucer.positionManager;
+    const row = (nonce: number, type: string, sender: string | null, receiver: string | null): NftRow => ({
+      consensus_timestamp: `${sec}.${String(Number(nanos) * 10 + nonce).padStart(9, '0')}`,
+      is_approval: false,
+      nonce,
+      receiver_account_id: receiver,
+      sender_account_id: sender,
+      transaction_id: `${payer.id}-${sec}-${nanos}`,
+      type,
+    });
+    for (const [serial, position] of this.state.positions) {
+      if (before.positions.has(serial)) continue;
+      const receiver = [...this.accounts.values()].find((a) => a.evm === position.owner)?.id ?? null;
+      this.nftRows.set(serial, [row(1, 'TOKENMINT', null, manager), row(2, 'CRYPTOTRANSFER', manager, receiver)]);
+    }
+  }
+
+  /** GET /api/v1/tokens/{id}/nfts/{serial}/transactions: newest first unless asked otherwise, `limit` rows a page. */
+  private nftTransactions(serial: number, url: URL): { transactions: NftRow[]; links: { next: string | null } } {
+    const rows = this.nftRows.get(serial);
+    if (!rows) throw new NotFound(url.pathname);
+    const order = url.searchParams.get('order') ?? 'desc';
+    const limit = Number(url.searchParams.get('limit') ?? 25);
+    if ((order !== 'asc' && order !== 'desc') || !Number.isInteger(limit) || limit < 1) throw new Error(`mirror node answered 400 for ${url.pathname}`);
+    const listed = order === 'desc' ? [...rows].reverse() : rows;
+    const page = listed.slice(0, Math.min(limit, 100));
+    const last = page[page.length - 1];
+    const next = listed.length > page.length && last ? `${url.pathname}?order=${order}&limit=${limit}&timestamp=${order === 'desc' ? 'lt' : 'gt'}:${last.consensus_timestamp}` : null;
+    return { transactions: page, links: { next } };
   }
 
   // ----- the contracts -----
@@ -650,6 +695,17 @@ function cloneState(state: State): State {
     nextSerial: state.nextSerial,
     pools: new Map([...state.pools].map(([id, pool]) => [id, { ...pool }])),
   };
+}
+
+/** One row of a position NFT's history, in the mirror node's shape. */
+interface NftRow {
+  consensus_timestamp: string;
+  is_approval: boolean;
+  nonce: number;
+  receiver_account_id: string | null;
+  sender_account_id: string | null;
+  transaction_id: string;
+  type: string;
 }
 
 class FakeSender implements TxSender {

@@ -7,7 +7,7 @@ import { standardWorld, type FakeAccount, type FakeWorld, type SentRecord } from
 
 const noPause = async (): Promise<void> => {};
 
-async function setup(opts: { simulate?: boolean } = {}) {
+async function setup(opts: { simulate?: boolean; log?: (line: string) => void } = {}) {
   const s = standardWorld();
   const now = (): number => s.world.nowSeconds * 1000;
   const adapter = await SaucerV2Adapter.open({ chain: s.world, poolId: s.poolId, sender: s.world.sender(s.agent), pause: noPause, now, ...opts });
@@ -554,6 +554,201 @@ describe('swap', () => {
     const { world, adapter } = await setup();
     await expect(adapter.execute({ kind: 'swap', venueId: adapter.ref.id, ...parts }, 1)).rejects.toMatchObject({ code });
     expect(world.sent).toHaveLength(0);
+  });
+});
+
+/** The fake mirror node with some of its answers replaced: `answer` returns undefined to let the fake answer. */
+function mirrorWith(world: FakeWorld, answer: (path: string) => unknown): ChainReader & { gets: string[] } {
+  const gets: string[] = [];
+  return {
+    network: world.network,
+    gets,
+    async get<T>(path: string): Promise<T> {
+      gets.push(path);
+      const replaced = answer(path);
+      return (replaced === undefined ? await world.get<T>(path) : replaced) as T;
+    },
+    call: (req) => world.call(req),
+  };
+}
+const isHistory = (path: string): boolean => /\/nfts\/\d+\/transactions/.test(path);
+
+/**
+ * Another account mints a position straight to `to`, as anyone may, paying the HBAR side as the call's value.
+ * Ranges wholly on one side of the price take only that side, so `hbar` is all it puts in.
+ */
+async function mintTo(
+  world: FakeWorld,
+  from: FakeAccount,
+  to: FakeAccount,
+  pool: { token0: string; token1: string; hbarSide: 0 | 1; tickLower: number; tickUpper: number },
+  hbar: bigint,
+): Promise<number> {
+  const mint = positionManagerAbi.encodeFunctionData('mint', [
+    {
+      token0: longZero(pool.token0),
+      token1: longZero(pool.token1),
+      fee: 3000,
+      tickLower: pool.tickLower,
+      tickUpper: pool.tickUpper,
+      amount0Desired: pool.hbarSide === 0 ? hbar : 0n,
+      amount1Desired: pool.hbarSide === 1 ? hbar : 0n,
+      amount0Min: 0n,
+      amount1Min: 0n,
+      recipient: to.evm,
+      deadline: BigInt(world.nowSeconds + 180),
+    },
+  ]);
+  const data = positionManagerAbi.encodeFunctionData('multicall', [[mint, positionManagerAbi.encodeFunctionData('refundETH')]]);
+  const outcome = await world.sender(from).contractCall({ contractId: world.cfg.saucer.positionManager, data, gas: 2_200_000, payableTinybar: 200_000_000n + hbar });
+  const results = positionManagerAbi.decodeFunctionResult('multicall', outcome.callResult!)[0] as string[];
+  return Number(positionManagerAbi.decodeFunctionResult('mint', results[0]!).tokenSN);
+}
+/** In the USDC/HBAR pool, wholly below its price of tick 37524: HBAR only. */
+const belowUsdcHbar = (s: { usdc: string; whbar: string }) => ({ token0: s.usdc, token1: s.whbar, hbarSide: 1 as const, tickLower: 36_000, tickUpper: 37_200 });
+
+async function liquidityOf(world: FakeWorld, serial: number): Promise<bigint> {
+  const raw = await world.call({ to: world.manager, data: positionManagerAbi.encodeFunctionData('positions', [serial]) });
+  return BigInt(positionManagerAbi.decodeFunctionResult('positions', raw).liquidity);
+}
+
+describe('position NFTs the owner did not bring in', () => {
+  /** The agent's own position, and a bigger one the tester minted straight into the agent's account. */
+  async function withGift() {
+    const lines: string[] = [];
+    const s = await setup({ log: (line) => lines.push(line) });
+    const own = (await s.adapter.execute(await s.enterPlan(), 1)).position!.tokenSerial;
+    const gift = await mintTo(s.world, s.tester, s.agent, belowUsdcHbar(s), 500_000_000n);
+    // The gift holds more liquidity than the agent's own position, so it is the one picked if it counts.
+    expect(await liquidityOf(s.world, gift)).toBeGreaterThan(await liquidityOf(s.world, own));
+    return { s, own, gift, lines };
+  }
+
+  it('reads only the position it brought in, beside a bigger one another account minted to it, and says so once', async () => {
+    const { s, own, gift, lines } = await withGift();
+    expect((await s.adapter.readPosition(s.agent.id)).range!.tokenSerial).toBe(own);
+    expect((await s.adapter.readPositions(s.agent.id)).map((p) => p.range.tokenSerial)).toEqual([own]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(new RegExp(`position NFT ${gift}\\b`));
+    expect(lines[0]).toContain(s.tester.id);
+  });
+
+  it('exits only the position it brought in, and then reads none open of its own', async () => {
+    const { s, own, gift } = await withGift();
+    const action = await s.adapter.planExit(s.agent.id, 10_000, 100);
+    const mark = s.world.sent.length;
+    const receipt = await s.adapter.execute(action, 2);
+    const calls = managerCalls(s.world, s.world.sent.slice(mark));
+    expect(calls.map((c) => c.name)).toEqual(['decreaseLiquidity', 'collect', 'collect', 'unwrapWHBAR']);
+    expect(calls.slice(0, 3).map((c) => Number(c.args[0].tokenSN))).toEqual([own, own, own]);
+    expect(receipt.position!.tokenSerial).toBe(own);
+    // The gift is still in the account with its liquidity, and it is not taken for the agent's own.
+    expect(await liquidityOf(s.world, gift)).toBeGreaterThan(0n);
+    expect((await s.adapter.readPosition(s.agent.id)).open).toBe(false);
+  });
+
+  it('collects the fees of the position it brought in', async () => {
+    const { s, own } = await withGift();
+    await s.testerAdapter.execute(await s.testerAdapter.planSwap({ token: HBAR, amount: 100_000_000n }, 100), 2);
+    await s.testerAdapter.execute(await s.testerAdapter.planSwap({ token: s.usdc, amount: 2_000_000n }, 100), 3);
+    const mark = s.world.sent.length;
+    const receipt = await s.adapter.execute({ kind: 'collect', venueId: s.adapter.ref.id }, 4);
+    const collects = managerCalls(s.world, s.world.sent.slice(mark)).filter((c) => c.name === 'collect');
+    expect(collects.map((c) => Number(c.args[0].tokenSN))).toEqual([own, own]);
+    expect(receipt.position!.tokenSerial).toBe(own);
+  });
+
+  it('enters when the only open position in the account is one another account minted to it', async () => {
+    const s = await setup({ log: () => {} });
+    const gift = await mintTo(s.world, s.tester, s.agent, belowUsdcHbar(s), 500_000_000n);
+    expect((await s.adapter.readPosition(s.agent.id)).open).toBe(false);
+    const receipt = await s.adapter.execute(await s.enterPlan(), 1);
+    expect(receipt.position!.tokenSerial).not.toBe(gift);
+    expect((await s.adapter.readPosition(s.agent.id)).range!.tokenSerial).toBe(receipt.position!.tokenSerial);
+  });
+
+  it("asks for the history of its own position NFT once, and never for another pool's NFT", async () => {
+    const s = standardWorld();
+    const chain = mirrorWith(s.world, () => undefined);
+    const now = (): number => s.world.nowSeconds * 1000;
+    const adapter = await SaucerV2Adapter.open({ chain, poolId: s.poolId, sender: s.world.sender(s.agent), pause: noPause, now, log: () => {} });
+    const enter = await adapter.planEnter({ give: [{ token: s.usdc, amount: 1_000_000n }, { token: HBAR, amount: 45_000_000n }], rangePct: 10, slippageBps: 100 });
+    const own = (await adapter.execute(enter, 1)).position!.tokenSerial;
+    // A position in the HBAR/OTHER pool, wholly above its price of tick -7262: HBAR only.
+    await mintTo(s.world, s.tester, s.agent, { token0: s.whbar, token1: s.other, hbarSide: 0, tickLower: -6_000, tickUpper: -4_800 }, 100_000_000n);
+    for (let round = 0; round < 3; round++) expect((await adapter.readPosition(s.agent.id)).range!.tokenSerial).toBe(own);
+    expect(chain.gets.filter(isHistory)).toEqual([`/api/v1/tokens/${s.world.cfg.saucer.positionNft}/nfts/${own}/transactions?order=desc&limit=100`]);
+  });
+
+  const agentId = '0.0.5001';
+  it.each<[string, () => unknown]>([
+    ['an error', () => { throw new Error('mirror node answered 503'); }],
+    ['an answer without a list', () => ({ links: { next: null } })],
+    ['an empty history', () => ({ transactions: [], links: { next: null } })],
+    ['no transfer into the account', () => ({ transactions: [{ consensus_timestamp: '1800000000.000000011', is_approval: false, nonce: 1, receiver_account_id: '0.0.4444', sender_account_id: null, transaction_id: '0.0.4444-1800000000-000000001', type: 'TOKENMINT' }], links: { next: null } })],
+    ['a transfer in whose transaction id cannot be read', () => ({ transactions: [{ consensus_timestamp: '1800000000.000000012', is_approval: false, nonce: 2, receiver_account_id: agentId, sender_account_id: '0.0.4444', transaction_id: 'unknown', type: 'CRYPTOTRANSFER' }], links: { next: null } })],
+  ])('fails every read and moves nothing while the history of its position NFT gives %s, then reads it once it can', async (_what, answer) => {
+    const s = await setup();
+    expect(s.agent.id).toBe(agentId);
+    const own = (await s.adapter.execute(await s.enterPlan(), 1)).position!.tokenSerial;
+    let broken = true;
+    const chain = mirrorWith(s.world, (path) => (broken && isHistory(path) ? answer() : undefined));
+    const now = (): number => s.world.nowSeconds * 1000;
+    const adapter = await SaucerV2Adapter.open({ chain, poolId: s.poolId, sender: s.world.sender(s.agent), pause: noPause, now, log: () => {} });
+
+    const mark = s.world.sent.length;
+    await expect(adapter.readPosition(s.agent.id)).rejects.toThrow();
+    await expect(adapter.planExit(s.agent.id, 10_000, 100)).rejects.toThrow();
+    const min = [{ token: s.usdc, amount: 1n }, { token: HBAR, amount: 1n }];
+    for (const action of [
+      { kind: 'exit', venueId: adapter.ref.id, fractionBps: 10_000, min },
+      { kind: 'collect', venueId: adapter.ref.id },
+      await adapter.planEnter({ give: [{ token: s.usdc, amount: 1_000_000n }, { token: HBAR, amount: 45_000_000n }], rangePct: 10, slippageBps: 100 }),
+    ] as Action[]) {
+      // Not a refusal: a refusal would say there is no position, or that nothing moved because none is open.
+      const err = await adapter.execute(action, 2).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(VenueRefused);
+    }
+    expect(s.world.sent).toHaveLength(mark);
+    expect(s.world.positionCount()).toBe(1);
+    // A read that failed is not remembered: each of the five reads above asked again.
+    const asked = chain.gets.filter(isHistory).length;
+    expect(asked).toBe(5);
+
+    broken = false;
+    expect((await adapter.readPosition(s.agent.id)).range!.tokenSerial).toBe(own);
+    expect((await adapter.readPosition(s.agent.id)).range!.tokenSerial).toBe(own);
+    expect(chain.gets.filter(isHistory)).toHaveLength(asked + 1);
+  });
+});
+
+describe('a position NFT list that is not whole', () => {
+  it.each<[string, (path: string) => unknown]>([
+    ['an answer without a list', () => ({ links: { next: null } })],
+    ['a list still pointing to another page at the page limit', (path) => ({ nfts: [], links: { next: `${path.split('&page=')[0]}&page=${Number(path.split('&page=')[1] ?? 1) + 1}` } })],
+  ])('fails every read and moves nothing when the list is %s, rather than reading no position', async (_what, answer) => {
+    const s = await setup();
+    await s.adapter.execute(await s.enterPlan(), 1);
+    const chain = mirrorWith(s.world, (path) => (/\/accounts\/[^/]+\/nfts/.test(path) ? answer(path) : undefined));
+    const now = (): number => s.world.nowSeconds * 1000;
+    const adapter = await SaucerV2Adapter.open({ chain, poolId: s.poolId, sender: s.world.sender(s.agent), pause: noPause, now });
+
+    const mark = s.world.sent.length;
+    await expect(adapter.readPosition(s.agent.id)).rejects.toThrow(/without a list|more than 20 pages/);
+    const min = [{ token: s.usdc, amount: 1n }, { token: HBAR, amount: 1n }];
+    for (const action of [
+      { kind: 'exit', venueId: adapter.ref.id, fractionBps: 10_000, min },
+      { kind: 'collect', venueId: adapter.ref.id },
+      // With the list read as empty, this would mint a second position beside the first.
+      await adapter.planEnter({ give: [{ token: s.usdc, amount: 1_000_000n }, { token: HBAR, amount: 45_000_000n }], rangePct: 10, slippageBps: 100 }),
+    ] as Action[]) {
+      const err = await adapter.execute(action, 2).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(VenueRefused);
+    }
+    expect(s.world.sent).toHaveLength(mark);
+    expect(s.world.positionCount()).toBe(1);
   });
 });
 
