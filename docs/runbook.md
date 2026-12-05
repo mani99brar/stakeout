@@ -90,7 +90,8 @@ for word, with the pool-size floor waived) and a judgement store `brains-staged/
 run is staged and that every finding not marked DRILL is real. It prints the two settings to give the
 agent, `STAKEOUT_DRILL_FILE` and `STAKEOUT_BRAINS_DIR`. Use a new data folder and new topics for each
 staged run, and list exactly those venues in its first leash. Every message of a staged round says it is
-a drill.
+a drill, and the shop's paid read and check of a staged venue carry the run's note in `drill` (the check
+also says among its reasons that the grade is stated, not earned).
 
 ## 3. Going live on mainnet
 
@@ -499,6 +500,11 @@ Claude plan nothing is billed per call.
 - A lookup that hangs holds the deep review's answer for up to a third of its limit. A poisoned page can
   still argue for STAY where LEAVE was right, or for an entry; only the prompt, the plain rules, the
   watchers and the checks code makes before every entry stand against it.
+- The shop's read and check carry an alarm only once the round that reported it has ended (the model's
+  answer included), and a round that fails leaves the shop as it was. An alarm stands for the active
+  judgement's `reenterAfterHours` from that round; a judgement store with 0 there (as `scripts/rehearsal.ts`
+  makes) lets none stand. A shop run apart from the agent (`scripts/shop-serve.ts`) has no watchers: its
+  answers carry no `alarms` and its check says it could not look.
 - Idle dollar tokens other than USDC count in the book but are not used to pay for entries.
 - A costly false alarm is known from the agent's own files; a fresh data folder loses the older ones.
 - Moving tokens other than HBAR that sit idle in the account (not as a held-token venue) are not in the

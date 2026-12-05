@@ -12,7 +12,8 @@ An AI security agent that keeps its own money in the venues it grades.
   grows in tiers the agent earns by its record, and drops a tier after a cut.
 - Its deep review, and the writer of its next version, may look things up first, read-only. Every lookup is
   published with its call, and the tools are on the leash.
-- It sells the same risk read to other agents for cents over x402, and publishes its books.
+- It sells the same risk read to other agents for cents over x402, with the alarms its watchers raised for
+  that venue that still stand, and publishes its books. While one stands, its pre-deposit check says no.
 - If its words and its money ever disagree, anyone can take it to a Kleros court.
 
 Built from scratch at ETHGlobal Agentic Markets (3-6 December 2026). See [SPEC.md](SPEC.md) for how it works,

@@ -76,6 +76,12 @@ to itself, and takes the owner's orders and the court's rulings directly (owner,
 - Its thinking runs on the owner's plan. The books still count each model call as a cost, at the price the
   model's command line reports for it, labelled as an estimate.
 - A payment from a team wallet is booked as a test, never as revenue. No team wallet trades in its venues.
+- A paid read gives the venue's profile and, in `alarms`, every signal of its watchers that is not routine,
+  names that venue and still stands, as the watcher wrote it (network-wide signals name no venue and are left
+  out). One stands from the round that reported it for the active judgement's `reenterAfterHours`, the
+  agent's own wait after an alarm; the list is kept on disk through a restart. The pre-deposit check is plain
+  rules (grade, security floor, blocking or paused findings, the venue's size) and says no while such an alarm
+  stands, naming each. The code is `src/shop/`.
 
 ## What a court can hold it to
 
@@ -134,7 +140,8 @@ These rules hold wherever two parts meet. Each part is tested against them.
 7. **Team wallets.** One list, read by one function, tells the shop and the books which payers are the team.
    A payment from one of them is never revenue.
 8. **Drills.** On testnet a rehearsal may load labelled drill findings so that the agent has something to
-   react to. Every message from such a round says it is a drill. Mainnet refuses them. Waiting periods are
+   react to. Every message from such a round says it is a drill, and a paid read or check of a venue whose
+   grade the drill states carries the drill's note in `drill`. Mainnet refuses them. Waiting periods are
    ended early only by the owner's public bypass.
 9. **Grades money follows.** A frozen or paused token, a dollar token that lost its dollar, a drained
    protocol or a nearly empty pool makes the grade D at once, whatever the weights say. Otherwise the steady
