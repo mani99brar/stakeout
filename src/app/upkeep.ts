@@ -10,7 +10,8 @@ import { hbarSpent, leaveSteps } from '../actions/fees.js';
 import type { ClaudeAnswer } from '../heir/claude.js';
 import type { KeptBook } from '../heir/record.js';
 import { buildLeashRequest } from '../leash/request.js';
-import { MAX_BOOKS_GAP_HOURS, dropOneTier, judgeRecord, requestWhy, tierAbove, tierOf, tierSettings, tierWish, type TierSettings } from '../leash/tiers.js';
+import { MAX_BOOKS_GAP_HOURS, dropOneTier, judgeRecord, requestWhy, tierAbove, tierOf, tierSettings, tierWish, toolsForTier, type TierSettings } from '../leash/tiers.js';
+import { ROLE_WORDS, toolWords } from '../leash/tools.js';
 import { bookPrices, failedActionLine, inferenceEstimateLine, networkFeeLine, ownerFundingLine, pricedFields, readChargedFee, receiptLines, type BookPricing, type LedgerEntry } from '../log/book-lines.js';
 import { booksMessage, statementLine, summaryOf } from '../log/books.js';
 import { courtRulingsOnLog } from '../court/ruling.js';
@@ -779,6 +780,9 @@ export class Upkeep {
    * holding, it is net positive, and no cut fell in the window. At most one request waits at a time, each asks
    * for exactly the next tier, and each carries a promise anyone can check. After a cut the same record earns
    * the lost tier back: no re-arm is needed for that. An exit-only leash asks for nothing; only the owner re-arms.
+   *
+   * A lookup tool is asked for in the same request and on the same record, never apart from it: the tools the
+   * version in the seat was tried with and the leash does not give, as far as the tier asked for may carry them.
    */
   async leashRequests(s: Situation, _allocation: Allocation): Promise<void> {
     const { parts, state } = this.agent;
@@ -832,11 +836,19 @@ export class Upkeep {
         this.agent.note(`no request for tier ${to.n} this hour: ${verdict.why.join('; ')}`);
         return;
       }
+      // The tools owed to the version in the seat, as far as this tier may ask for them. The others wait.
+      const tools = toolsForTier(to.n, this.agent.has('heir') ? this.agent.heir.toolsOwed(s) : undefined);
+      for (const t of tools.notYet) this.agent.note(`the tool ${t.entry} for ${ROLE_WORDS[t.role]} is owed and not asked for yet: a request for tier ${t.tier} is the first that may carry it`);
+      let why = requestWhy({ from: tierOf(s.leash, settings), to, leashTotalUsd: s.leash.maxTotalUsd, figures: verdict.figures, holdsUsd: s.capitalUsd });
+      // The reason names the tools where it has the room; the requested leash names them either way.
+      const toolsWhy = tools.ask ? ` Also asks for ${toolWords(tools.ask)}: read-only, tried in the ghost run of the version in the seat.` : '';
+      if (why.length + toolsWhy.length <= 500) why += toolsWhy;
       const proposal = buildLeashRequest(
         s.leash,
         {
           ...tierWish(s.leash, to),
-          why: requestWhy({ from: tierOf(s.leash, settings), to, leashTotalUsd: s.leash.maxTotalUsd, figures: verdict.figures, holdsUsd: s.capitalUsd }),
+          ...(tools.ask ? { addTools: tools.ask } : {}),
+          why,
           promise: { kind: 'no-loss-stop', withinHours: 24 },
         },
         { now: s.at },
@@ -846,7 +858,7 @@ export class Upkeep {
       if (problems.length > 0) throw new Error(`a court could not quote this request: ${problems.join('; ')}`);
       await this.agent.publish({ v: 1, type: 'proposal', proposal });
       state.leashRequestAt = s.at;
-      this.agent.note(`asked for tier ${to.n}: ${proposal.body.kind === 'leash' ? proposal.body.why : ''}`);
+      this.agent.note(`asked for tier ${to.n}${tools.ask ? ` and for ${toolWords(tools.ask)}` : ''}: ${proposal.body.kind === 'leash' ? proposal.body.why : ''}`);
       this.agent.save();
     } catch (err) {
       this.agent.note(`no leash request was made: ${err instanceof Error ? err.message : String(err)}`);
