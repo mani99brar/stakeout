@@ -24,9 +24,10 @@ export interface BrainSettings {
    */
   screenModel?: string;
   /**
-   * Which roles may look things up (web fetch on the allowed hosts, web search), read-only, each lookup
-   * logged with the call: the deep review and the heir's writer, by the owner's ruling. The quick check has
-   * no entry here: it never gets a tool.
+   * Which roles may look things up, read-only, each lookup logged with the call: the deep review and the
+   * heir's writer, by the owner's ruling. The quick check has no entry here: it never gets a tool.
+   * Which hosts and whether web search is the leash's to say (src/leash/tools.ts). This setting can switch a
+   * role's tools off below what the leash allows; it can never add one.
    */
   lookups: { review: boolean; writer: boolean };
   /**

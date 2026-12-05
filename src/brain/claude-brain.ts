@@ -13,6 +13,11 @@
 // with its answer. If that try fails in any way, the review is asked again without tools, as before, inside
 // the same time limit. The quick check never gets a tool.
 //
+// Which hosts, and whether web search: the leash of the very records being judged says (src/leash/tools.ts),
+// read again at every review. The setting can switch the review's lookups off; it cannot add one. A brain
+// built for a ghost run (ghostBrainFromVersion) may add a candidate's own tools on top. That brain answers
+// only into a ghost run, where no money moves; the live agent never builds one.
+//
 // Money goes in on a lookup's word only when the records alone say so too: a RE-ENTER given after a lookup
 // is asked once more without tools, and stands only where that second answer also says RE-ENTER. What a
 // stranger can publish for a search to find may make the agent more careful; it cannot by itself put money in.
@@ -30,7 +35,8 @@ import {
 import { isLater } from '../leash/value.js';
 import type { Brain, DecisionInput, Lookup, PositionState } from '../types.js';
 import { type FailureCause, ruleDecision } from './fallback.js';
-import { ANSWER_TOOL, lookupFault, lookupFlags, MAX_LOOKUPS } from './lookups.js';
+import { lookupGrant } from '../leash/tools.js';
+import { ANSWER_TOOL, grantIsEmpty, lookupFault, lookupFlags, type LookupGrant, MAX_LOOKUPS } from './lookups.js';
 import { type JudgementInput, type Mode, renderPrompt, venuesInPlay, venuesWithOpenQuestion } from './prompt.js';
 import { type Runner, readStream, spawnRunner, type StreamReport } from './runner.js';
 import { answerListSchema } from './schema.js';
@@ -81,6 +87,8 @@ export interface BrainTrace {
   lookups: Lookup[];
   lookupsUsed: boolean;
   lookupProblem?: string; // why the try with lookups was dropped and the model asked again without them
+  toolsRefused: string[]; // entries of the leash's (or a candidate's) tool list that are no tool, each with why; they gave nothing
+  toolsTried: string[]; // a ghost run only: the candidate's own tools this review had beyond the leash
   readerModels: string[]; // the small models the CLI used to read fetched pages; they never wrote a word of the answer
   asked: string; // the model this call was made for
   /**
@@ -170,6 +178,15 @@ export function brainFromVersion(version: BrainVersion, opts: BrainOptions = {})
   return new ClaudeBrain(version, opts);
 }
 
+/**
+ * The same Brain for a candidate's ghost run, with the candidate's own tools for the deep review added to
+ * what the leash gives. Only a ghost run may be handed this: its answers go on the log as ghost calls and
+ * move no money. The entries are read like a leash's: one that is no tool is refused and gives nothing.
+ */
+export function ghostBrainFromVersion(version: BrainVersion, opts: BrainOptions = {}, trialTools: readonly string[] = []): ClaudeBrain {
+  return new ClaudeBrain(version, opts, [...trialTools]);
+}
+
 export class ClaudeBrain implements Brain {
   readonly version: BrainVersion;
   readonly settings: BrainSettings;
@@ -178,7 +195,12 @@ export class ClaudeBrain implements Brain {
   private readonly opts: BrainOptions;
 
   /** Use `brainFromVersion`. */
-  constructor(version: BrainVersion, opts: BrainOptions = {}) {
+  constructor(
+    version: BrainVersion,
+    opts: BrainOptions = {},
+    /** A ghost run only: the candidate's own tools for the deep review, beyond the leash. Empty for the live brain. */
+    readonly trialTools: readonly string[] = [],
+  ) {
     // The parts are read once and the fingerprints worked out again from them, so what this brain runs is
     // exactly what its stamp names, whatever object it was handed.
     const problems = [...checkTemplate(version.promptTemplate), ...checkThresholds(version.thresholds)];
@@ -223,6 +245,8 @@ export class ClaudeBrain implements Brain {
       costUsd: 0,
       lookups: [],
       lookupsUsed: false,
+      toolsRefused: [],
+      toolsTried: [],
       readerModels: [],
       asked: this.modelFor(mode),
       answers: [],
@@ -274,17 +298,27 @@ export class ClaudeBrain implements Brain {
     // The deep review's one try with lookups. It gets a part of the review's time; whatever goes wrong in it
     // (a slow page, a refused fetch the model would not let go of, a tool it must not have, an answer that
     // fails the check), the review is asked again below without tools, on the time that is left.
-    if (mode === 'review' && this.settings.lookups.review && !aboutNow(input.now, (this.opts.now?.() ?? new Date()).getTime())) {
+    // What this review may look up: the leash's list for the deep review, read now, entry by entry. The
+    // setting can only take it away.
+    let grant: LookupGrant | undefined;
+    if (mode === 'review' && this.settings.lookups.review) {
+      const read = lookupGrant(input.leash, 'review', this.trialTools);
+      trace.toolsRefused = read.refused;
+      trace.toolsTried = read.tried;
+      if (!grantIsEmpty(read.grant)) grant = read.grant;
+      else trace.lookupProblem = 'not tried: the leash gives the deep review no tool';
+    }
+    if (grant && !aboutNow(input.now, (this.opts.now?.() ?? new Date()).getTime())) {
       // A lookup shows the web as it is today. Records from another time (a replay of a past incident, a
       // trial on old data) are judged on the records alone, or the answer would know what came after.
       trace.lookupProblem = 'not tried: the records are not from the present, and a lookup would show a later time';
-    } else if (mode === 'review' && this.settings.lookups.review) {
-      const flags = this.flagsFor(mode, model, true);
+    } else if (grant) {
+      const flags = this.flagsFor(mode, model, grant);
       trace.flags = [...flags, '<schema>'];
       trace.attempts += 1;
       try {
-        const prompt = renderPrompt(this.version, mode, input, undefined, { lookups: true });
-        const report = await this.runOnce([...flags, schema], prompt.text, lookupBudgetMs(timeoutMs, this.settings.lookupTimeoutMs), trace, model, true);
+        const prompt = renderPrompt(this.version, mode, input, undefined, { lookups: grant });
+        const report = await this.runOnce([...flags, schema], prompt.text, lookupBudgetMs(timeoutMs, this.settings.lookupTimeoutMs), trace, model, grant);
         let decision = this.decisionFrom(report, input, mode, model, trace);
         const made = trace.lookups.slice();
         const entries = (decision.perVenue ?? [decision]).filter((d) => d.word === 'RE-ENTER').map((d) => d.venueId);
@@ -315,7 +349,7 @@ export class ClaudeBrain implements Brain {
   /** The answer without tools, as every check was asked before lookups: on the time left, checked like any answer. */
   private async askWithoutTools(mode: Mode, input: JudgementInput, schema: string, model: string, deadline: number, trace: BrainTrace): Promise<BrainDecision> {
     const prompt = renderPrompt(this.version, mode, input);
-    const flags = this.flagsFor(mode, model, false);
+    const flags = this.flagsFor(mode, model, undefined);
     trace.flags = [...flags, '<schema>'];
     let report: StreamReport | undefined;
     // One more try only when the provider declined the request, which is known to happen at random.
@@ -324,7 +358,7 @@ export class ClaudeBrain implements Brain {
       if (left <= 0) throw new Failed('timeout', 'no time left for another try');
       trace.attempts += 1;
       try {
-        report = await this.runOnce([...flags, schema], prompt.text, left, trace, model, false);
+        report = await this.runOnce([...flags, schema], prompt.text, left, trace, model, undefined);
         break;
       } catch (e) {
         if (!(e instanceof Failed && e.cause === 'refused' && attempt === 1)) throw e;
@@ -377,12 +411,12 @@ export class ClaudeBrain implements Brain {
     return { ...urgent[0]!, perVenue: urgent };
   }
 
-  /** The child's arguments, without the schema's text. With lookups, the two read-only tools replace the empty tool list. */
-  private flagsFor(mode: Mode, model: string, lookups: boolean): string[] {
+  /** The child's arguments, without the schema's text. With a grant, its read-only tools replace the empty tool list. */
+  private flagsFor(mode: Mode, model: string, lookups: LookupGrant | undefined): string[] {
     return [
       '-p',
       '--safe-mode',
-      ...(lookups ? lookupFlags() : ['--tools', '']),
+      ...(lookups ? lookupFlags(lookups) : ['--tools', '']),
       '--strict-mcp-config',
       '--setting-sources',
       '',
@@ -449,7 +483,7 @@ export class ClaudeBrain implements Brain {
   }
 
   /** Starts the child once and returns its report, or throws the reason it cannot be used. */
-  private async runOnce(args: string[], stdin: string, timeoutMs: number, trace: BrainTrace, wanted: string, lookups: boolean): Promise<StreamReport> {
+  private async runOnce(args: string[], stdin: string, timeoutMs: number, trace: BrainTrace, wanted: string, lookups: LookupGrant | undefined): Promise<StreamReport> {
     const dir = mkdtempSync(join(tmpdir(), 'stakeout-brain-'));
     try {
       const cwd = join(dir, 'cwd');
@@ -494,7 +528,7 @@ export class ClaudeBrain implements Brain {
       if (lookups) {
         // The try with lookups: web fetch and web search and nothing else, every fetch inside the allowed
         // hosts or refused, no more lookups than the limit, one answer.
-        const fault = lookupFault(report);
+        const fault = lookupFault(report, lookups);
         if (fault) throw new Failed('tools-present', fault);
       } else {
         const extraTools = report.init.tools.filter((t) => t !== ANSWER_TOOL);
