@@ -289,6 +289,7 @@ export class History {
       }
       // A pool account's balance of one token, from the hourly balance snapshots.
       const rel = /^\/accounts\/(0\.0\.\d+)\/tokens$/.exec(p);
+      if (rel && POOLS.includes(rel[1]!) && !u.searchParams.has('token.id')) return this.poolTokens(rel[1]!, u, t);
       if (rel && POOLS.includes(rel[1]!) && u.searchParams.get('token.id')) {
         const token = u.searchParams.get('token.id')!;
         const snap = asOf(this.balances.get(rel[1]!), t);
@@ -490,6 +491,29 @@ export class History {
     }
     const next = page.length === limit ? nextLink(u, page[page.length - 1]!, logs) : null;
     return { status: 200, text: JSON.stringify({ [logs ? 'logs' : 'transactions']: page, links: { next } }) };
+  }
+
+  /**
+   * A pool account's whole token list (`/accounts/<pool>/tokens` without `token.id`), built like its one-token
+   * rows: each held row (read on the fetch day) with the balance of the hourly snapshot, in the node's order by
+   * token id. A token in the snapshot with no held row, or a list longer than one page, is not pinned.
+   */
+  private poolTokens(pool: string, u: URL, t: number): Answer | undefined {
+    if ([...u.searchParams.keys()].some((n) => n !== 'limit') || u.searchParams.getAll('limit').length > 1) return undefined;
+    const limit = parseLimit(u.searchParams.get('limit'));
+    const snap = asOf(this.balances.get(pool), t);
+    if (limit === undefined || !snap) return undefined;
+    const ids = [...snap.tokens.keys()].sort((a, b) => Number(a.split('.')[2]) - Number(b.split('.')[2]));
+    if (ids.length >= limit) return undefined;
+    const rows: string[] = [];
+    for (const id of ids) {
+      const held = this.held.get(heldKey(`${MIRROR}/accounts/${pool}/tokens?token.id=${id}&limit=2`, undefined));
+      const one = held ? /^\{"tokens":\[(\{[^[\]]*\})\],"links":\{"next":null\}\}$/.exec(held.text) : null;
+      if (!one) return undefined;
+      rows.push(one[1]!.replace(/"balance":\d+/, `"balance":${snap.tokens.get(id)}`));
+    }
+    this.heldUsed.add('the pool accounts\' freeze and KYC states (read on the fetch day)');
+    return { status: 200, text: `{"tokens":[${rows.join(',')}],"links":{"next":null}}` };
   }
 }
 

@@ -178,3 +178,24 @@ describe('the stand-in pages a contract\'s logs as the mirror node does', () => 
     expect(body(h, `${LOGS}?timestamp=gte:1000.000000000&timestamp=lte:1500.000000000&order=asc`).logs).toHaveLength(25);
   });
 });
+
+describe('the stand-in\'s whole token list of a pool account', () => {
+  const rel = (token: string, decimals: number, freeze: string) =>
+    JSON.stringify({ url: `${M}/accounts/${POOL}/tokens?token.id=${token}&limit=2`, at: 1, status: 200, text: `{"tokens":[{"automatic_association":false,"balance":1,"created_timestamp":"1700239142.411483004","decimals":${decimals},"token_id":"${token}","freeze_status":"${freeze}","kyc_status":"NOT_APPLICABLE"}],"links":{"next":null}}` });
+  const snap = (at: number, whbar: string, usdc: string) =>
+    JSON.stringify({ url: `${M}/balances?account.id=${POOL}&timestamp=lte:${at}.000000000`, at, status: 200, text: `{"timestamp":"${at - 600}.000000001","balances":[{"account":"${POOL}","balance":9,"tokens":[{"token_id":"0.0.1456986","balance":${whbar}},{"token_id":"0.0.456858","balance":${usdc}}]}],"links":{"next":null}}` });
+
+  it('answers as the node does: every relationship in token order, with the balance of the hour, exact past 2^53', async () => {
+    const h = withLogs([], { held: [rel('0.0.456858', 6, 'UNFROZEN'), rel('0.0.1456986', 8, 'NOT_APPLICABLE')].join('\n'), balances: [snap(1000, '4295544228767001', '790399476223'), snap(4600, '9007199254740993', '790399476225')].join('\n') });
+    const text = get(h, `${M}/accounts/${POOL}/tokens?limit=100`, 1200)!.text;
+    expect(text).toBe('{"tokens":[{"automatic_association":false,"balance":790399476223,"created_timestamp":"1700239142.411483004","decimals":6,"token_id":"0.0.456858","freeze_status":"UNFROZEN","kyc_status":"NOT_APPLICABLE"},{"automatic_association":false,"balance":4295544228767001,"created_timestamp":"1700239142.411483004","decimals":8,"token_id":"0.0.1456986","freeze_status":"NOT_APPLICABLE","kyc_status":"NOT_APPLICABLE"}],"links":{"next":null}}');
+    const rels = await mirrorAt(h, 4700).accountTokens(POOL, 0);
+    expect(rels.map((r) => [r.token_id, r.balance])).toEqual([['0.0.456858', 790399476225], ['0.0.1456986', 9007199254740993n]]);
+  });
+
+  it('refuses a list it cannot build whole', () => {
+    const h = withLogs([], { held: rel('0.0.456858', 6, 'UNFROZEN'), balances: snap(1000, '5', '6') });
+    expect(get(h, `${M}/accounts/${POOL}/tokens?limit=100`, 1200)).toBeUndefined(); // no held row for WHBAR
+    expect(get(h, `${M}/accounts/${POOL}/tokens?limit=100`, 999)).toBeUndefined(); // no snapshot yet
+  });
+});
