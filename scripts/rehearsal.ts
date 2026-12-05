@@ -364,7 +364,7 @@ async function round(stepName: string): Promise<RoundReport> {
 const saidCall = (report: RoundReport, word: string): boolean => report.said.some((m) => m.type === 'call' && m.call.word === word);
 
 try {
-  // ---------- 0. the owner's fingerprint of the policy: without it the agent only watches ----------
+  // ---------- 0. the owner's fingerprint of the policy: without it the agent enters nothing ----------
   await step('policy', async () => {
     const state = await readGovernance(parts.log!, parts.roles!, parts.challengePeriodMs);
     if (state.policy?.hash === parts.policy.hash) return;

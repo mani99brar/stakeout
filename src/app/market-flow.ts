@@ -47,6 +47,12 @@ export class MarketFlow {
       a.note('stopping: no question is published and no market is opened');
       return;
     }
+    // Opening a market puts the reward into the contract: it is money going in, and waits like an entry.
+    const bar = a.entryBar();
+    if (bar) {
+      await withoutMarket(`No question was opened (${bar}); half comes out on the doubt alone.`);
+      return;
+    }
     if (!a.has('market') || !parts.market) {
       await withoutMarket('No market is switched on here, so no question was opened; half comes out on the doubt alone.');
       return;

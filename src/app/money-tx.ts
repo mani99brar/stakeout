@@ -8,6 +8,7 @@
 /** One transaction as the mirror node's /api/v1/transactions lists it. Only the fields read here. */
 export interface MirrorTxRow {
   transaction_id?: string;
+  consensus_timestamp?: string;
   name?: string;
   result?: string;
   node?: string | null;
