@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname } from 'node:path';
 import type { SteadyGrade } from '../profile/steady.js';
 import type { CandidateRecord, LogRef, Signal } from '../types.js';
+import type { ActivityTally } from '../watch/activity.js';
 
 export interface LocalState {
   // The loss stop's measure: the book's dollar value when the leash now in force was armed.
@@ -77,6 +78,8 @@ export interface WatchBaselines {
   pools?: Record<string, { at: string; reserve0: string; reserve1: string; liquidity: string; sqrtPriceX96: string }>;
   // venue id -> its price at the last look: a pool's sqrtPriceX96 as a decimal string, and each token's dollar price
   prices?: Record<string, { at: string; sqrtPriceX96?: string; priceUsd: Record<string, number> }>;
+  // pool account -> the swap-activity watcher's tally of its last hour, one line a minute
+  activity?: Record<string, ActivityTally>;
 }
 
 /** The baselines a dry run keeps between runs, in a file of their own. A file that cannot be read starts afresh. */

@@ -55,7 +55,7 @@ import { SaucerV2Adapter } from '../venues/saucer-v2-adapter.js';
 import { TokenHoldingAdapter } from '../venues/token-holding-adapter.js';
 import type { PoolQuote } from '../rules/sale.js';
 import { TxFailed, VenueRefused } from '../venues/ports.js';
-import { allWatchers, nextWindow, runWatchers, SeenSignals, type OwnMove, type PoolLookMemory, type PriceMemory, type SupplyMemory, type WatchTarget } from '../watch/index.js';
+import { allWatchers, nextWindow, runWatchers, SeenSignals, type ActivityMemory, type OwnMove, type PoolLookMemory, type PriceMemory, type SupplyMemory, type WatchTarget } from '../watch/index.js';
 import { isDollarToken } from '../watch/registry.js';
 import { answerNote, answerRecords, answersFile, appendAnswers } from './answers.js';
 import { drillProfile, loadDrill, unwaivedBlocking, type Drill } from './drill.js';
@@ -436,6 +436,7 @@ export class Agent {
           return state && watched ? [{ venue, state }] : [];
         }),
         priceMemory: this.priceMemory(),
+        activityMemory: this.activityMemory(),
       });
       if (this.baselineGap) {
         this.note(`the watchers that compare two looks (supply, pool liquidity, price) have no earlier look on record (${this.baselineGap}): this look only sets their baselines, so a change while the agent was stopped cannot show`);
@@ -539,6 +540,21 @@ export class Agent {
           return { at: l.at, reserve0: BigInt(l.reserve0), reserve1: BigInt(l.reserve1), liquidity: BigInt(l.liquidity), sqrtPriceX96: BigInt(l.sqrtPriceX96) };
         }),
       set: (pool, l) => void (pools()[pool] = { at: l.at, reserve0: String(l.reserve0), reserve1: String(l.reserve1), liquidity: String(l.liquidity), sqrtPriceX96: String(l.sqrtPriceX96) }),
+    };
+  }
+
+  /** The swap-activity watcher's tally of each pool's last hour, kept in the state on disk like the other baselines. */
+  private activityMemory(): ActivityMemory {
+    const activity = (): NonNullable<WatchBaselines['activity']> => ((this.state.baselines ??= {}).activity ??= {});
+    return {
+      get: (pool) =>
+        this.stored(activity(), pool, 'swap activity', () => {
+          const t = activity()[pool]!;
+          if (typeof t.lastTs !== 'string' || typeof t.lastIndex !== 'number' || typeof t.minutes !== 'object' || t.minutes === null) throw new Error('not a tally');
+          for (const m of Object.values(t.minutes)) for (const v of [m.g0, m.g1, m.s0, m.s1]) BigInt(v); // a line that is not numbers throws here
+          return structuredClone(t);
+        }),
+      set: (pool, t) => void (activity()[pool] = structuredClone(t)),
     };
   }
 
