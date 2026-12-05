@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerKey } from '../../scripts/sim/answers.js';
+import { answerKey, modelCostUsd } from '../../scripts/sim/answers.js';
 
 const req = (dir: string, fence: string, extra = '') => ({
   cwd: `${dir}/cwd`,
@@ -13,5 +13,25 @@ describe('the recorded answer key', () => {
   });
   it('changes with the question itself', () => {
     expect(answerKey(req('/tmp/x', 'a'.repeat(24)))).not.toBe(answerKey(req('/tmp/x', 'a'.repeat(24), ',"b":2')));
+  });
+});
+
+describe('the model\'s cost in a replay', () => {
+  // As the agent writes them (src/app/answers.ts): one record per venue shown, each with the whole call's cost.
+  const rec = (at: string, check: 'quick' | 'deep', venueId: string, costUsd: number) => ({ at, check, model: 'claude-opus-5-5', venueId, seconds: 31.4, attempts: 1, costUsd });
+  const venues = ['hedera:saucerswap-v2:0.0.3964804', 'hedera:saucerswap-v2:0.0.10418141'];
+
+  it('counts a call shown two venues once, as the live books do', () => {
+    expect(modelCostUsd(venues.map((v) => rec('2026-11-26T00:15:00.000Z', 'quick', v, 0.12)))).toBeCloseTo(0.12, 10);
+  });
+
+  it('counts a quick check and the deep review of one round, and calls of two rounds, each once', () => {
+    const records = [
+      ...venues.map((v) => rec('2026-11-26T00:15:00.000Z', 'quick', v, 0.1)),
+      ...venues.map((v) => rec('2026-11-26T00:15:00.000Z', 'deep', v, 0.4)),
+      ...venues.map((v) => rec('2026-11-26T00:20:00.000Z', 'quick', v, 0.1)),
+    ];
+    expect(modelCostUsd(records)).toBeCloseTo(0.6, 10);
+    expect(modelCostUsd([])).toBe(0);
   });
 });

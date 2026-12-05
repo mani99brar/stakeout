@@ -26,7 +26,7 @@ import type { Call } from '../src/types.js';
 import { Http } from '../src/watch/http.js';
 import { FakeHedera } from '../test/log/fake-hedera.js';
 import { FakeWorld } from '../test/venues/fakes.js';
-import { AnswerBook, type ModelMode } from './sim/answers.js';
+import { AnswerBook, modelCostUsd, type ModelMode } from './sim/answers.js';
 import { writeChart } from './sim/chart.js';
 import { History, POOLS, USDT0 } from './sim/history.js';
 
@@ -262,7 +262,7 @@ for (let t = FROM; t < TO && reports.length < maxRounds; t += STEP) {
   const before = readAnswerRecords().length;
   const report = await agent.round();
   reports.push(report);
-  for (const r of readAnswerRecords().slice(before)) modelUsd += r.costUsd ?? 0;
+  modelUsd += modelCostUsd(readAnswerRecords().slice(before));
   if (answers.missing) {
     stoppedAt = now().toISOString();
     stopWhy = `no recorded model answer for a question at ${stoppedAt}: record it first (--model record)`;

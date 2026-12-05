@@ -24,6 +24,20 @@ export function answerKey(req: { args: string[]; stdin: string; cwd: string }): 
   return createHash('sha256').update(JSON.stringify({ args: req.args.map(scrub), stdin: scrub(req.stdin) })).digest('hex');
 }
 
+/**
+ * What the model cost over a set of the agent's answer records, each call counted once. The agent writes one
+ * record per venue it showed the model, and every one of them carries the whole call's cost (src/app/answers.ts);
+ * the live books count each call once (bookModelCall in src/app/upkeep.ts). The records of one call share the
+ * round's time, the check (a round has at most one quick check and one deep review) and the call's own figures.
+ */
+export function modelCostUsd(records: { at: string; check: string; model: string; seconds: number; attempts: number; costUsd?: number }[]): number {
+  const calls = new Map<string, number>();
+  for (const r of records) calls.set(JSON.stringify([r.at, r.check, r.model, r.seconds, r.attempts, r.costUsd ?? 0]), r.costUsd ?? 0);
+  let usd = 0;
+  for (const c of calls.values()) usd += c;
+  return usd;
+}
+
 export class AnswerBook {
   private readonly answers = new Map<string, RunResult>();
   missing: string | null = null;
