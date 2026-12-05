@@ -1,7 +1,7 @@
 # Design decisions
 
-The product, each mechanism and every limit below were decided by the owner in design sessions on 3 and 4
-December 2026, held as question-and-answer rounds. His answers are quoted as he gave them. This file is the
+The product, each mechanism and every limit below were decided by the owner in design sessions on 3, 4 and
+5 December 2026, held as question-and-answer rounds. His answers are quoted as he gave them. This file is the
 design record the code is built from.
 
 | Topic | The owner's decision |
@@ -35,3 +35,12 @@ design record the code is built from.
 | What must be live | "Positions and the leash, The x402 risk reads, The market for unsure decisions, The heir" |
 | Capital | $2,000, then $5,000 |
 | The agent's thinking | Runs on the owner's Claude plan through `claude -p` |
+| Where the leash is enforced (5 Dec) | "option A is good for now and the idea being it moves to onchain enforcement": for the hackathon the agent's own code checks the leash and the bond sits at Kleros; an on-chain vault that holds the money comes next |
+| How the leash grows (5 Dec) | "lets think of the leash will work and progress how much more pwoer the agent will get in future based on the results"; picked fixed tiers, published in advance |
+| What earns the next tier (5 Dec) | Picked "A mix of all three": the agent beats just holding, is net positive, and has a clean record (no cut, broken promise or costly false alarm) over the window. Net positive counts pool fees minus network fees and losses: "yeah makes sense for this , with the model's cost reported beside it" (the model runs on the owner's plan and is not billed per call) |
+| The tiers (5 Dec) | $500, $1,000, $2,500, $5,000, then doubling at each step; scaled down on testnet: "yeah the lash also sounds good to me" |
+| What a tier unlocks (5 Dec) | "Riskier venues, Holding tokens, Other chains, Data and approvals, hiriing other x402 agents and more it should not be limited" |
+| After a cut (5 Dec) | Picked "Drop a tier by itself": a cut drops the agent one tier, with no re-arm needed, and it earns the step back. This replaces two draft lines of POLICY.md: the loss stop "stays out until the owner re-arms" and a guilty ruling "drops to exit-only until the owner re-arms it" |
+| How long a record must hold (5 Dec) | Picked "Short, for the demo" |
+| A ceiling on the tiers (5 Dec) | "Nah the challenge flow is good and ideally everything is backed by Kleros": no ceiling; each step is the agent's request, its challenge period and Kleros if disputed |
+| What is built before the deadline (5 Dec) | Picked the docs and a record gate: the agent asks for the next tier only when its record meets the bar |

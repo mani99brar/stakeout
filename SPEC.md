@@ -37,6 +37,13 @@ module checks every action against the latest signed leash and refuses anything 
 ruling or the owner's order puts the agent in exit-only mode: every placement is left, whatever the cause,
 and nothing goes in until the owner re-arms.
 
+The leash is enforced off-chain, by the agent's own code. The money sits in the agent's own Hedera account
+under one key, and the agent obeys the leash, the owner's orders and the court's rulings because its code
+reads them from the log. What is on chain is the record: every call, the books and the leash are public, and
+a broken promise costs the agent its bond at Kleros. Moving the leash on chain is the next step: a vault
+contract that holds the money, lets the agent call only the venues the leash allows, sends every output back
+to itself, and takes the owner's orders and the court's rulings directly (owner, 5 December 2026).
+
 ## Plain rules (labelled as rules, never as AI)
 
 - Price leaves the position's range: pull.

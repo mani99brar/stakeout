@@ -6,7 +6,8 @@ An AI security agent that keeps its own money in the venues it grades.
   tokens it can buy and hold (`hedera:token:<id>`).
 - It says STAY, PARTIAL, LEAVE or RE-ENTER on Hedera's public log **before** its money moves. The model gives
   the word; code sizes and sends the move.
-- Its owner sets a leash on that log: which venues it may enter and how much each risk grade may hold.
+- Its owner sets a leash on that log: which venues it may enter and how much each risk grade may hold. Today
+  the agent's own code enforces it; moving it on chain is next ([SPEC.md](SPEC.md), "The leash").
 - It sells the same risk read to other agents for cents over x402, and publishes its books.
 - If its words and its money ever disagree, anyone can take it to a Kleros court.
 
