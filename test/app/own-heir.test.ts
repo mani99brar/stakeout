@@ -205,6 +205,86 @@ describe('the agent drafts its own heir', () => {
     expect(h.lines.slice(from).filter((l) => l.includes('order to draft'))).toEqual([]);
   });
 
+  it("gives the order's note to the writer as the owner's direction, and says in the draft's meta and message what it answers", async () => {
+    let h!: Harness;
+    const w = writer(() => h);
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
+    const first = await h.round();
+    await seedCalls(h, first.at, ['LEAVE']);
+    h.advance(HOUR);
+    await hourOn(h);
+
+    const note = 'Weigh liquidity leaving a pool before price.';
+    const order = await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note, at: h.now().toISOString() });
+    h.advance(1000);
+    const notes = await hourOn(h);
+    expect(w.asked).toHaveLength(1);
+    expect(w.asked[0]!.prompt).toContain(`<owner-direction>\n${note}\n</owner-direction>`);
+    expect(w.asked[0]!.prompt).toContain(`from public log message #${order.sequenceNumber}:`);
+    expect(w.asked[0]!.system).toContain('<owner-direction>');
+    expect(notes.some((n) => n.includes(`message #${order.sequenceNumber}; its note goes to the writer as the owner's direction`))).toBe(true);
+
+    const answers = `Drafted on the owner's order, message #${order.sequenceNumber}, with the owner's direction: "${note}".`;
+    const [draft] = await drafts(h);
+    expect(draft!.order).toBe(order.sequenceNumber);
+    expect(draft!.why).toBe(`${answers} Exits on quiet signals cost fees; a wider unsure band asks a market before leaving.`);
+    const store = new BrainStore(h.parts.brainsDir);
+    expect(store.get(draft!.hash).meta.note).toBe(draft!.why);
+    // The direction changes nothing about how the draft takes over: it is on trial, not live.
+    expect(store.activeHash()).toBe(draft!.parentHash);
+    expect(h.agent.heir.phase).toBe('ghost');
+  });
+
+  it('uses the latest of several pending orders, says how many were folded, and passes no direction for a blank note', async () => {
+    let h!: Harness;
+    const w = writer(() => h);
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
+    const first = await h.round();
+    await seedCalls(h, first.at, ['LEAVE']);
+    h.advance(HOUR);
+    await hourOn(h);
+
+    for (const note of ['first thought: widen the band', 'second thought: narrow it']) {
+      await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note, at: h.now().toISOString() });
+      h.advance(1000);
+    }
+    const last = await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: 'Wait longer before going back in.', at: h.now().toISOString() });
+    h.advance(1000);
+    await hourOn(h);
+    expect(w.asked).toHaveLength(1);
+    expect(w.asked[0]!.prompt).toContain('<owner-direction>\nWait longer before going back in.\n</owner-direction>');
+    expect(w.asked[0]!.prompt).not.toContain('thought');
+    const [draft] = await drafts(h);
+    expect(draft!.order).toBe(last.sequenceNumber);
+    expect(draft!.why).toContain(`message #${last.sequenceNumber} (the latest of 3 pending orders; the 2 earlier folded into it, their notes not used)`);
+    expect(h.agent.state.ownDrafts?.ordersThrough).toBe(last.sequenceNumber);
+    for (let i = 0; i < 2; i++) await hourOn(h);
+    expect(w.asked).toHaveLength(1); // the folded orders are spent with it
+  });
+
+  it('drafts on an order with a blank note as it did before there were directions', async () => {
+    let h!: Harness;
+    const w = writer(() => h);
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
+    const first = await h.round();
+    await seedCalls(h, first.at, ['LEAVE']);
+    h.advance(HOUR);
+    await hourOn(h);
+    const order = await h.ownerLog.publish({ v: 1, type: 'approval', what: 'draft-heir', note: ' ', at: h.now().toISOString() });
+    h.advance(1000);
+    const notes = await hourOn(h);
+    expect(w.asked).toHaveLength(1);
+    expect(w.asked[0]!.prompt).not.toContain('owner-direction');
+    expect(w.asked[0]!.system).not.toContain('owner-direction');
+    expect(notes.some((n) => n.includes('its note is blank, so no direction'))).toBe(true);
+    const [draft] = await drafts(h);
+    expect(draft).toMatchObject({ order: order.sequenceNumber, why: 'Exits on quiet signals cost fees; a wider unsure band asks a market before leaving.' });
+    expect(new BrainStore(h.parts.brainsDir).get(draft!.hash).meta.note).toBe(draft!.why);
+  });
+
   it('refuses an order when none of the live version’s calls is scored, says why, and does not apply it later', async () => {
     let h!: Harness;
     const w = writer(() => h);

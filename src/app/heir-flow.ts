@@ -5,7 +5,8 @@
 // The agent also drafts its own heir. At the hourly pass, once a day at most, when enough of the live
 // version's calls are scored and some were wrong, it asks the writer for a candidate from that record, keeps
 // it, and says so on the public log; the next step then starts its ghost run. The owner's public order
-// `draft-heir` asks for a draft at once, without the day's wait or the count.
+// `draft-heir` asks for a draft at once, without the day's wait or the count, and its note is the owner's
+// direction for that draft: the writer is shown it and must try it.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +19,7 @@ import { HeirCycle } from '../heir/cycle.js';
 import { type BuiltRecord, buildTrackRecord, recordCounts, takenOut } from '../heir/record.js';
 import { BrainStore, type StoredVersion } from '../heir/store.js';
 import { changedParts } from '../heir/version.js';
-import { writeCandidate } from '../heir/writer.js';
+import { type OwnerDirection, writeCandidate } from '../heir/writer.js';
 import { proposalStanding } from '../log/governance.js';
 import { bookFromPositions, bookValueUsd, ghostLine, type SeriesPoint, type TokenTable } from '../score/index.js';
 import type { Decision, DecisionInput, CandidateRecord, PositionState, ProposalState } from '../types.js';
@@ -127,9 +128,10 @@ export class HeirFlow {
     const { parts, state } = this.agent;
     const d = (state.ownDrafts ??= { since: s.at });
 
-    // The owner's orders since the agent began keeping drafts, not yet applied. Several count as one. They are
-    // marked applied on disk before anything else is done, so each causes at most one draft, across a restart;
-    // an order that cannot be acted on now is answered with the reason and not kept for later.
+    // The owner's orders since the agent began keeping drafts, not yet applied. Several count as one: the latest
+    // is the one answered and its note the direction; the earlier are folded into it. They are marked applied on
+    // disk before anything else is done, so each causes at most one draft, across a restart; an order that
+    // cannot be acted on now is answered with the reason and not kept for later.
     const orders = (s.gov?.ownerNotes ?? []).filter(
       (n) => n.what === 'draft-heir' && n.ref.sequenceNumber > (d.ordersThrough ?? 0) && Date.parse(n.ref.consensusAt) >= Date.parse(d.since),
     );
@@ -155,7 +157,7 @@ export class HeirFlow {
       if (built.record.outcomes.length === 0) {
         return refuse(`none of the live version's calls is scored yet (${built.pending.length} waiting for their time, ${built.leftOut.length} left out)`);
       }
-      await this.draft(s, store, live, built, order.ref.sequenceNumber);
+      await this.draft(s, store, live, built, { order: order.ref.sequenceNumber, note: order.note, folded: orders.length - 1 });
       return;
     }
 
@@ -197,7 +199,10 @@ export class HeirFlow {
   }
 
   /** Asks the writer once. The attempt is on disk before the model is asked: it is never retried on the same record. */
-  private async draft(s: Situation, store: BrainStore, live: StoredVersion, built: BuiltRecord, order?: number): Promise<void> {
+  private async draft(s: Situation, store: BrainStore, live: StoredVersion, built: BuiltRecord, ordered?: OwnerDirection): Promise<void> {
+    const order = ordered?.order;
+    const folded = ordered?.folded ?? 0;
+    const directed = ordered !== undefined && ordered.note.trim().length > 0;
     const { agent } = this;
     const { parts, state } = agent;
     const d = state.ownDrafts!;
@@ -208,7 +213,12 @@ export class HeirFlow {
     const counts = recordCounts(built);
     agent.note(
       `heir: drafting the next version from ${counts.scored} scored call(s): ${counts.misses} miss(es), ${counts.falseAlarms} false alarm(s), ${counts.leftOut} left out` +
-        (order !== undefined ? ` (the owner's order, message #${order})` : ''),
+        (order !== undefined
+          ? ` (the owner's order, message #${order}` +
+            (folded > 0 ? `, the latest of ${folded + 1} pending; the ${folded} earlier folded into it` : '') +
+            (directed ? '; its note goes to the writer as the owner\'s direction' : '; its note is blank, so no direction') +
+            ')'
+          : ''),
     );
     const ask = parts.heirAsk ?? writerAsk(parts);
     let answer: ClaudeAnswer | undefined;
@@ -217,6 +227,7 @@ export class HeirFlow {
       parent: live,
       record: built.record,
       policy: parts.policy.text,
+      ...(ordered && directed ? { direction: ordered } : {}),
       writerModel: live.model,
       store,
       now: parts.now,
@@ -234,7 +245,9 @@ export class HeirFlow {
       // On disk before anything else can fail, so a kept draft is never tried before its message is public.
       const hash = result.stored!.hash;
       d.last = { at: s.at, ok: true, why: result.why.slice(0, 1000), hash };
-      d.unannounced = { hash, why: result.why, record: counts, changed: result.changed, ...(order !== undefined ? { order } : {}) };
+      // The public message opens with the order and direction the draft answers, as its meta does.
+      const why = result.answers ? `${result.answers} ${result.why}` : result.why;
+      d.unannounced = { hash, why, record: counts, changed: result.changed, ...(order !== undefined ? { order } : {}) };
       agent.save();
     }
     if (answer) {
@@ -252,7 +265,7 @@ export class HeirFlow {
       return;
     }
     const hash = result.stored.hash;
-    agent.note(`heir: kept the draft ${hash.slice(0, 12)} (${result.changed.join(', ')} changed): ${result.why}`);
+    agent.note(`heir: kept the draft ${hash.slice(0, 12)} (${result.changed.join(', ')} changed)${directed ? `, written to the owner's direction in message #${order}` : ''}: ${result.why}`);
     await this.announce(s);
   }
 

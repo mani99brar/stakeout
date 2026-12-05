@@ -17,9 +17,12 @@
 //   owner-order.ts end-ghost-run <run id> <note>   ends an heir's ghost run early
 //   owner-order.ts draft-heir <note>         asks the agent to draft the next version of its judgement at its
 //                                            next hourly pass, without the day's wait or the count of scored
-//                                            calls. Each order is applied once; with no scored call of the live
-//                                            version it is refused with a note. The draft only goes on trial:
-//                                            it takes the seat only through the public handover
+//                                            calls. The note is your direction for the draft: the writer is
+//                                            shown it (its first 1000 characters) and must try it, inside the
+//                                            policy, the leash and the four words. Of several pending orders
+//                                            the latest is used. Each order is applied once; with no scored
+//                                            call of the live version it is refused with a note. The draft only
+//                                            goes on trial: it takes the seat only through the public handover
 //   owner-order.ts state                     prints what is in force and signs nothing
 //
 //   STAKEOUT_NETWORK=mainnet STAKEOUT_CONFIRM_MAINNET=yes STAKEOUT_KEYRING_SERVICE=<service> \
