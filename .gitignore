@@ -8,3 +8,7 @@ data/
 contracts/out/
 contracts/cache/
 contracts/broadcast/
+
+# The wash-volume simulation's own records: made locally, never committed.
+sims/wash-volume/answer-key/
+sims/wash-volume/deployments.json
