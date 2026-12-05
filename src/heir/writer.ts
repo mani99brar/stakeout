@@ -6,8 +6,10 @@
 // When the owner ordered the draft, the order's note is the owner's direction: the writer is shown it and must
 // try it, also when every scored call was right. The agent still writes the draft, and the ghost run and the
 // challenge still decide.
-import type { Call, Evidence } from '../types.js';
-import { type AskClaude, askClaude } from './claude.js';
+import { lookupNotice } from '../brain/lookups.js';
+import { writerLookupBudgetMs } from '../brain/settings.js';
+import type { Call, Evidence, Lookup } from '../types.js';
+import { type AskClaude, askClaude, ClaudeError } from './claude.js';
 import type { BrainStore, StoredVersion } from './store.js';
 import {
   type BrainVersion,
@@ -86,7 +88,14 @@ export function directionLine(direction: OwnerDirection): string {
   );
 }
 
-export type WriteResult =
+/**
+ * `lookups`: what the writer looked up before the draft that stands; empty when it looked up nothing or the
+ * draft came from the call without lookups. `lookupProblem`: why the call with lookups was dropped and the
+ * writer asked again without them; `droppedLookups` is what that dropped call had looked up, and
+ * `droppedCall` what the tool said it cost (absent when the call printed no result, as one stopped for
+ * running late does).
+ */
+export type WriteResult = { lookups: Lookup[]; lookupProblem?: string; droppedLookups?: Lookup[]; droppedCall?: { costUsd: number; durationMs: number; models: string[] } } & (
   | {
       ok: true;
       candidate: BrainVersion;
@@ -96,7 +105,8 @@ export type WriteResult =
       answers?: string; // which order and direction the draft answers, when the owner gave one
       models: string[];
     }
-  | { ok: false; dropped: string[] };
+  | { ok: false; dropped: string[] }
+);
 
 export interface WriteOptions {
   parent: BrainVersion; // the live version
@@ -111,6 +121,11 @@ export interface WriteOptions {
   timeoutMs?: number;
   maxOutcomes?: number; // the most calls shown to the writer; default 200
   configDir?: string;
+  /**
+   * Lets the writer look things up, read-only (web fetch on the allowed hosts, web search), in one first
+   * call. If that call fails, the writer is asked once more without tools, inside the same time limit.
+   */
+  lookups?: boolean;
 }
 
 const NUMBER = { type: 'number' } as const;
@@ -213,7 +228,7 @@ export function pickOutcomes(record: TrackRecord, max: number): { shown: CallOut
 }
 
 /** The prompt sent to the writer. Exported so a test, or a reader, can see exactly what it is told. */
-export function writerPrompt(opts: Pick<WriteOptions, 'parent' | 'record' | 'policy' | 'maxOutcomes' | 'direction'>): string {
+export function writerPrompt(opts: Pick<WriteOptions, 'parent' | 'record' | 'policy' | 'maxOutcomes' | 'direction' | 'lookups'>): string {
   const { parent, record, policy } = opts;
   const direction = directionOf(opts);
   const { shown, leftOut } = pickOutcomes(record, opts.maxOutcomes ?? 200);
@@ -255,6 +270,15 @@ export function writerPrompt(opts: Pick<WriteOptions, 'parent' | 'record' | 'pol
     '  sentences on what you changed and which calls led you to it.',
     '',
     ...(direction ? directionBlock(direction, misses + falseAlarms === 0) : []),
+    ...(opts.lookups
+      ? [
+          'Looking things up:',
+          lookupNotice('to check what really happened in a call of the record: what a venue or a token did afterwards, whether a notice was real'),
+          '- What you look up may shape how you word the template. It never goes into the template: no address, no',
+          '  name of a venue, no quoted page.',
+          '',
+        ]
+      : []),
     '<policy>',
     policy,
     '</policy>',
@@ -283,37 +307,50 @@ export async function writeCandidate(opts: WriteOptions): Promise<WriteResult> {
   const { parent, record } = opts;
   const direction = directionOf(opts);
   if (!direction && !record.outcomes.some((o) => o.result !== 'right')) {
-    return { ok: false, dropped: ['the record holds no miss and no false alarm, so there is nothing to learn from'] };
+    return { ok: false, lookups: [], dropped: ['the record holds no miss and no false alarm, so there is nothing to learn from'] };
   }
 
-  let reply: Awaited<ReturnType<AskClaude>>;
-  try {
-    reply = await (opts.ask ?? askClaude)({
-      prompt: writerPrompt(opts),
-      schema: WRITER_SCHEMA,
-      model: opts.writerModel,
-      system: direction ? WRITER_SYSTEM + DIRECTION_SYSTEM : WRITER_SYSTEM,
-      effort: opts.effort ?? 'high',
-      timeoutMs: opts.timeoutMs ?? 10 * 60_000,
-      configDir: opts.configDir,
-    });
-  } catch (err) {
-    return { ok: false, dropped: [`the writer gave no usable reply: ${err instanceof Error ? err.message : String(err)}`] };
+  const ask = opts.ask ?? askClaude;
+  const totalMs = opts.timeoutMs ?? 10 * 60_000;
+  const started = Date.now();
+  const common = { schema: WRITER_SCHEMA, model: opts.writerModel, system: direction ? WRITER_SYSTEM + DIRECTION_SYSTEM : WRITER_SYSTEM, effort: opts.effort ?? 'high', configDir: opts.configDir } as const;
+  let reply: Awaited<ReturnType<AskClaude>> | undefined;
+  const looked: Pick<WriteResult, 'lookups' | 'lookupProblem' | 'droppedLookups' | 'droppedCall'> = { lookups: [] };
+  if (opts.lookups) {
+    // One call with lookups, on a part of the time. Whatever goes wrong in it, the writer is asked again
+    // below without tools, as before.
+    try {
+      reply = await ask({ ...common, prompt: writerPrompt(opts), lookups: true, timeoutMs: writerLookupBudgetMs(totalMs) });
+      looked.lookups = reply.lookups ?? [];
+    } catch (err) {
+      looked.lookupProblem = (err instanceof Error ? err.message : String(err)).slice(0, 500);
+      if (err instanceof ClaudeError && err.lookups.length > 0) looked.droppedLookups = err.lookups;
+      // The dropped call was still paid for: its cost goes to the caller, who books it beside the draft's.
+      if (err instanceof ClaudeError && err.spent.costUsd > 0) looked.droppedCall = err.spent;
+    }
+  }
+  if (!reply) {
+    try {
+      const leftMs = Math.max(1000, totalMs - (Date.now() - started));
+      reply = await ask({ ...common, prompt: writerPrompt({ ...opts, lookups: false }), timeoutMs: opts.lookups ? leftMs : totalMs });
+    } catch (err) {
+      return { ok: false, ...looked, dropped: [`the writer gave no usable reply: ${err instanceof Error ? err.message : String(err)}`] };
+    }
   }
 
   const out = reply.output;
   const keys = Object.keys(out).sort().join(',');
   if (keys !== 'promptTemplate,thresholds,why') {
-    return { ok: false, dropped: [`the reply must hold promptTemplate, thresholds and why only (got ${keys || 'nothing'})`] };
+    return { ok: false, ...looked, dropped: [`the reply must hold promptTemplate, thresholds and why only (got ${keys || 'nothing'})`] };
   }
   if (typeof out.why !== 'string' || out.why.trim().length === 0) {
-    return { ok: false, dropped: ['the reply gives no reason for its changes'] };
+    return { ok: false, ...looked, dropped: ['the reply gives no reason for its changes'] };
   }
 
   // The candidate inherits the parent's model: the writer drafts words and numbers, not which model reads them.
   const candidate = { promptTemplate: out.promptTemplate, thresholds: out.thresholds, model: parent.model };
   const checked = validateCandidate(parent, candidate, { allowedModels: [parent.model] });
-  if (!checked.ok) return { ok: false, dropped: checked.why };
+  if (!checked.ok) return { ok: false, ...looked, dropped: checked.why };
 
   const why = out.why.trim();
   // A draft that answers the owner's direction says so in its own record, before the writer's reason.
@@ -324,7 +361,7 @@ export async function writeCandidate(opts: WriteOptions): Promise<WriteResult> {
     // The store keeps one folder per contents and would hand back the old one, with its old record. A draft
     // that repeats a kept version is nothing new to try, and its record would name another order than its message.
     if (opts.store.has(checked.version.hash)) {
-      return { ok: false, dropped: [`the draft is the same as version ${checked.version.hash.slice(0, 12)} already in the store, so there is nothing new to try`] };
+      return { ok: false, ...looked, dropped: [`the draft is the same as version ${checked.version.hash.slice(0, 12)} already in the store, so there is nothing new to try`] };
     }
     try {
       stored = opts.store.putCandidate(
@@ -339,8 +376,8 @@ export async function writeCandidate(opts: WriteOptions): Promise<WriteResult> {
       );
     } catch (err) {
       // A candidate that is not kept does not exist: report it as dropped, like any other failed attempt.
-      return { ok: false, dropped: [`the candidate could not be kept in the store: ${err instanceof Error ? err.message : String(err)}`] };
+      return { ok: false, ...looked, dropped: [`the candidate could not be kept in the store: ${err instanceof Error ? err.message : String(err)}`] };
     }
   }
-  return { ok: true, candidate: checked.version, stored, changed: checked.changed, why, ...(answers ? { answers } : {}), models: reply.models };
+  return { ok: true, ...looked, candidate: checked.version, stored, changed: checked.changed, why, ...(answers ? { answers } : {}), models: reply.models };
 }

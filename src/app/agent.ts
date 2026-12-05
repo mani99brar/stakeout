@@ -19,6 +19,8 @@ import { callSteps, hbarNeeded, hbarSpent, hbarText, leaveSteps, roundTripUsd, t
 import { PlanRefused, planEnter, planEntry, planExit, planFullExit, planStopSales, usdcAmount } from '../actions/plan.js';
 import { allocate, type Allocation } from '../allocator/allocate.js';
 import { brainFromVersion, type BrainDecision, type BrainTrace } from '../brain/claude-brain.js';
+import { lookupWords } from '../brain/lookups.js';
+import { LOOKUPS_MAX } from '../log/schema.js';
 import { type JudgementInput, type PlacementView, venuesInPlay as venuesInPlayOf } from '../brain/prompt.js';
 import { loadActiveJudgement } from '../heir/active.js';
 import { makeGuard } from '../leash/guard.js';
@@ -1432,8 +1434,26 @@ export class Agent {
     this.state.lastModelFine = print.fine;
     // A check that gave the model's own word was shown these signals; one that fell back to the rules was not.
     if (wordsOf(decision).some((d) => d.decidedBy.by === 'model')) this.shown(input.signals);
-    if (this.has('heir')) await this.heir.saw(input, decision, mode);
+    // A candidate on trial is shown the same case, and that is a model call of its own (with lookups, up to
+    // a whole review's time). It is asked only after the live answer has been said and acted on, so that a
+    // trial never holds back an exit. It gets the records and the answer as they are now, before code below
+    // changes a word of them.
+    if (!this.has('heir')) return this.actOn(s, decision, placements, venuesInPlay);
+    let shown = { input, decision };
+    try {
+      shown = structuredClone(shown);
+    } catch {
+      // Records that cannot be copied are shown as they are.
+    }
+    try {
+      await this.actOn(s, decision, placements, venuesInPlay);
+    } finally {
+      await this.heir.saw(shown.input, shown.decision, mode);
+    }
+  }
 
+  /** Says and does what the round's answer asks for: money out first, then the standing calls, then money in. */
+  private async actOn(s: Situation, decision: BrainDecision, placements: PlacementView[], venuesInPlay: Set<string>): Promise<void> {
     const answers = (decision.perVenue ?? [decision]).filter((d) => {
       const usable = d.venueId !== 'none' && venuesInPlay.has(d.venueId);
       if (!usable) this.note(`the model gave no usable answer: ${d.reason}`);
@@ -1548,6 +1568,9 @@ export class Agent {
       policyHash: this.parts.policy.hash,
       leashVersion: s.leash!.version,
       ...(this.report.drill ? { drill: true } : {}),
+      // What the model looked up before this answer goes on the log with it.
+      ...(decision.lookups && decision.lookups.length > 0 ? { lookups: decision.lookups.slice(0, LOOKUPS_MAX) } : {}),
+      ...(decision.lookupsDropped && decision.lookupsDropped.length > 0 ? { lookupsDropped: decision.lookupsDropped.slice(0, LOOKUPS_MAX) } : {}),
     };
   }
 
@@ -2222,7 +2245,8 @@ export function describe(msg: LogMessage): string {
     case 'call': {
       const c = msg.call;
       const by = c.decidedBy.by === 'rule' ? `rule: ${c.decidedBy.rule}` : `model ${c.decidedBy.model}`;
-      return `call #${c.seq}${drill} ${c.word}${c.fractionBps ? ` ${c.fractionBps} bps` : ''} ${c.venueId} (${c.kind}; ${by}): ${c.reason}`;
+      const looked = (c.lookups?.length ? ` [looked up: ${c.lookups.map(lookupWords).join('; ')}]` : '') + (c.lookupsDropped?.length ? ` [looked up, in a try that was dropped: ${c.lookupsDropped.map(lookupWords).join('; ')}]` : '');
+      return `call #${c.seq}${drill} ${c.word}${c.fractionBps ? ` ${c.fractionBps} bps` : ''} ${c.venueId} (${c.kind}; ${by}): ${c.reason}${looked}`;
     }
     case 'receipt':
       return `receipt${drill} for call #${msg.callSeq}: ${msg.action} in ${msg.venueId}, ${msg.txId}`;

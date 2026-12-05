@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SteadyGrade } from '../profile/steady.js';
-import type { CandidateRecord, Leash, LogRef, Signal } from '../types.js';
+import type { CandidateRecord, Leash, LogRef, Lookup, Signal } from '../types.js';
 import type { ActivityTally } from '../watch/activity.js';
 
 /** The mark a send leaves on disk from just before it goes out until it is accounted for. */
@@ -97,7 +97,7 @@ export interface LocalState {
     throughSeq?: number;
     ordersThrough?: number;
     last?: { at: string; ok: boolean; why: string; hash?: string };
-    unannounced?: { hash: string; why: string; record: CandidateRecord; order?: number; changed?: ('prompt' | 'thresholds' | 'model')[] };
+    unannounced?: { hash: string; why: string; record: CandidateRecord; order?: number; changed?: ('prompt' | 'thresholds' | 'model')[]; lookups?: Lookup[]; lookupsDropped?: Lookup[] };
   };
 }
 

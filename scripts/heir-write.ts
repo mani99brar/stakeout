@@ -7,6 +7,8 @@
 // Usage: tsx scripts/heir-write.ts [--model <name>] [--effort low|medium|high]
 import { readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { lookupWords } from '../src/brain/lookups.js';
+import { lookupRoles } from '../src/brain/settings.js';
 import { type ClaudeAnswer, askClaude } from '../src/heir/claude.js';
 import { GENESIS } from '../src/heir/genesis.js';
 import { BrainStore } from '../src/heir/store.js';
@@ -119,6 +121,10 @@ console.log(`record: ${record.outcomes.length} calls, 2 misses, 2 false alarms (
 
 let answer: ClaudeAnswer | undefined;
 const started = Date.now();
+// The writer may look things up, read-only, unless STAKEOUT_LOOKUPS leaves it out (see src/brain/lookups.ts).
+const lookups = lookupRoles(process.env.STAKEOUT_LOOKUPS).writer;
+const bin = process.env.STAKEOUT_CLAUDE_BIN || undefined;
+console.log(`lookups: ${lookups ? 'on (web fetch on the allowed hosts, web search)' : 'off'}`);
 const result = await writeCandidate({
   parent,
   record,
@@ -126,8 +132,13 @@ const result = await writeCandidate({
   writerModel,
   effort,
   store,
-  ask: async (ask) => (answer = await askClaude(ask)),
+  lookups,
+  ask: async (ask) => (answer = await askClaude({ ...ask, ...(bin ? { bin } : {}) })),
 });
+if (result.lookupProblem) console.log(`the call with lookups was dropped and the writer asked again without them: ${result.lookupProblem}`);
+const looked = [...(result.droppedLookups ?? []), ...result.lookups];
+console.log(`lookups made: ${looked.length === 0 ? 'none' : looked.map((l) => `${l.at} ${lookupWords(l)}`).join('; ')}${result.droppedLookups?.length ? ' (in the call that was dropped)' : ''}`);
+if (answer) console.log(`cost the tool reported for the call that answered: $${answer.costUsd.toFixed(4)}`);
 const seconds = ((Date.now() - started) / 1000).toFixed(1);
 
 if (answer) console.log(`the tool answered in ${seconds}s using ${answer.models.join(', ') || 'an unnamed model'}`);

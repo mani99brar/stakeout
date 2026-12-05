@@ -185,7 +185,7 @@ describe('the writer', () => {
     expect(writerPrompt({ ...base, direction: { order: 7, note: 'x' } })).not.toContain('what this draft has to go on');
     const blank = await writeCandidate({ ...base, record: clean, ask, direction: { order: 8, note: ' ' } });
     expect(asked).toHaveLength(1);
-    expect(blank).toEqual({ ok: false, dropped: ['the record holds no miss and no false alarm, so there is nothing to learn from'] });
+    expect(blank).toEqual({ ok: false, lookups: [], dropped: ['the record holds no miss and no false alarm, so there is nothing to learn from'] });
   });
 
   it('drops a draft that repeats a version already in the store, so no record names another order than its message', async () => {
@@ -196,7 +196,7 @@ describe('the writer', () => {
       const first = await writeCandidate({ ...base, ask: reply(goodReply), store, direction: { order: 7, note: 'one' } });
       expect(first.ok).toBe(true);
       const again = await writeCandidate({ ...base, ask: reply(goodReply), store, direction: { order: 9, note: 'other' } });
-      expect(again).toEqual({ ok: false, dropped: [`the draft is the same as version ${candidate.hash.slice(0, 12)} already in the store, so there is nothing new to try`] });
+      expect(again).toEqual({ ok: false, lookups: [], dropped: [`the draft is the same as version ${candidate.hash.slice(0, 12)} already in the store, so there is nothing new to try`] });
       expect(store.get(candidate.hash).meta.note).toContain('message #7');
     } finally {
       rmSync(root, { recursive: true, force: true });
