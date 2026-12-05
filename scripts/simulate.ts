@@ -31,6 +31,7 @@ import { FakeHedera } from '../test/log/fake-hedera.js';
 import { FakeWorld } from '../test/venues/fakes.js';
 import { AnswerBook, modelCostUsd, shownOf, type ModelMode } from './sim/answers.js';
 import { writeChart } from './sim/chart.js';
+import { decisionRows } from './sim/decisions.js';
 import { History, POOLS, USDT0 } from './sim/history.js';
 import { creditFees, PoolBalances, type StandInPool, type StandInPosition } from './sim/stand-in.js';
 
@@ -370,12 +371,8 @@ write('grades.csv', csv([['label', 'at', 'venue', 'grade_acted', 'grade_raw', 'w
 const calls: Call[] = (await log.read('calls')).flatMap((e) => (e.msg.type === 'call' ? [e.msg.call] : []));
 const records = readAnswerRecords();
 write('decisions.csv', csv([
-  ['label', 'at', 'round', 'venue', 'why_asked', 'word', 'fraction_bps', 'kind', 'decided_by', 'model', 'reason', 'input_hash', 'cost_usd'],
-  ...calls.map((c) => {
-    const rec = records.find((r) => r.at === c.at && r.venueId === c.venueId);
-    const by = c.decidedBy as { by: string; rule?: string; model?: string };
-    return [label, c.at, reports.findIndex((r) => r.at === c.at), c.venueId, rec?.asked ?? '', c.word, c.fractionBps ?? '', c.kind, by.by === 'rule' ? `rule:${by.rule}` : by.by, rec?.answeredBy || rec?.model || by.model || '', c.reason, (rec as { inputHash?: string } | undefined)?.inputHash ?? '', rec?.costUsd ?? 0];
-  }),
+  ['label', 'at', 'round', 'venue', 'why_asked', 'word', 'fraction_bps', 'kind', 'decided_by', 'check', 'model', 'reason', 'check_cost_usd', 'round_model_cost_usd'],
+  ...decisionRows(calls, records).map((d) => [label, d.at, reports.findIndex((r) => r.at === d.at), d.venueId, d.asked, d.word, d.fractionBps, d.kind, d.decidedBy, d.check, d.model, d.reason, d.checkCostUsd, d.roundCostUsd]),
 ]));
 
 const moveRows: (string | number)[][] = [];
