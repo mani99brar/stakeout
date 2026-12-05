@@ -297,6 +297,8 @@ On mainnet every extra part is off unless you name it in `STAKEOUT_FEATURES`: `m
 
 - That the process is alive: `data/heartbeat.mainnet.json` is rewritten every round, with the time, what
   was said and what moved. If its time is more than two rounds old, the agent is not running.
+- A line `position NFT <serial> is left alone` in the agent's output: someone else sent a pool position
+  into the agent's account. The agent does not count it, value it or exit it. It is yours to look at.
 - What it would do right now, without touching it: the dry run of section 1, with
   `STAKEOUT_AGENT_ACCOUNT` set so that it reads the real account.
 
@@ -435,6 +437,12 @@ a steady grade, a position opened or closed, room appearing or going, an entry b
 the idle money by steps of the smallest move, a question opened). Otherwise at most once an hour, and
 only if a score or a placed amount moved; and every six hours when nothing at all changed.
 
+A LEAVE or a PARTIAL of the model's that did not go through (refused at the venue or by the network, a
+call that could not be published, fees the account could not pay) is asked for again the next round, at
+most six times for one venue. Each of those is one more model call and one more call on the log. A STAY in
+between does not start the count again; an exit that goes through, or the position reading closed, does.
+After six, the usual times above apply.
+
 One quick check, measured with `scripts/brain-try.ts` on 4 December 2026 on the owner's own login:
 
 | Quick-check model | Seconds | Answer on the canned input |
@@ -463,6 +471,21 @@ Claude plan nothing is billed per call.
   the model is not asked. With money placed it is still asked, and every word but RE-ENTER acts. The loss
   stop and an exit-only order are carried out in both cases; under a hold the loss stop's sale waits for
   `resolved`.
+- Only a pool position the agent brought into its account itself counts as its own: the newest transfer of
+  the position's NFT into the account must have been paid for by the account. A position anyone else sends
+  in is left alone and said in the agent's output. While the mirror node cannot give a position NFT's
+  history, or lists more than 2,000 position NFTs for the account, that pool reads as unreadable: in such a
+  round nothing is entered anywhere, the loss stop is not measured, and a position in that pool cannot be
+  left by the agent. Someone who pays for more than 2,000 positions sent into the account can hold the pool
+  in that state; taking the money out is then your own step with the agent's key.
+- A pool exit is planned from the pool's price read again at that moment, so that a price that moved while
+  the model was thinking does not get the exit refused. If the price cannot be read again, the round's read
+  is used, and the venue may refuse the exit; it is tried again the next round.
+- An entry into the stable pool is valued from the pool's own record of its tokens' decimals. That path has
+  not run on any network. An entry can still be refused after its swap when a cap binds to the cent, and the
+  swapped token then stays in the account as idle money.
+- The price series (`data/series.<network>.jsonl`) only keeps score. A line of it that cannot be read is
+  dropped and the file written again; a failure to keep it does not stop a round.
 - A held token is bought only with money its trading pool takes (HBAR the book holds, or USDC); no swap
   outside the venue prepares an entry.
 - A pool position is never topped up: a second position would not be read. To add money the model

@@ -17,7 +17,9 @@ decision: staying earns fees and carries the risk, leaving earns nothing and car
 3. **Decide.** A round runs every five minutes. Plain rules (below) speak first; in a round where one
    speaks, the model is not asked. Otherwise the model is asked at once on an unusual signal or when
    something it weighs changes, at most hourly if only scores or the money placed moved, and every six hours
-   when nothing changed (details in [docs/runbook.md](docs/runbook.md), section 5). A quick check runs on the
+   when nothing changed (details in [docs/runbook.md](docs/runbook.md), section 5). A LEAVE or a PARTIAL of
+   the model's that did not go through is asked for again the next round, at most six times for one venue. A
+   quick check runs on the
    `STAKEOUT_SCREEN_MODEL` model; a deep review, when the quick check asks for one or says RE-ENTER for any
    venue, on the active version's model. Money goes in only on the deep review's RE-ENTER. The deep review
    may look things up first (rule 14). In one call the model answers every venue the leash allows with one of
@@ -56,7 +58,8 @@ to itself, and takes the owner's orders and the court's rulings directly (owner,
   tokens held as capital for USDC in slices with a minimum out, never the HBAR kept for fees. The sale is
   kept on disk and goes on round by round, after a restart too. The stop runs once per arming, on whole
   reads of the book. After a stop that dropped the leash one tier, the stop is measured afresh from the book
-  as its sale left it.
+  as its sale left it. A book worth $0 sets no start (the money has not arrived): the stop is measured from
+  the first whole read of a book with money in it, and the other rules run meanwhile.
 - A venue the leash no longer lists, or whose grade the leash funds with nothing: leave. A grade that slipped:
   take out the part above the lower grade's cap.
 - More placed than the leash's cap on moving money or on the total: take out the part above, the moving cap
