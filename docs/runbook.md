@@ -453,7 +453,12 @@ Claude plan nothing is billed per call.
   taken from the chain with no receipt. Nothing is booked for a transaction it did not send, from a balance
   difference alone, or when the record cannot be read or the transaction failed. In those cases what moved
   stays outside the book until a later move books it, the book reads lower than it is, and the loss stop can
-  fire with no real loss (a drop of one tier, or exit-only on the lowest tier).
+  fire with no real loss (a drop of one tier, or exit-only on the lowest tier). Two cases of an exit of its
+  own are also still open: one that lands unseen while an earlier hold stands is booked only after you mark
+  that hold `resolved`, and a round in which the mirror node does not list the transaction yet reads the book
+  low; in both the loss stop can fire first. Other sends that land with no receipt are not booked at all: an
+  entry's swap leaves the book reading low, and an enter, a token buy or a sale slice leaves it reading high,
+  which can hide a real loss, until a later move.
 - Exit-only stops the model. With nothing placed, a missing or different policy fingerprint or a hold means
   the model is not asked. With money placed it is still asked, and every word but RE-ENTER acts. The loss
   stop and an exit-only order are carried out in both cases; under a hold the loss stop's sale waits for
