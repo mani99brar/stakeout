@@ -300,15 +300,17 @@ request stands there:
 
 | The request on Hedera | Kept (upheld) | Broke (not upheld) | Refused (upheld) |
 | --- | --- | --- | --- |
-| **Challenged** (someone posted a challenge and it awaits a ruling) | comes into force | is rejected, and the agent goes to exit-only until you re-arm it | **not published**: see below |
-| **In force** (the usual case, and the fallback's) | no change | the agent goes to exit-only until you re-arm it | no change |
+| **Challenged** (someone posted a challenge and it awaits a ruling) | comes into force | is rejected, and the agent's leash drops one tier (on the lowest tier: exit-only until you re-arm it) | **not published**: see below |
+| **In force** (the usual case, and the fallback's) | no change | the agent's leash drops one tier (on the lowest tier: exit-only until you re-arm it) | no change |
 
 - A request that is in force has no challenge open on Hedera, so the log's own rules take no step on any
   ruling about it. The running agent reads such ruling messages itself, by their coded head, from the
   governance topic, counting only those the arbitrator account paid for. On Broke about one of its own
-  requests it publishes an exit-only leash and leaves every placement, unless you re-armed it after the
-  ruling message; it also counts the ruling against any promise of a clean record. This has not been run
-  live, and no test yet drives it through the running agent.
+  requests it publishes its own leash message one tier lower and earns the tier back by its record, with no
+  re-arm needed; only on the lowest tier, or a leash under tier 1, does it publish an exit-only leash and
+  leave every placement. It does neither if you re-armed it after the ruling message, and it counts the
+  ruling against any promise of a clean record. This has not been run live, and no test yet drives it
+  through the running agent.
 - A refusal decided nothing, but the only word a ruling message has for it is "upheld". Published against
   a challenged request, that would bring the request into force. The script refuses to publish it there,
   and also while the request is still inside its challenge period. That choice is yours: let the request

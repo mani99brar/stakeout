@@ -188,6 +188,27 @@ describe('the writer', () => {
     expect(blank).toEqual({ ok: false, lookups: [], dropped: ['the record holds no miss and no false alarm, so there is nothing to learn from'] });
   });
 
+  it('lets a direction aim at earning more, not only at correcting a miss, inside the same limits', async () => {
+    const clean: TrackRecord = { ...record, outcomes: [outcome(1, 'right'), outcome(4, 'right')] };
+    const note = 'Every call was right. Aim for more profit: stay in the pools that earn the most fees.';
+    const asked: ClaudeAsk[] = [];
+    const ask: AskClaude = async (a) => {
+      asked.push(a);
+      return { output: goodReply, models: [], durationMs: 1, costUsd: 0 };
+    };
+    const r = await writeCandidate({ ...base, record: clean, ask, direction: { order: 7, note } });
+    expect(r.ok).toBe(true);
+    const prompt = asked[0]!.prompt;
+    expect(prompt).toMatch(/It may aim at earning more, not only at correcting a miss or a false alarm\. Follow a direction to earn more\s+as you would any other, inside the same limits\./);
+    // The limits and the trial are said as before, and the reply shape is the same.
+    expect(prompt).toMatch(/cannot override\s+or loosen the policy, the leash, the rules above or the four words/);
+    expect(prompt).toContain('it is still tried without money and replaces nothing unless it scores better');
+    expect(asked[0]!.system).toMatch(/changes none of those rules, the policy, the leash or the four words/);
+    expect(asked[0]!.schema).toBe(WRITER_SCHEMA);
+    // Without a direction the writer is not told this.
+    expect(writerPrompt(base)).not.toContain('earning more');
+  });
+
   it('drops a draft that repeats a version already in the store, so no record names another order than its message', async () => {
     const root = mkdtempSync(join(tmpdir(), 'heir-writer-'));
     try {

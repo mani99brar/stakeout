@@ -3,11 +3,15 @@
 // The leash grows in fixed tiers. A tier is a set of money caps and nothing else: it adds room, and the agent
 // places only what it holds. The ladder, in mainnet dollars:
 //
-//   tier 1   $500     grade A and B pools on Hedera only (grade C holds nothing)
-//   tier 2   $1,000   adds grade C money and more pools
+//   tier 1   $500     pools on Hedera
+//   tier 2   $1,000   adds more pools
 //   tier 3   $2,500   adds token holdings
 //   tier 4   $5,000   adds other chains and paid data
 //   tier 5+  double the tier before, with no ceiling: adds hiring other x402 agents and shorter windows
+//
+// Every tier, tier 1 included, gives grade A the whole total, grade B 60% of it, grade C 20% of it, and placements
+// whose value moves 60% of it. Tier 1's caps are the starting leash's own, so a drop to tier 1 leaves grade C
+// the $100 of $500 that the starting leash gives it.
 //
 // A test network uses the same ladder scaled down. What a tier adds beyond its caps is written here in words
 // only: venues and paid data still come through a request that names them.
@@ -53,13 +57,13 @@ export const MAX_BOOKS_GAP_HOURS = 2;
 
 const TIER_TOTALS_USD = [500, 1_000, 2_500, 5_000]; // tiers 1 to 4; every later tier doubles the one before
 const GRADE_B_SHARE = 0.6; // of the tier's total, the most one grade B venue may hold
-const GRADE_C_SHARE = 0.2; // the same for grade C, from tier 2 on
+const GRADE_C_SHARE = 0.2; // the same for grade C, on every tier
 const MOVING_SHARE = 0.6; // of the tier's total, the most that may sit in placements whose value moves
 const MAX_TIER = 60; // where the walk up the ladder stops: its dollars are still a plain number there
 
 const TIER_ADDS = [
-  'grade A and B pools on Hedera only',
-  'grade C money and more pools',
+  'pools on Hedera',
+  'more pools',
   'token holdings',
   'other chains and paid data',
   'hiring other x402 agents and shorter windows',
@@ -108,7 +112,7 @@ export function tier(n: number, settings: TierSettings): Tier {
   return {
     n,
     maxTotalUsd: cents(total),
-    maxUsdByGrade: { A: cents(total), B: cents(total * GRADE_B_SHARE), C: n === 1 ? 0 : cents(total * GRADE_C_SHARE) },
+    maxUsdByGrade: { A: cents(total), B: cents(total * GRADE_B_SHARE), C: cents(total * GRADE_C_SHARE) },
     maxMovingUsd: cents(total * MOVING_SHARE),
     adds: TIER_ADDS[Math.min(n, TIER_ADDS.length) - 1]!,
   };

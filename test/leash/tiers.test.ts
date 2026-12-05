@@ -15,14 +15,16 @@ describe('the ladder', () => {
     expect(Number.isFinite(tier(60, main).maxTotalUsd)).toBe(true);
   });
 
-  it('gives grade C nothing on tier 1 and money from tier 2 on', () => {
-    expect(tier(1, main).maxUsdByGrade).toEqual({ A: 500, B: 300, C: 0 });
+  it('gives grade C 20% of the total on every tier, tier 1 included, as the starting leash does', () => {
+    expect(tier(1, main).maxUsdByGrade).toEqual({ A: 500, B: 300, C: 100 });
+    expect(tier(1, main).maxUsdByGrade).toEqual({ A: firstLeash('mainnet').maxUsdByGrade.A, B: firstLeash('mainnet').maxUsdByGrade.B, C: firstLeash('mainnet').maxUsdByGrade.C });
     expect(tier(2, main).maxUsdByGrade).toEqual({ A: 1000, B: 600, C: 200 });
     expect(tier(2, main).maxMovingUsd).toBe(600);
   });
 
   it('is the same ladder scaled down on a test network', () => {
     expect([1, 2, 3, 4, 5].map((n) => tier(n, test).maxTotalUsd)).toEqual([5, 10, 25, 50, 100]);
+    expect(tier(1, test).maxUsdByGrade).toEqual({ A: 5, B: 3, C: 1 });
     expect(tier(2, test).maxUsdByGrade).toEqual({ A: 10, B: 6, C: 2 });
   });
 
@@ -58,7 +60,7 @@ describe('the settings', () => {
     expect(tierSettings('testnet', { STAKEOUT_TIER_SCALE: '0.000001' }).scale).toBe(0.01);
     const least = tierSettings('testnet', { STAKEOUT_TIER_SCALE: '0.0001' });
     expect(least.scale).toBe(0.0001);
-    expect(tier(1, least)).toMatchObject({ maxTotalUsd: 0.05, maxUsdByGrade: { A: 0.05, B: 0.03, C: 0 }, maxMovingUsd: 0.03 });
+    expect(tier(1, least)).toMatchObject({ maxTotalUsd: 0.05, maxUsdByGrade: { A: 0.05, B: 0.03, C: 0.01 }, maxMovingUsd: 0.03 });
     expect(tier(2, least)).toMatchObject({ maxTotalUsd: 0.1, maxUsdByGrade: { A: 0.1, B: 0.06, C: 0.02 } });
   });
 });
@@ -80,8 +82,24 @@ describe('dropping one tier', () => {
     expect(longerOn(t2, t3)).toEqual([]);
     expect(t2.allowedVenues).toEqual(t3.allowedVenues);
     const t1 = dropOneTier(t2, main)!;
-    expect(t1.maxUsdByGrade.C).toBe(0); // tier 1 gives grade C nothing
+    expect(t1.maxUsdByGrade.C).toBe(100); // tier 1 gives grade C 20% of its $500, as the starting leash does
     expect(t1.maxTotalUsd).toBe(500);
+  });
+
+  it('leaves a tier-1 leash with grade C at 20% as it is: nothing to cut, and the next request keeps it', () => {
+    // A drop from tier 2 lands on the starting leash's caps exactly, so it cuts no grade C money.
+    const t2 = leashOf({ version: 3, maxTotalUsd: 1000, maxUsdByGrade: { A: 1000, B: 600, C: 200, D: 0 }, maxMovingUsd: 600 });
+    const t1 = dropOneTier(t2, main)!;
+    const first = firstLeash('mainnet');
+    expect(t1.maxUsdByGrade).toEqual(first.maxUsdByGrade);
+    expect([t1.maxTotalUsd, t1.maxMovingUsd]).toEqual([first.maxTotalUsd, first.maxMovingUsd]);
+    expect(tierOf(t1, main)).toBe(1);
+    // The same on a test network: tier 2 of $10 drops to tier 1 of $5 with grade C at $1.
+    const t2test = leashOf({ network: 'testnet', maxTotalUsd: 10, maxUsdByGrade: { A: 10, B: 6, C: 2, D: 0 }, maxMovingUsd: 6 });
+    expect(dropOneTier(t2test, test)!.maxUsdByGrade).toEqual({ A: 5, B: 3, C: 1, D: 0 });
+    // From tier 1 the request asks for tier 2 and never less than grade C has now.
+    expect(tierWish(t1, tierAbove(t1, main)!).maxUsdByGrade.C).toBe(200);
+    expect(tierWish(leashOf({ maxUsdByGrade: { A: 500, B: 300, C: 250, D: 0 } }), tier(2, main)).maxUsdByGrade.C).toBe(250);
   });
 
   it('keeps a cap that was already lower than the tier below gives', () => {
