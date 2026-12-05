@@ -1,8 +1,8 @@
 // What the agent does beside deciding: it keeps score against the ghost, the hold line and the
 // rule-only twin, keeps the books, checks its own promises, shortens its own leash the moment a
 // snap-back condition holds, and asks for the next tier of the leash when its record has earned it.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { LIMITS, NETWORKS } from '../config.js';
 import type { Allocation } from '../allocator/allocate.js';
 import type { BrainTrace } from '../brain/claude-brain.js';
@@ -72,10 +72,12 @@ export class Upkeep {
     const rebased = this.agent.state.stopRebasedAt;
     if (rebased && since !== 'draft' && Date.parse(rebased) > Date.parse(since)) since = rebased;
     const have = this.agent.state.armed;
-    if (have && have.since === since) return { since, startUsd: have.startUsd, book: fromBigJson<Book>(have.book) };
+    // A start of $0 kept from an earlier round measures nothing: it is measured again.
+    if (have && have.since === since && have.startUsd > 0) return { since, startUsd: have.startUsd, book: fromBigJson<Book>(have.book) };
     const book = this.book(s);
-    // A round that could not read every venue does not set the measure: the next whole read does.
-    if (s.incomplete.length > 0) return { since, startUsd: s.capitalUsd, book };
+    // A round that could not read every venue, or a book worth nothing yet (the money has not arrived), does
+    // not set the measure: the next whole read of a book with money in it does.
+    if (s.incomplete.length > 0 || !(s.capitalUsd > 0)) return { since, startUsd: s.capitalUsd, book };
     this.agent.state.armed = { since, startUsd: s.capitalUsd, book: bigJson(book) };
     this.agent.note(`the loss stop is measured from $${s.capitalUsd.toFixed(2)}, the book's value now`);
     return { since, startUsd: s.capitalUsd, book };
@@ -99,16 +101,51 @@ export class Upkeep {
     return { at: s.at, priceUsd, pools };
   }
 
+  /**
+   * The price series from its file. A line that does not read as a point (one cut short by a full disk or a
+   * power cut, or the line an append then wrote onto it) is skipped: the series only keeps score, and the loss
+   * stop and the caps never read it. The file is then written again with the good lines only, through a
+   * temporary file and a rename, so that the next append starts on a line of its own. A dry run writes nothing.
+   */
   private loadSeries(): SeriesPoint[] {
     if (this.series) return this.series;
     const file = this.seriesFile;
-    this.series = existsSync(file)
-      ? readFileSync(file, 'utf8')
-          .split('\n')
-          .filter((l) => l.trim() !== '')
-          .map((l) => fromBigJson<SeriesPoint>(l))
-      : [];
-    return this.series;
+    if (!existsSync(file)) return (this.series = []);
+    const text = readFileSync(file, 'utf8');
+    const points: SeriesPoint[] = [];
+    const good: string[] = [];
+    let skipped = 0;
+    for (const line of text.split('\n')) {
+      if (line.trim() === '') continue;
+      let point: SeriesPoint | null = null;
+      try {
+        point = fromBigJson<SeriesPoint>(line);
+      } catch {
+        // Not JSON: counted below.
+      }
+      if (point && typeof point === 'object' && typeof point.at === 'string') {
+        points.push(point);
+        good.push(line);
+      } else {
+        skipped += 1;
+      }
+    }
+    this.series = points;
+    if (skipped === 0 && (text === '' || text.endsWith('\n'))) return points;
+    const what = skipped > 0 ? `${skipped} line(s) of ${basename(file)} could not be read and are dropped` : `the last line of ${basename(file)} has no line end`;
+    if (this.agent.parts.dryRun) {
+      this.agent.note(`${what}; a dry run leaves the file as it is`);
+      return points;
+    }
+    try {
+      const tmp = `${file}.tmp`;
+      writeFileSync(tmp, good.map((l) => l + '\n').join(''), 'utf8');
+      renameSync(tmp, file);
+      this.agent.note(`${what}; the file is written again with the ${good.length} good line(s)`);
+    } catch (err) {
+      this.agent.note(`${what}; the file could not be written again (${err instanceof Error ? err.message : String(err)}), and the series goes on from the good lines`);
+    }
+    return points;
   }
 
   /** The price series kept so far, oldest first. */
@@ -130,7 +167,14 @@ export class Upkeep {
     if (last && Date.parse(last.at) >= Date.parse(point.at)) return;
     series.push(point);
     mkdirSync(this.agent.parts.dataDir, { recursive: true });
-    appendFileSync(this.seriesFile, bigJson(point) + '\n');
+    try {
+      appendFileSync(this.seriesFile, bigJson(point) + '\n');
+    } catch (err) {
+      // The append may have written part of its line. The series is read from the file again next time, which
+      // drops that part before anything is added after it.
+      this.series = null;
+      throw err;
+    }
   }
 
   /** The capital lines for the books: now, held, left untouched (the ghost) and run by the plain rules alone. */

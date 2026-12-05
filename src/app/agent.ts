@@ -267,6 +267,7 @@ export class Agent {
     const at = this.parts.now().toISOString();
     this.report = { at, drill: false, leash: null, profiles: [], entryChecks: [], allocation: null, capitalUsd: 0, positions: [], signals: [], said: [], moved: [], wouldDo: [], modelCalls: 0, notes: [] };
     this.enteredThisRound = [];
+    this.askedAgain.clear();
     this.drill = loadDrill(this.parts.network, this.parts.drillFile);
     if (this.drill) {
       this.report.drill = true;
@@ -284,7 +285,13 @@ export class Agent {
     this.report.positions = s.positions;
 
     await this.publishGrades(s);
-    await this.upkeep.keepScore(s);
+    // The price series only keeps score. A problem with its file (a full disk, a file that cannot be read) must
+    // not stop the leash cuts, the loss stop and the exits that follow.
+    try {
+      await this.upkeep.keepScore(s);
+    } catch (err) {
+      this.note(`the price series could not be kept this round (${err instanceof Error ? err.message : String(err)}); the round goes on`);
+    }
     let policyOff = false;
     this.policyBar = null;
 
@@ -378,6 +385,8 @@ export class Agent {
       const known = this.state.heldVenues.includes(p.venueId);
       if (p.open && !known) this.state.heldVenues.push(p.venueId);
       if (!p.open && known) this.state.heldVenues = this.state.heldVenues.filter((id) => id !== p.venueId);
+      // A position read closed starts the count of the model's exits asked for again there afresh.
+      if (!p.open && this.state.exitReasks?.[p.venueId] !== undefined) delete this.state.exitReasks[p.venueId];
     }
 
     const price = await hbarUsd(parts, read.states);
@@ -672,9 +681,12 @@ export class Agent {
     if (!stopDone && (open.length > 0 || (s.bookHbar > 0n && !this.inDoubt()))) {
       const armed = this.upkeep.armed(s);
       const dollarTokens = [...new Set(s.refs.flatMap((r) => r.tokens))].filter((t) => t !== usdc && isDollarToken(parts.network, t));
+      // A start that is not above $0 sets no stop. The stop waits for a start, and the other rules still run.
+      const noStart = !(armed.startUsd > 0);
+      if (noStart && s.incomplete.length === 0 && leash.lossStopPct !== null) this.note(`the loss stop has no start above $0 (the book read $${s.capitalUsd.toFixed(2)}): it is not measured this round, and the other rules still run`);
       const fired = plainRules({
         // A book with a venue missing from it looks like a loss. The stop is measured on a whole book only.
-        leash: s.incomplete.length > 0 ? { ...leash, lossStopPct: null } : leash,
+        leash: s.incomplete.length > 0 || noStart ? { ...leash, lossStopPct: null } : leash,
         startUsd: armed.startUsd,
         bookUsd: s.capitalUsd,
         positions: s.positions,
@@ -1604,10 +1616,15 @@ export class Agent {
     const unanswered = placements.map((p) => p.venueId).filter((id) => !answered.has(id));
 
     // Money out first, then the standing calls, then money in: an entry is sized on what the exits freed.
+    const movedBefore = this.report.moved.length;
     const asking = answers.find((d) => d.ask);
     if (asking) await this.market.ask(s, asking);
     const rest = answers.filter((d) => d !== asking);
     for (const d of rest.filter((x) => x.word === 'LEAVE' || x.word === 'PARTIAL')) await this.sayAndAct(s, d);
+    // A half taken out while a market runs is tried again each round by the market's own rule; any other
+    // exit the model asked for and that did not go through is asked for again next round.
+    const exits = [...(asking && !this.market.holds(asking.venueId) ? [asking] : []), ...rest];
+    this.askAgainWhereNoExit(s, exits, movedBefore);
     for (const d of rest.filter((x) => x.word === 'STAY')) {
       // A standing STAY is said for money that is placed; an empty venue the model keeps empty needs no call.
       if (s.positions.some((p) => p.venueId === d.venueId && p.open)) await this.sayAndAct(s, d);
@@ -1646,6 +1663,48 @@ export class Agent {
       return Math.min(FULL - 1, Math.max(1, Math.ceil(((position.valueUsd - cap) / position.valueUsd) * FULL)));
     }
     return FULL / 2;
+  }
+
+  /**
+   * The model's LEAVE and PARTIAL for venues with money in them, after they were acted on. Where no exit went
+   * through (refused at the venue or by the network, a call that could not be published, a call held behind a
+   * late one, fees the account could not pay), the model is asked again next round rather than at the next hour.
+   * A dry run moves nothing on any call, so it asks nothing again.
+   */
+  private askAgainWhereNoExit(s: Situation, words: Decision[], movedBefore: number): void {
+    if (this.parts.dryRun || !this.parts.log || !this.parts.sender) return;
+    const out = new Set(this.report.moved.slice(movedBefore).flatMap((r) => (r.action === 'exit' ? [r.venueId] : [])));
+    for (const d of words) {
+      if (d.decidedBy.by !== 'model' || (d.word !== 'LEAVE' && d.word !== 'PARTIAL')) continue;
+      if (out.has(d.venueId) || !s.positions.some((p) => p.venueId === d.venueId && p.open)) continue;
+      this.askAgain(d);
+    }
+  }
+
+  /** Venues the model is already set to be asked about again this round: each counts once a round. */
+  private askedAgain = new Set<string>();
+
+  /**
+   * Has the model asked again next round about a venue whose LEAVE or PARTIAL did not go through. With `capped`,
+   * at most EXIT_REASKS_MAX times for one venue, counted on disk until an exit there goes through or its
+   * position is read closed; past that the usual rules for asking stand (see whyAsk).
+   */
+  private askAgain(d: Decision, capped = true): void {
+    if (this.askedAgain.has(d.venueId)) return;
+    this.askedAgain.add(d.venueId);
+    if (!capped) {
+      this.state.lastModelPrint = undefined;
+      return;
+    }
+    const counts = (this.state.exitReasks ??= {});
+    const n = counts[d.venueId] ?? 0;
+    if (n >= EXIT_REASKS_MAX) {
+      this.note(`the ${d.word} for ${d.venueId} did not go through, and the model was already asked again ${n} times for it: it is asked when the usual rules say, until an exit there goes through or the position is closed`);
+      return;
+    }
+    counts[d.venueId] = n + 1;
+    this.state.lastModelPrint = undefined;
+    this.note(`the ${d.word} for ${d.venueId} did not go through: the model is asked again next round (${n + 1} of ${EXIT_REASKS_MAX})`);
   }
 
   /** After an entry, what the account holds now, so the next entry of the round is sized on what is left. */
@@ -1722,8 +1781,10 @@ export class Agent {
       const wait = this.doubtWhy(s, 'exit', decision.venueId, decision.word === 'LEAVE' ? FULL : (decision.fractionBps ?? 0));
       if (wait) {
         this.note(`the ${decision.word} for ${decision.venueId} is not said: ${wait}`);
-        // The model's LEAVE is asked for again next round: it may go once the first can no longer land.
-        if (decision.word === 'LEAVE' && decision.decidedBy.by === 'model') this.state.lastModelPrint = undefined;
+        // The model's word is asked for again next round. A LEAVE may go once the first can no longer land, a
+        // few minutes at most, so it is always asked for again. A PARTIAL never follows a send in doubt on its
+        // venue and may wait for the owner for hours: it is asked for again within the cap.
+        if (decision.decidedBy.by === 'model') this.askAgain(decision, decision.word === 'PARTIAL');
         return [];
       }
     }
@@ -1985,14 +2046,32 @@ export class Agent {
         return position.open && !collected && worth >= this.parts.tune.collectMinUsd ? [{ kind: 'collect', venueId: call.venueId }] : [];
       }
       case 'PARTIAL':
-        return position.open ? [planExit({ venue: adapter.ref, position, fractionBps: call.fractionBps ?? 0, state, ...(await tradedThrough(adapter)) })] : [];
+        return position.open ? [planExit({ venue: adapter.ref, position, fractionBps: call.fractionBps ?? 0, state: await this.exitState(adapter, state), ...(await tradedThrough(adapter)) })] : [];
       case 'LEAVE':
-        return position.open ? [planFullExit({ venue: adapter.ref, position, state, ...(await tradedThrough(adapter)) })] : [];
+        return position.open ? [planFullExit({ venue: adapter.ref, position, state: await this.exitState(adapter, state), ...(await tradedThrough(adapter)) })] : [];
       case 'RE-ENTER': {
         const give = this.entryGive(s, call.venueId);
         if (give.length === 0) return [];
         return planEntry({ venue: adapter.ref, state, wallet: s.wallet, give, feeReserveTinybar: this.parts.tune.feeReserveTinybar, ...(await tradedThrough(adapter)) }).actions;
       }
+    }
+  }
+
+  /**
+   * The state a pool exit is planned from: the round's read, with the pool's price read again now. The round
+   * read the pool before the model was asked, minutes ago after a deep review, and the venue refuses an exit
+   * whose minimums no longer fit the price it reads at send time. Only the price is used by an exit's plan. A
+   * price that cannot be read now leaves the round's read as it is, so the exit is planned as it was before.
+   */
+  private async exitState(adapter: AgentAdapter, state: VenueState | undefined): Promise<VenueState | undefined> {
+    if (!(adapter instanceof SaucerV2Adapter) || !state?.pool) return state;
+    try {
+      const { sqrtPriceX96 } = await adapter.poolQuote();
+      if (typeof sqrtPriceX96 !== 'bigint' || sqrtPriceX96 <= 0n) throw new Error('the pool gave no price');
+      return { ...state, pool: { ...state.pool, sqrtPriceX96 } };
+    } catch (err) {
+      this.note(`the price of ${state.venueId} could not be read again before its exit (${err instanceof Error ? err.message : String(err)}); the exit is planned from the round's read`);
+      return state;
     }
   }
 
@@ -2251,6 +2330,8 @@ export class Agent {
       // taken out must not be scored as the whole.
       const call = under ?? this.record.calls.find((c) => c.call.seq === receipt.callSeq)?.call;
       this.upkeep.rememberExit(s, receipt, call?.word === 'PARTIAL' ? (call.fractionBps ?? FULL) : FULL);
+      // An exit that went through starts the count of the model's exits asked for again there afresh.
+      if (this.state.exitReasks?.[receipt.venueId] !== undefined) delete this.state.exitReasks[receipt.venueId];
     }
     this.save();
     if (publishNow) await this.publishReceipt(s, receipt);
@@ -2328,6 +2409,14 @@ function wordsOf(decision: BrainDecision): BrainDecision[] {
 
 /** When nothing at all changed, the model is still asked this often, in hours. */
 export const QUIET_RECHECK_HOURS = 6;
+
+/**
+ * How many times the model is asked again about one venue, each the round after its LEAVE or PARTIAL there did
+ * not go through. Without a cap an exit that keeps failing would call the model every round for hours. Past
+ * it the usual rules for asking stand (an unusual signal, a change, the hourly check, six quiet hours). The
+ * count starts again once an exit there goes through or its position is read closed.
+ */
+export const EXIT_REASKS_MAX = 6;
 
 /**
  * What going into a venue with `usd` and out again costs: network and venue fees as measured on testnet
