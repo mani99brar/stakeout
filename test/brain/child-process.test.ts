@@ -213,6 +213,9 @@ describe('reading the CLI\'s event stream', () => {
     expect(readStream(out)).toEqual({
       init: { tools: ['StructuredOutput'], mcpServers: ['files'], model: 'm-1', slashCommands: [], skills: [], plugins: [], agents: [], apiKeySource: 'none' },
       toolCalls: ['StructuredOutput', 'web_search'],
+      lookups: [],
+      answers: 1,
+      authors: [],
       result: { isError: false, subtype: 'success', apiError: '', apiStatus: null, text: '', structured: { a: 1 }, models: ['m-1'], costUsd: 0.02 },
     });
   });
@@ -236,6 +239,6 @@ describe('reading the CLI\'s event stream', () => {
   });
 
   it('reports nothing it did not see', () => {
-    expect(readStream('')).toEqual({ toolCalls: [] });
+    expect(readStream('')).toEqual({ toolCalls: [], lookups: [], answers: 0, authors: [] });
   });
 });

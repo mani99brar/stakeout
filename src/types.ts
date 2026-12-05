@@ -52,6 +52,18 @@ export interface Evidence {
   at?: string; // when the record was made
 }
 
+/**
+ * One read-only lookup a model made before it answered: a web fetch of one address, or a web search. Code
+ * records it from the model's own process and publishes it with the call it informed, so that anyone can see
+ * what the model looked at. `refused`: the address was outside the allowed hosts and was never opened.
+ */
+export interface Lookup {
+  tool: 'fetch' | 'search';
+  target: string; // the address fetched, or the words searched for
+  at: string; // when the lookup came back
+  outcome: 'ok' | 'refused' | 'failed';
+}
+
 export type Grade = 'A' | 'B' | 'C' | 'D'; // D = do not put money here
 
 export type FactorKey =
@@ -174,6 +186,8 @@ export interface Call {
   // What the agent expects this call to cost or save. Scored later against the ghost.
   expects?: { lossAvoidedUsd?: number; feesGivenUpPerHourUsd?: number };
   drill?: boolean; // true for a labelled rehearsal
+  lookups?: Lookup[]; // what the model looked up before this answer; absent when it looked up nothing
+  lookupsDropped?: Lookup[]; // lookups of a try whose answer was dropped: made in this call, read by no word of it
 }
 
 /** A pointer to one message on a Hedera topic. */
@@ -314,6 +328,8 @@ export type LogMessage =
       parentHash: string;
       changed: ('prompt' | 'thresholds' | 'model')[];
       drill?: boolean;
+      lookups?: Lookup[]; // what the writer looked up before it drafted; absent when it looked up nothing
+      lookupsDropped?: Lookup[]; // what the writer looked up in a call whose draft was dropped
     };
 
 /** What the record a draft was written from held, in counts. */
@@ -417,6 +433,8 @@ export interface Decision {
   evidence: Evidence[];
   decidedBy: DecidedBy;
   needsDeepReview?: boolean; // the quick check asks for a closer look instead of deciding
+  lookups?: Lookup[]; // what the model looked up before this answer
+  lookupsDropped?: Lookup[]; // what it looked up in a try whose answer was dropped
   ask?: Pick<Question, 'text' | 'closesAt' | 'settlesBy'>; // unsure, and a better answer is worth paying for
 }
 
