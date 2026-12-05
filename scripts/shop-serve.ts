@@ -23,6 +23,7 @@ import { asArray, field, httpGetJson } from '../src/shop/http.js';
 import { HBAR_ASSET, formatPrice, isEntityId, priceFor, x402Network } from '../src/shop/pricing.js';
 import { fileProfiles, sampleProfiles } from '../src/shop/profile-file.js';
 import { FACILITATOR_URL, createShop } from '../src/shop/server.js';
+import { makeTokenScan } from '../src/shop/token-scan.js';
 import { makeXray } from '../src/shop/xray.js';
 
 const log = (line: string): void => console.log(`${new Date().toISOString()} ${line}`);
@@ -76,6 +77,7 @@ const shop = createShop({
     log(`BOOK ${bookEntryToJson(stored)}`);
   },
   xray: makeXray({ network }),
+  scan: makeTokenScan({ network }),
   // A sale is revenue only once its record is seen, so the books wait a full minute for the mirror node.
   confirm: mirrorConfirmer(network, { waitMs: 60_000 }),
   hbarUsd: () => networkHbarUsd(network),

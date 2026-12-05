@@ -72,7 +72,7 @@ export function makeXray(opts: XrayOptions): (accountId: string) => Promise<Xray
   const cacheMs = opts.cacheMs ?? 10 * 60_000;
 
   let v1Pools: { at: number; byLpToken: Map<string, V1Pool> } | undefined;
-  const tokenCache = new Map<string, { at: number; token: XrayToken }>();
+  const tokenInfo = makeTokenInfo({ network: opts.network, getJson, now, cacheMs });
 
   async function loadV1Pools(): Promise<Map<string, V1Pool>> {
     if (v1Pools && now().getTime() - v1Pools.at < cacheMs) return v1Pools.byLpToken;
@@ -137,32 +137,6 @@ export function makeXray(opts: XrayOptions): (accountId: string) => Promise<Xray
     return out;
   }
 
-  async function tokenInfo(id: string): Promise<XrayToken> {
-    const cached = tokenCache.get(id);
-    if (cached && now().getTime() - cached.at < cacheMs) return cached.token;
-    const reply = await getJson(`${cfg.mirror}/api/v1/tokens/${id}`);
-    if (reply.status !== 200) throw new XrayError(`the mirror node did not return token ${id}`, 502);
-    const t = reply.json;
-    // A reply that is not this token's record says nothing about who holds its keys.
-    if (field(t, 'token_id') !== id) throw new XrayError(`the mirror node did not return token ${id}`, 502);
-    const token: XrayToken = {
-      id,
-      name: asString(field(t, 'name')) ?? '',
-      symbol: asString(field(t, 'symbol')) ?? '',
-      canFreeze: describeKey(field(t, 'freeze_key')),
-      canWipe: describeKey(field(t, 'wipe_key')),
-      canMint: describeKey(field(t, 'supply_key')),
-      canPause: describeKey(field(t, 'pause_key')),
-      canGrantKyc: describeKey(field(t, 'kyc_key')),
-      canChangeFees: describeKey(field(t, 'fee_schedule_key')),
-      admin: describeKey(field(t, 'admin_key')),
-      pausedNow: field(t, 'pause_status') === 'PAUSED',
-      url: `${cfg.hashscan}/token/${id}`,
-    };
-    tokenCache.set(id, { at: now().getTime(), token });
-    return token;
-  }
-
   return async (accountId) => {
     if (!/^0\.0\.[1-9]\d*$/.test(accountId)) throw new XrayError('account must be a Hedera id such as 0.0.1234', 400);
     const notes: string[] = [
@@ -194,5 +168,54 @@ export function makeXray(opts: XrayOptions): (accountId: string) => Promise<Xray
     for (const id of tokenIds) tokens.push(await tokenInfo(id)); // one at a time: the public mirror node throttles bursts
 
     return { kind: 'xray', account: accountId, network: opts.network, at: now().toISOString(), positions, tokens, notes };
+  };
+}
+
+/**
+ * A token's mirror-node record, now or as it stood at `atSeconds` (a consensus timestamp).
+ * An unknown token is a 404; any other failure, or a reply that is not this token's record, a 502.
+ */
+export async function readTokenRecord(getJson: GetJson, network: Network, id: string, atSeconds?: string): Promise<Record<string, unknown>> {
+  const q = atSeconds ? `?timestamp=lte:${atSeconds}` : '';
+  const reply = await getJson(`${NETWORKS[network].mirror}/api/v1/tokens/${id}${q}`);
+  if (reply.status === 404) throw new XrayError(`no token ${id} on ${network}`, 404);
+  // A reply that is not this token's record says nothing about who holds its keys.
+  if (reply.status !== 200 || field(reply.json, 'token_id') !== id) throw new XrayError(`the mirror node did not return token ${id}`, 502);
+  return reply.json as Record<string, unknown>;
+}
+
+/** Who holds each of a token's keys, from its mirror-node record. */
+export function tokenFromRecord(network: Network, id: string, t: unknown): XrayToken {
+  return {
+    id,
+    name: asString(field(t, 'name')) ?? '',
+    symbol: asString(field(t, 'symbol')) ?? '',
+    canFreeze: describeKey(field(t, 'freeze_key')),
+    canWipe: describeKey(field(t, 'wipe_key')),
+    canMint: describeKey(field(t, 'supply_key')),
+    canPause: describeKey(field(t, 'pause_key')),
+    canGrantKyc: describeKey(field(t, 'kyc_key')),
+    canChangeFees: describeKey(field(t, 'fee_schedule_key')),
+    admin: describeKey(field(t, 'admin_key')),
+    pausedNow: field(t, 'pause_status') === 'PAUSED',
+    url: `${NETWORKS[network].hashscan}/token/${id}`,
+  };
+}
+
+/** The X-ray's token reader, with a cache. Any failure is a 502: the token came from the account's own positions. */
+export function makeTokenInfo(opts: { network: Network; getJson: GetJson; now: () => Date; cacheMs: number }): (id: string) => Promise<XrayToken> {
+  const cache = new Map<string, { at: number; token: XrayToken }>();
+  return async (id) => {
+    const cached = cache.get(id);
+    if (cached && opts.now().getTime() - cached.at < opts.cacheMs) return cached.token;
+    let record;
+    try {
+      record = await readTokenRecord(opts.getJson, opts.network, id);
+    } catch (err) {
+      throw err instanceof XrayError ? new XrayError(`the mirror node did not return token ${id}`, 502) : err;
+    }
+    const token = tokenFromRecord(opts.network, id, record);
+    cache.set(id, { at: opts.now().getTime(), token });
+    return token;
   };
 }
