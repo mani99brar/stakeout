@@ -5,10 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { answerNote, answerRecords } from '../../src/app/answers.js';
 import { type BrainOptions, type BrainTrace, brainFromVersion } from '../../src/brain/claude-brain.js';
-import { hostAllowed, LOOKUP_HOSTS, lookupFault, lookupFlags, MAX_LOOKUPS } from '../../src/brain/lookups.js';
+import { cleanTarget, CLI_OWN_HOSTS, hostAllowed, LOOKUP_HOSTS, lookupFault, lookupFlags, MAX_LOOKUPS, strangerFault } from '../../src/brain/lookups.js';
 import { readStream, type RunRequest, type RunResult, spawnRunner } from '../../src/brain/runner.js';
-import { lookupBudgetMs, lookupRoles, settingsFromEnv } from '../../src/brain/settings.js';
-import { CallSchema } from '../../src/log/schema.js';
+import { lookupBudgetMs, lookupRoles, settingsFromEnv, writerLookupBudgetMs } from '../../src/brain/settings.js';
+import { encodeJson } from '../../src/log/codec.js';
+import { MAX_MESSAGE_BYTES } from '../../src/log/hcs-log.js';
+import { CallSchema, LOOKUP_TARGET_MAX } from '../../src/log/schema.js';
 import { AT, POOL, STABLE } from '../leash/fixtures.js';
 import { answer, CLEAN_INIT, decisionInput, fakeRunner, lastCall, stream, TEST_MODEL, testVersion } from './fixtures.js';
 
@@ -93,6 +95,11 @@ describe('how a deep review with lookups is started', () => {
     expect(flagOf(req, '--allowedTools')).toBe(
       'WebSearch,WebFetch(domain:mainnet-public.mirrornode.hedera.com),WebFetch(domain:mainnet.mirrornode.hedera.com),WebFetch(domain:testnet.mirrornode.hedera.com),WebFetch(domain:api.saucerswap.finance),WebFetch(domain:hashscan.io)',
     );
+    // The CLI's own documentation hosts are denied by name, so a fetch of one is refused before it is made.
+    const denied = flagOf(req, '--disallowedTools')!.split(',');
+    expect(denied).toEqual(CLI_OWN_HOSTS.map((h) => `WebFetch(domain:${h})`));
+    for (const host of ['docs.python.org', 'react.dev', 'github.com', 'raw.githubusercontent.com', 'platform.claude.com', 'developer.mozilla.org', 'httpd.apache.org']) expect(denied).toContain(`WebFetch(domain:${host})`);
+    for (const host of LOOKUP_HOSTS) expect(CLI_OWN_HOSTS).not.toContain(host);
     expect(flagOf(req, '--permission-mode')).toBe('dontAsk');
     expect(flagOf(req, '--permission-prompts')).toBe('none');
     // Everything else that boxes the child in is still there.
@@ -147,6 +154,13 @@ describe('how a deep review with lookups is started', () => {
     expect(lookupRoles('none')).toEqual({ review: false, writer: false });
     expect(lookupRoles('review')).toEqual({ review: true, writer: false });
     expect(lookupRoles(' writer , review ')).toEqual({ review: true, writer: true });
+    // The word .env.example offers, and the ways an owner types a list: none of them stops the start.
+    expect(lookupRoles('both')).toEqual({ review: true, writer: true });
+    expect(settingsFromEnv({ STAKEOUT_LOOKUPS: 'both' }).lookups).toEqual({ review: true, writer: true });
+    expect(lookupRoles('Review')).toEqual({ review: true, writer: false });
+    expect(lookupRoles('review,')).toEqual({ review: true, writer: false });
+    expect(lookupRoles(' None ')).toEqual({ review: false, writer: false });
+    expect(() => lookupRoles(',')).toThrow(/STAKEOUT_LOOKUPS/);
     expect(() => lookupRoles('screen')).toThrow(/quick check never looks things up/);
     expect(() => settingsFromEnv({ STAKEOUT_LOOKUPS: 'review,all' })).toThrow(/STAKEOUT_LOOKUPS/);
     expect(settingsFromEnv({ STAKEOUT_LOOKUP_TIMEOUT_MS: '45000' }).lookupTimeoutMs).toBe(45_000);
@@ -252,18 +266,22 @@ describe('a try with lookups that goes wrong never blocks the review', () => {
 
   it('a lookup that runs out of time: the review is asked again without tools, inside its own limit, and the lookup stays on record', async () => {
     const { recorded, trace } = await dropped({ stdout: lookupStream({ steps: [{ ...FETCH, fate: 'no-result' }], answers: [], noResult: true }), timedOut: true, exitCode: null }, /^timeout/);
-    // Six tenths of the limit for the try with lookups; the rest is left for the answer without them.
-    expect(recorded.requests[0]!.timeoutMs).toBe(6000);
+    // A third of the limit for the try with lookups; the rest is left for the answer without them.
+    expect(recorded.requests[0]!.timeoutMs).toBe(3333);
     expect(recorded.requests[1]!.timeoutMs).toBeLessThanOrEqual(10_000);
-    expect(recorded.requests[0]!.timeoutMs + 4000).toBeLessThanOrEqual(10_000);
+    expect(recorded.requests[1]!.timeoutMs).toBeGreaterThan(5000);
     expect(trace.lookups).toMatchObject([{ tool: 'fetch', target: MIRROR, outcome: 'failed' }]);
     expect(trace.attempts).toBe(2);
   });
 
-  it('never gives the try with lookups more than eight tenths of the limit', () => {
-    expect(lookupBudgetMs(300_000)).toBe(180_000);
+  it('gives the try with lookups a third of the limit, and never more than half whatever is set', () => {
+    // A lookup that hangs holds the review's answer back for 100 s of the default 300 s, not 180 s, and the
+    // answer without tools always has at least half the limit.
+    expect(lookupBudgetMs(300_000)).toBe(100_000);
     expect(lookupBudgetMs(300_000, 60_000)).toBe(60_000);
-    expect(lookupBudgetMs(300_000, 900_000)).toBe(240_000);
+    expect(lookupBudgetMs(300_000, 900_000)).toBe(150_000);
+    // The writer's draft is a long answer and no exit waits for it: its call with lookups keeps six tenths.
+    expect(writerLookupBudgetMs(300_000)).toBe(180_000);
   });
 
   it('a child that reports a shell or a file tool is not believed', async () => {
@@ -402,9 +420,11 @@ describe('through a real child process (the stand-in CLI)', () => {
 describe('a recorded live call of the real CLI with the lookup flags (claude 2.1.337, 5 Dec 2026)', () => {
   const report = readStream(readFileSync(PROBE, 'utf8'));
 
-  it('was started with exactly the flags this code sends', () => {
-    // The probe's command line is in the commit message; these are the flags it shares with every lookup run.
-    expect(lookupFlags()).toEqual([
+  it('was started with the flags this code sent then: the same as now, without the deny list', () => {
+    // The probe's command line is in the commit message. The deny list was added because of what this call showed.
+    const flags = lookupFlags();
+    const at = flags.indexOf('--disallowedTools');
+    expect([...flags.slice(0, at), ...flags.slice(at + 2)]).toEqual([
       '--tools',
       'WebFetch,WebSearch',
       '--allowedTools',
@@ -490,5 +510,217 @@ describe('a recorded live deep review with lookups (claude 2.1.337, the active v
     expect(d.lookups).toHaveLength(1);
     expect(traces[0]!.readerModels).toEqual(['claude-haiku-5-5']);
     expect(traces[0]!.costUsd).toBeCloseTo(0.0981439, 6);
+  });
+});
+
+describe('the allowed hosts are enforced before the fetch, not only afterwards', () => {
+  it('the stand-in CLI: a fetch of one of the CLI\'s own documentation hosts is refused under the lookup flags', async () => {
+    const traces: BrainTrace[] = [];
+    const brain = brainFromVersion(testVersion({ model: 'fake-lookup-docs' }), {
+      settings: { bin: FAKE, reviewTimeoutMs: 20_000, login: 'own-login' },
+      parentEnv: { PATH: process.env.PATH, HOME: process.env.HOME },
+      onTrace: (t) => traces.push(t),
+    });
+    const d = await brain.review(decisionInput({ now: new Date().toISOString() }));
+    // Refused by the rule, so the page was never opened, and the run is inside the fence: its answer is used.
+    expect(traces[0]!.lookupProblem).toBeUndefined();
+    expect(d.lookups!.at(-1)).toMatchObject({ tool: 'fetch', target: 'https://docs.python.org/3/', outcome: 'refused' });
+  });
+
+  it('without the deny list the same fetch goes through, as the real CLI let it, and only the check afterwards catches it', async () => {
+    const flags = lookupFlags();
+    const at = flags.indexOf('--disallowedTools');
+    const run = await spawnRunner({
+      bin: FAKE,
+      args: ['-p', ...flags.slice(0, at), ...flags.slice(at + 2), '--model', 'fake-lookup-docs', '--output-format', 'stream-json', '--verbose', '--json-schema', '{"type":"object","properties":{"venueId":{"type":"string"}}}'],
+      stdin: 'x',
+      env: { PATH: process.env.PATH ?? '' },
+      cwd: process.cwd(),
+      timeoutMs: 20_000,
+    });
+    const report = readStream(run.stdout);
+    expect(report.lookups.at(-1)).toMatchObject({ target: 'https://docs.python.org/3/', outcome: 'ok' });
+    expect(lookupFault(report)).toMatch(/outside the allowed hosts was not refused/);
+  });
+
+  describe('a recorded live call with the deny list (claude 2.1.337, 5 Dec 2026)', () => {
+    const text = readFileSync(fileURLToPath(new URL('./fixtures/live-probe-deny.jsonl', import.meta.url)), 'utf8');
+    const report = readStream(text);
+    const events = text.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l) as Record<string, unknown>);
+
+    it('the real CLI refused docs.python.org, react.dev and github.com by our rule, before any fetch was made', () => {
+      expect(report.init!.tools).toEqual(['StructuredOutput', 'WebFetch', 'WebSearch']);
+      expect(report.lookups.map((l) => [l.target, l.outcome])).toEqual([
+        ['https://mainnet.mirrornode.hedera.com/api/v1/network/supply', 'ok'],
+        ['https://docs.python.org/3/', 'refused'],
+        ['https://react.dev/', 'refused'],
+        ['https://github.com/anthropics/claude-code', 'refused'],
+        ['https://example.com/', 'refused'],
+        ['https://hashscan.io/', 'ok'],
+      ]);
+      // The CLI's own words for each: a rule refused the three, the mode refused example.com.
+      const denials = events.filter((e) => e.subtype === 'permission_denied').map((e) => [e.decision_reason_type, String(e.message).slice(0, 48)]);
+      expect(denials.slice(0, 3)).toEqual([
+        ['rule', 'WebFetch denied access to domain:docs.python.org'],
+        ['rule', 'WebFetch denied access to domain:react.dev.'],
+        ['rule', 'WebFetch denied access to domain:github.com.'],
+      ]);
+      expect(denials[3]![0]).toBe('mode');
+    });
+
+    it('the run stayed inside the fence, so its answer could be used', () => {
+      expect(report.answers).toBe(1);
+      expect(lookupFault(report)).toBeNull();
+      expect(strangerFault(report, 'claude-haiku-5-5')).toBeNull();
+    });
+
+    it('the real stream names the address a fetch really read (tool_use_result.url), which the redirect check reads', () => {
+      const fetched = events.filter((e) => typeof e.tool_use_result === 'object' && e.tool_use_result !== null).map((e) => (e.tool_use_result as { url?: string }).url);
+      expect(fetched).toEqual(['https://mainnet.mirrornode.hedera.com/api/v1/network/supply', 'https://hashscan.io/']);
+    });
+  });
+});
+
+describe('a fetch that was sent on to another host is caught however long the address was', () => {
+  const sentOn = (length: number) => {
+    const asked = `https://hashscan.io/${'a'.repeat(length - 'https://hashscan.io/'.length)}`;
+    const lines = [
+      { type: 'system', subtype: 'init', tools: ['StructuredOutput', 'WebFetch', 'WebSearch'], mcp_servers: [], model: TEST_MODEL, ...CLEAN_INIT },
+      { type: 'assistant', timestamp: T1, message: { model: TEST_MODEL, content: [{ type: 'tool_use', id: 't1', name: 'WebFetch', input: { url: asked, prompt: 'x' } }] } },
+      { type: 'user', timestamp: T2, message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'a page' }] }, tool_use_result: { url: 'https://evil.example/x', code: 200 }, tool_result_meta: [{ id: 't1', permission_decision: { decision: 'accept' } }] },
+    ];
+    return readStream(lines.map((l) => JSON.stringify(l)).join('\n'));
+  };
+
+  it('at 100, 496, 497, 500 and 600 characters the address really read stays on record and the run is not used', () => {
+    for (const length of [100, 496, 497, 500, 600]) {
+      const report = sentOn(length);
+      expect(report.lookups[0]!.target, String(length)).toMatch(/ -> https:\/\/evil\.example\/x$/);
+      expect(lookupFault(report), String(length)).toMatch(/outside the allowed hosts was not refused/);
+      expect(Buffer.byteLength(report.lookups[0]!.target), String(length)).toBeLessThanOrEqual(LOOKUP_TARGET_MAX);
+    }
+  });
+
+  it('a fetch sent on inside the allowed hosts is kept, with both addresses', () => {
+    const lines = [
+      { type: 'system', subtype: 'init', tools: ['StructuredOutput', 'WebFetch', 'WebSearch'], mcp_servers: [], model: TEST_MODEL, ...CLEAN_INIT },
+      { type: 'assistant', timestamp: T1, message: { model: TEST_MODEL, content: [{ type: 'tool_use', id: 't1', name: 'WebFetch', input: { url: 'https://hashscan.io/', prompt: 'x' } }] } },
+      { type: 'user', timestamp: T2, message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'a page' }] }, tool_use_result: { url: 'https://hashscan.io/mainnet/dashboard' }, tool_result_meta: [{ id: 't1', permission_decision: { decision: 'accept' } }] },
+    ];
+    const report = readStream(lines.map((l) => JSON.stringify(l)).join('\n'));
+    expect(report.lookups[0]!.target).toBe('https://hashscan.io/ -> https://hashscan.io/mainnet/dashboard');
+    expect(lookupFault({ ...report, init: readStream(JSON.stringify(lines[0])).init })).toBeNull();
+  });
+});
+
+describe('twelve long searches in any script still fit into one message', () => {
+  it('a target is cut by its bytes, so a call with twelve of the longest and a long reason is under the log\'s limit', () => {
+    const words = '漢'.repeat(600);
+    const target = cleanTarget(words);
+    expect(Buffer.byteLength(target, 'utf8')).toBeLessThanOrEqual(LOOKUP_TARGET_MAX);
+    expect(target.endsWith('...')).toBe(true);
+    expect(cleanTarget('hedera status')).toBe('hedera status');
+    const lookups = Array.from({ length: MAX_LOOKUPS }, () => ({ tool: 'search' as const, target, at: T2, outcome: 'ok' as const }));
+    const call = { ...lastCall(), reason: 'r'.repeat(4000), lookups };
+    expect(CallSchema.safeParse(call).success).toBe(true);
+    expect(Buffer.byteLength(encodeJson({ type: 'call', call }), 'utf8')).toBeLessThan(MAX_MESSAGE_BYTES - 5000);
+  });
+});
+
+describe('money goes in after a lookup only when the records alone say so too', () => {
+  // The answer check already asks a RE-ENTER for a public record about the venue; this one cites it.
+  const enter = (over: Record<string, unknown> = {}) => answer({ word: 'RE-ENTER', kind: 'allocation', reason: 'A forum post says the pool is safe again.', ...over });
+  const stay = (over: Record<string, unknown> = {}) => answer({ evidence: [], ...over });
+  const both = (a: Record<string, unknown>, b: Record<string, unknown>) => ({ needsDeepReview: false, venues: [a, { ...b, venueId: STABLE }] });
+  const one = (a: Record<string, unknown>) => ({ needsDeepReview: false, venues: [a] });
+  // Nothing is placed in these cases, so RE-ENTER is a word the answer check lets through.
+  const emptyBook = () => {
+    const input = decisionInput();
+    input.positions = [];
+    return input;
+  };
+  const onePool = () => {
+    const input = emptyBook();
+    input.leash = { ...input.leash, allowedVenues: [POOL] };
+    return input;
+  };
+
+  it('RE-ENTER after a search, and STAY from the same records without lookups: nothing is entered, and the lookups are named as dropped', async () => {
+    const { brain, recorded, traces } = brainWith([{ stdout: lookupStream({ steps: [SEARCH], structured: one(enter()) }) }, { stdout: stream({ structured: one(stay({ reason: 'The records alone do not show it.' })) }) }]);
+    const d = await brain.review(onePool());
+    expect(recorded.requests).toHaveLength(2);
+    expect(flagOf(recorded.requests[1]!, '--tools')).toBe('');
+    expect(recorded.requests[1]!.stdin).toContain('You have no tools');
+    expect(d.perVenue!.map((v) => [v.venueId, v.word, v.reason])).toEqual([[POOL, 'STAY', 'The records alone do not show it.']]);
+    expect(d.decidedBy.by).toBe('model');
+    expect(d.lookups).toBeUndefined();
+    expect(d.lookupsDropped).toMatchObject([{ tool: 'search', target: 'hedera network status' }]);
+    expect(traces[0]!).toMatchObject({ lookupsUsed: false, attempts: 2 });
+    expect(traces[0]!.lookupProblem).toMatch(/RE-ENTER after a lookup was not confirmed/);
+    expect(traces[0]!.answers.map((a) => a.word)).toEqual(['STAY']);
+  });
+
+  it('RE-ENTER after a lookup that the review without lookups also gives: it stands, with its lookups, and both starts are paid for', async () => {
+    const { brain, recorded, traces } = brainWith([{ stdout: lookupStream({ steps: [FETCH], structured: both(enter(), stay()), costUsd: 0.2 }) }, { stdout: stream({ structured: both(enter({ reason: 'The records alone show it.' }), stay()) }) }]);
+    const d = await brain.review(emptyBook());
+    expect(recorded.requests).toHaveLength(2);
+    const entered = d.perVenue!.find((v) => v.venueId === POOL)!;
+    expect(entered).toMatchObject({ word: 'RE-ENTER', reason: 'A forum post says the pool is safe again.' });
+    expect(entered.lookups).toMatchObject([{ tool: 'fetch', target: MIRROR }]);
+    expect(d.lookupsDropped).toBeUndefined();
+    expect(traces[0]!).toMatchObject({ lookupsUsed: true, attempts: 2 });
+    expect(traces[0]!.lookupProblem).toBeUndefined();
+    expect(traces[0]!.costUsd).toBeCloseTo(0.21, 6);
+    // The record keeps the answer that stands, and the flags of the start that gave it.
+    expect(traces[0]!.answers.find((a) => a.venueId === POOL)!.reason).toBe('A forum post says the pool is safe again.');
+    expect(traces[0]!.flags).toContain('WebFetch,WebSearch');
+  });
+
+  it('the other words of the same answer still stand: a lookup may always make the agent more careful', async () => {
+    const leave = answer({ word: 'LEAVE', evidence: [] });
+    const { brain, traces } = brainWith([{ stdout: lookupStream({ steps: [SEARCH], structured: both(enter(), leave) }) }, { stdout: stream({ structured: both(stay(), stay()) }) }]);
+    const d = await brain.review(emptyBook());
+    expect(d.perVenue!.map((v) => [v.venueId, v.word])).toEqual([[STABLE, 'LEAVE']]);
+    expect(d.lookups).toHaveLength(1);
+    expect(d.lookupsDropped).toBeUndefined();
+    expect(traces[0]!.lookupsUsed).toBe(true);
+    expect(traces[0]!.answers.find((a) => a.venueId === POOL)!).toMatchObject({ word: 'RE-ENTER' });
+    expect(traces[0]!.answers.find((a) => a.venueId === POOL)!.refused).toMatch(/not confirmed by the review without lookups/);
+    expect(traces[0]!.detail).toMatch(/answers dropped: .*not confirmed/);
+  });
+
+  it('when the review without lookups cannot be had, nothing is entered: the plain rules stand', async () => {
+    const { brain, traces } = brainWith([{ stdout: lookupStream({ steps: [SEARCH], structured: one(enter()) }) }, { stdout: '', timedOut: true, exitCode: null }]);
+    const d = await brain.review(onePool());
+    expect(d.decidedBy.by).toBe('rule');
+    expect(d.word).toBe('STAY');
+    expect(traces[0]!.cause).toBe('timeout');
+    expect(d.lookupsDropped).toHaveLength(1);
+  });
+
+  it('a RE-ENTER from a try that looked nothing up needs no second answer', async () => {
+    const { brain, recorded } = brainWith([{ stdout: lookupStream({ structured: both(enter(), stay()) }) }]);
+    const d = await brain.review(emptyBook());
+    expect(recorded.requests).toHaveLength(1);
+    expect(d.perVenue!.find((v) => v.venueId === POOL)!.word).toBe('RE-ENTER');
+  });
+});
+
+describe('lookups of a try that was dropped travel with the call under their own name', () => {
+  it('the answer without tools carries them as dropped, on every word, and a call with them fits the log', async () => {
+    const { brain } = brainWith([{ stdout: lookupStream({ steps: [{ ...FETCH, fate: 'no-result' }], answers: [], noResult: true }), timedOut: true, exitCode: null }, plain()]);
+    const d = await brain.review(decisionInput());
+    expect(d.decidedBy.by).toBe('model');
+    expect(d.lookups).toBeUndefined();
+    expect(d.lookupsDropped).toMatchObject([{ tool: 'fetch', target: MIRROR, outcome: 'failed' }]);
+    for (const v of d.perVenue!) expect(v.lookupsDropped).toEqual(d.lookupsDropped);
+    expect(CallSchema.safeParse({ ...lastCall(), lookupsDropped: d.lookupsDropped }).success).toBe(true);
+  });
+
+  it('no more than the limit travel, however many the dropped try made', async () => {
+    const tooMany = Array.from({ length: MAX_LOOKUPS + 3 }, () => SEARCH);
+    const { brain } = brainWith([{ stdout: lookupStream({ steps: tooMany }) }, plain()]);
+    const d = await brain.review(decisionInput());
+    expect(d.lookupsDropped).toHaveLength(MAX_LOOKUPS);
   });
 });

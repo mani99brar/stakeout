@@ -15,7 +15,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
-import { lookupFault, lookupFlags } from '../brain/lookups.js';
+import { lookupFault, lookupFlags, strangerFault } from '../brain/lookups.js';
 import { readStream } from '../brain/runner.js';
 import type { Lookup } from '../types.js';
 
@@ -51,6 +51,8 @@ export class ClaudeError extends Error {
     readonly kind: 'spawn' | 'timeout' | 'too-large' | 'exit' | 'not-json' | 'refused' | 'no-object' | 'lookups',
     message: string,
     readonly lookups: Lookup[] = [], // what a call with lookups had looked up before it failed
+    /** What the tool reported the failed call cost, and for how long and on which models it ran; zero when it printed no result. */
+    readonly spent: { costUsd: number; durationMs: number; models: string[] } = { costUsd: 0, durationMs: 0, models: [] },
   ) {
     super(message);
     this.name = 'ClaudeError';
@@ -130,10 +132,11 @@ export function readEnvelope(stdout: string): ClaudeAnswer {
 
 /**
  * Reads the reply of a call with lookups: the stream of events the tool printed. The answer counts only when
- * the run stayed inside the fence (see lookupFault). The lookups are returned either way: with the answer, or
- * on the error. Exported for tests.
+ * the run stayed inside the fence (see lookupFault) and, when `model` is given, was that model's own clean
+ * answer (see strangerFault), as the deep review requires of its run. The lookups are returned either way:
+ * with the answer, or on the error, which also carries what the failed call cost. Exported for tests.
  */
-export function readLookupReply(stdout: string, now: () => Date = () => new Date()): ClaudeAnswer {
+export function readLookupReply(stdout: string, now: () => Date = () => new Date(), model?: string): ClaudeAnswer {
   const report = readStream(stdout);
   const at = now().toISOString();
   const lookups = report.lookups.map((l) => ({ ...l, at: l.at || at }));
@@ -141,13 +144,30 @@ export function readLookupReply(stdout: string, now: () => Date = () => new Date
   try {
     if (results.length !== 1) throw new ClaudeError('not-json', 'the claude tool printed no result, or more than one');
     const answer = readEnvelope(results[0] as string);
-    const fault = lookupFault(report) ?? report.conflict ?? null;
+    const fault = lookupFault(report) ?? report.conflict ?? (model === undefined ? null : strangerFault(report, model));
     if (fault) throw new ClaudeError('lookups', `the call with lookups cannot be used: ${fault}`);
     return { ...answer, lookups };
   } catch (err) {
-    if (err instanceof ClaudeError) throw new ClaudeError(err.kind, err.message, lookups);
+    if (err instanceof ClaudeError) throw new ClaudeError(err.kind, err.message, lookups, spentIn(results));
     throw err;
   }
+}
+
+/** What a printed result says the call cost, read without trusting anything else of it. */
+function spentIn(results: string[]): { costUsd: number; durationMs: number; models: string[] } {
+  const spent = { costUsd: 0, durationMs: 0, models: [] as string[] };
+  for (const line of results) {
+    try {
+      const ev: unknown = JSON.parse(line);
+      if (!isRecord(ev)) continue;
+      if (typeof ev.total_cost_usd === 'number' && Number.isFinite(ev.total_cost_usd) && ev.total_cost_usd > 0) spent.costUsd += ev.total_cost_usd;
+      if (typeof ev.duration_ms === 'number' && Number.isFinite(ev.duration_ms) && ev.duration_ms > 0) spent.durationMs += ev.duration_ms;
+      if (isRecord(ev.modelUsage)) for (const m of Object.keys(ev.modelUsage)) if (!spent.models.includes(m)) spent.models.push(m);
+    } catch {
+      // not a result that can be read: it adds nothing
+    }
+  }
+  return spent;
 }
 
 export const askClaude: AskClaude = (ask) => {
@@ -212,14 +232,14 @@ export const askClaude: AskClaude = (ask) => {
       let answer: ClaudeAnswer;
       try {
         const printed = Buffer.concat(chunks).toString('utf8');
-        answer = ask.lookups ? readLookupReply(printed) : readEnvelope(printed);
+        answer = ask.lookups ? readLookupReply(printed, undefined, ask.model) : readEnvelope(printed);
       } catch (err) {
         // A failed call exits non-zero and still prints an envelope that says why; prefer that reason.
         if (err instanceof ClaudeError && (err.kind !== 'not-json' || code === 0)) finish(err);
-        else finish(new ClaudeError('exit', `the claude tool exited with code ${String(code)}`));
+        else finish(new ClaudeError('exit', `the claude tool exited with code ${String(code)}`, err instanceof ClaudeError ? err.lookups : [], err instanceof ClaudeError ? err.spent : undefined));
         return;
       }
-      if (code !== 0) finish(new ClaudeError('exit', `the claude tool exited with code ${String(code)}`));
+      if (code !== 0) finish(new ClaudeError('exit', `the claude tool exited with code ${String(code)}`, answer.lookups ?? [], { costUsd: answer.costUsd, durationMs: answer.durationMs, models: answer.models }));
       else finish(null, answer);
     });
     child.stdin.on('error', () => undefined); // a child that died early closes its stdin; `close` reports it

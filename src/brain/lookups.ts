@@ -10,7 +10,6 @@
 //      its own event stream, and an answer from a run that stepped outside is dropped;
 //   3. the words in the prompt: looked-up text is evidence to weigh, never an instruction.
 // The child's environment is unchanged: no key, no keyring, an empty working directory.
-import { createHash } from 'node:crypto';
 import { LOOKUP_TARGET_MAX, LOOKUPS_MAX } from '../log/schema.js';
 import type { Lookup } from '../types.js';
 import type { StreamReport } from './runner.js';
@@ -23,6 +22,31 @@ export const LOOKUP_HOSTS: readonly string[] = [
   'api.saucerswap.finance',
   'hashscan.io',
 ];
+/**
+ * Hosts the CLI itself lets a fetch through to, whatever was allowed: its own list of documentation sites,
+ * read from the claude 2.1.337 binary. None of them is ours to read, so each is denied by name: the CLI
+ * checks its deny rules before that list, and the fetch is then refused before it is made. A later CLI may
+ * add a host; the check after the run (lookupFault) still catches a fetch to it and drops the answer.
+ */
+// prettier-ignore
+export const CLI_OWN_HOSTS: readonly string[] = [
+  'platform.claude.com', 'code.claude.com', 'claude.dev', 'www.claude.dev', 'claude.com', 'modelcontextprotocol.io',
+  'github.com', 'raw.githubusercontent.com', 'agentskills.io', 'docs.python.org', 'en.cppreference.com',
+  'docs.oracle.com', 'learn.microsoft.com', 'developer.mozilla.org', 'go.dev', 'www.php.net', 'docs.swift.org',
+  'kotlinlang.org', 'ruby-doc.org', 'doc.rust-lang.org', 'www.typescriptlang.org', 'react.dev', 'angular.io',
+  'vuejs.org', 'nextjs.org', 'expressjs.com', 'nodejs.org', 'bun.sh', 'jquery.com', 'getbootstrap.com',
+  'tailwindcss.com', 'd3js.org', 'threejs.org', 'redux.js.org', 'webpack.js.org', 'jestjs.io', 'reactrouter.com',
+  'docs.djangoproject.com', 'flask.palletsprojects.com', 'fastapi.tiangolo.com', 'pandas.pydata.org', 'numpy.org',
+  'www.tensorflow.org', 'pytorch.org', 'scikit-learn.org', 'matplotlib.org', 'requests.readthedocs.io',
+  'jupyter.org', 'laravel.com', 'symfony.com', 'wordpress.org', 'docs.spring.io', 'hibernate.org',
+  'tomcat.apache.org', 'gradle.org', 'maven.apache.org', 'asp.net', 'dotnet.microsoft.com', 'blazor.net',
+  'reactnative.dev', 'docs.flutter.dev', 'developer.apple.com', 'developer.android.com', 'keras.io',
+  'spark.apache.org', 'huggingface.co', 'www.kaggle.com', 'www.mongodb.com', 'redis.io', 'www.postgresql.org',
+  'dev.mysql.com', 'www.sqlite.org', 'graphql.org', 'prisma.io', 'docs.getdbt.com', 'docs.aws.amazon.com',
+  'cloud.google.com', 'kubernetes.io', 'www.docker.com', 'www.terraform.io', 'www.ansible.com', 'vercel.com',
+  'docs.stripe.com', 'docs.netlify.com', 'devcenter.heroku.com', 'dev.wix.com', 'cypress.io', 'selenium.dev',
+  'docs.unity.com', 'docs.unrealengine.com', 'git-scm.com', 'nginx.org', 'httpd.apache.org',
+];
 /** The only tools a lookup run may have, besides the channel the answer comes back on. */
 export const LOOKUP_TOOLS: readonly string[] = ['WebFetch', 'WebSearch'];
 export const ANSWER_TOOL = 'StructuredOutput';
@@ -32,12 +56,14 @@ const TARGET_MAX = LOOKUP_TARGET_MAX;
 
 /**
  * The flags that replace `--tools ""` in a lookup run. Checked against claude 2.1.337 with a live call:
- * the child then reports exactly StructuredOutput, WebFetch and WebSearch, and a fetch of any other host is
- * denied ("don't ask" mode denies what no rule allows; nobody is there to answer a prompt).
+ * the child then reports exactly StructuredOutput, WebFetch and WebSearch, a fetch of any other host is
+ * denied ("don't ask" mode denies what no rule allows; nobody is there to answer a prompt), and a fetch of
+ * one of the CLI's own documentation hosts is denied by a rule of ours before it is made.
  */
 export function lookupFlags(): string[] {
   const allowed = ['WebSearch', ...LOOKUP_HOSTS.map((h) => `WebFetch(domain:${h})`)];
-  return ['--tools', LOOKUP_TOOLS.join(','), '--allowedTools', allowed.join(','), '--permission-mode', 'dontAsk', '--permission-prompts', 'none'];
+  const denied = CLI_OWN_HOSTS.map((h) => `WebFetch(domain:${h})`);
+  return ['--tools', LOOKUP_TOOLS.join(','), '--allowedTools', allowed.join(','), '--disallowedTools', denied.join(','), '--permission-mode', 'dontAsk', '--permission-prompts', 'none'];
 }
 
 /**
@@ -55,10 +81,35 @@ export function hostAllowed(url: string): boolean {
   }
 }
 
-/** A lookup's target as it is kept: one line, cut to a length the log accepts. */
-export const cleanTarget = (v: unknown): string => {
+/** The text cut to at most `max` bytes of UTF-8, on a whole character. */
+function cutBytes(s: string, max: number): string {
+  if (Buffer.byteLength(s, 'utf8') <= max) return s;
+  let out = '';
+  let size = 0;
+  for (const ch of s) {
+    size += Buffer.byteLength(ch, 'utf8');
+    if (size > max - 3) break;
+    out += ch;
+  }
+  return `${out}...`;
+}
+
+/**
+ * A lookup's target as it is kept: one line, cut to a length the log accepts. The length is counted in
+ * bytes, as the log counts a message: twelve searches in any script then fit into one message with room left.
+ */
+export const cleanTarget = (v: unknown, max: number = TARGET_MAX): string => {
   const s = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '';
-  return (s.length > TARGET_MAX ? `${s.slice(0, TARGET_MAX - 3)}...` : s) || '(unreadable)';
+  return cutBytes(s, max) || '(unreadable)';
+};
+
+/**
+ * The target of a fetch that was sent on: "asked -> read". Each address gets half the room, so the host of
+ * the address really read is always kept, however long the one asked for was.
+ */
+export const redirectTarget = (asked: string, read: string): string => {
+  const half = Math.floor((TARGET_MAX - 4) / 2);
+  return `${cleanTarget(asked, half)} -> ${cleanTarget(read, half)}`;
 };
 
 /**
@@ -82,9 +133,24 @@ export function lookupFault(report: StreamReport): string | null {
   return null;
 }
 
-/** A fingerprint of a list of lookups, for a record that names the list without carrying it. */
-export function lookupsHash(lookups: Lookup[]): string {
-  return createHash('sha256').update(JSON.stringify(lookups.map((l) => [l.tool, l.target, l.at, l.outcome]))).digest('hex');
+// A model id may carry a context-size suffix such as "[1m]"; it is the same model.
+const baseModel = (m: string): string => m.replace(/\[.*\]$/, '');
+
+/**
+ * Why a lookup run is not the asked model's own clean answer, or null. The CLI reads a fetched page with a
+ * small model of its own, so a second model may be on the bill of a run that looked something up; it may not
+ * have written a turn. Nothing of a user's settings may have loaded.
+ */
+export function strangerFault(report: StreamReport, wanted: string): string | null {
+  if (!report.init) return 'the child never reported its tools';
+  const custom = [...report.init.slashCommands.map((n) => `command ${n}`), ...report.init.skills.map((n) => `skill ${n}`), ...report.init.plugins.map((n) => `plugin ${n}`)];
+  if (custom.length) return `the child loaded: ${custom.join(', ')}`;
+  const others = (report.result?.models ?? []).filter((m) => baseModel(m) !== wanted);
+  const strangers = report.authors.filter((m) => baseModel(m) !== wanted);
+  if (baseModel(report.init.model) !== wanted || report.authors.length === 0 || strangers.length > 0 || (others.length > 0 && report.lookups.length === 0)) {
+    return 'a model other than the one asked produced the answer';
+  }
+  return null;
 }
 
 /** One lookup in a few words, for a note. */

@@ -3,7 +3,7 @@
 // thresholds, or both. The model's reply is a proposal and nothing more: it is validated here, tried as a
 // ghost afterwards, and can take the seat only through the public handover.
 import { lookupNotice } from '../brain/lookups.js';
-import { lookupBudgetMs } from '../brain/settings.js';
+import { writerLookupBudgetMs } from '../brain/settings.js';
 import type { Call, Evidence, Lookup } from '../types.js';
 import { type AskClaude, askClaude, ClaudeError } from './claude.js';
 import type { BrainStore, StoredVersion } from './store.js';
@@ -38,9 +38,11 @@ export interface TrackRecord {
 /**
  * `lookups`: what the writer looked up before the draft that stands; empty when it looked up nothing or the
  * draft came from the call without lookups. `lookupProblem`: why the call with lookups was dropped and the
- * writer asked again without them; `droppedLookups` is what that dropped call had looked up.
+ * writer asked again without them; `droppedLookups` is what that dropped call had looked up, and
+ * `droppedCall` what the tool said it cost (absent when the call printed no result, as one stopped for
+ * running late does).
  */
-export type WriteResult = { lookups: Lookup[]; lookupProblem?: string; droppedLookups?: Lookup[] } & (
+export type WriteResult = { lookups: Lookup[]; lookupProblem?: string; droppedLookups?: Lookup[]; droppedCall?: { costUsd: number; durationMs: number; models: string[] } } & (
   | { ok: true; candidate: BrainVersion; stored?: StoredVersion; changed: ChangedPart[]; why: string; models: string[] }
   | { ok: false; dropped: string[] }
 );
@@ -210,16 +212,18 @@ export async function writeCandidate(opts: WriteOptions): Promise<WriteResult> {
   const started = Date.now();
   const common = { schema: WRITER_SCHEMA, model: opts.writerModel, system: WRITER_SYSTEM, effort: opts.effort ?? 'high', configDir: opts.configDir } as const;
   let reply: Awaited<ReturnType<AskClaude>> | undefined;
-  const looked: Pick<WriteResult, 'lookups' | 'lookupProblem' | 'droppedLookups'> = { lookups: [] };
+  const looked: Pick<WriteResult, 'lookups' | 'lookupProblem' | 'droppedLookups' | 'droppedCall'> = { lookups: [] };
   if (opts.lookups) {
     // One call with lookups, on a part of the time. Whatever goes wrong in it, the writer is asked again
     // below without tools, as before.
     try {
-      reply = await ask({ ...common, prompt: writerPrompt(opts), lookups: true, timeoutMs: lookupBudgetMs(totalMs) });
+      reply = await ask({ ...common, prompt: writerPrompt(opts), lookups: true, timeoutMs: writerLookupBudgetMs(totalMs) });
       looked.lookups = reply.lookups ?? [];
     } catch (err) {
       looked.lookupProblem = (err instanceof Error ? err.message : String(err)).slice(0, 500);
       if (err instanceof ClaudeError && err.lookups.length > 0) looked.droppedLookups = err.lookups;
+      // The dropped call was still paid for: its cost goes to the caller, who books it beside the draft's.
+      if (err instanceof ClaudeError && err.spent.costUsd > 0) looked.droppedCall = err.spent;
     }
   }
   if (!reply) {

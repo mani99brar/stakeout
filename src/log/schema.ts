@@ -82,6 +82,7 @@ export const CallSchema = z.strictObject({
     .optional(),
   drill: z.boolean().optional(),
   lookups,
+  lookupsDropped: lookups,
 });
 
 export const QuestionSchema = z
@@ -225,6 +226,7 @@ export const LogMessageSchema = z.discriminatedUnion('type', [
     changed: z.array(z.enum(['prompt', 'thresholds', 'model'])).max(3),
     drill,
     lookups,
+    lookupsDropped: lookups,
   }),
 ]);
 

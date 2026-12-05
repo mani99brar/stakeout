@@ -122,6 +122,8 @@ export function cleanDecision(raw: unknown, input: DecisionInput, version: Brain
   // What the version looked up before it answered is rebuilt the same way, and goes on the log with its call.
   const looked = cleanLookups(raw.lookups);
   if (looked.length > 0) decision.lookups = looked;
+  const dropped = cleanLookups(raw.lookupsDropped);
+  if (dropped.length > 0) decision.lookupsDropped = dropped;
   return { decision };
 }
 
@@ -345,6 +347,7 @@ export class GhostRun {
     };
     if (decision.fractionBps !== undefined) call.fractionBps = decision.fractionBps;
     if (decision.lookups && decision.lookups.length > 0) call.lookups = decision.lookups;
+    if (decision.lookupsDropped && decision.lookupsDropped.length > 0) call.lookupsDropped = decision.lookupsDropped;
     if (entry.replay) call.drill = true;
     try {
       const ref = await this.log.publish(

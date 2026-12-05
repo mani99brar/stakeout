@@ -250,8 +250,18 @@ export class HeirFlow {
         ...(order !== undefined ? { order } : {}),
         // What the writer looked up before this draft is announced with it.
         ...(result.lookups.length > 0 ? { lookups: result.lookups.slice(0, LOOKUPS_MAX) } : {}),
+        ...(result.droppedLookups && result.droppedLookups.length > 0 ? { lookupsDropped: result.droppedLookups.slice(0, LOOKUPS_MAX) } : {}),
       };
       agent.save();
+    }
+    // The call with lookups that was dropped cost money too: it is booked on its own line, so the books show
+    // as many calls as the round counted.
+    if (result.droppedCall) {
+      try {
+        await agent.upkeep.bookWriterCall(s, { output: {}, ...result.droppedCall }, 'a call with lookups that was dropped');
+      } catch (err) {
+        agent.note(`heir: the cost of the writer's dropped call could not be booked: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
     if (answer) {
       try {
@@ -315,6 +325,7 @@ export class HeirFlow {
         parentHash: parent.hash,
         changed: pending.changed ?? changedParts(parent.config, draft.config),
         ...(pending.lookups && pending.lookups.length > 0 ? { lookups: pending.lookups } : {}),
+        ...(pending.lookupsDropped && pending.lookupsDropped.length > 0 ? { lookupsDropped: pending.lookupsDropped } : {}),
       });
     } catch (err) {
       agent.note(`heir: the draft ${pending.hash.slice(0, 12)} is kept but its message did not reach the log; tried again at the next pass: ${err instanceof Error ? err.message : String(err)}`);

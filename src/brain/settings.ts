@@ -31,27 +31,40 @@ export interface BrainSettings {
   lookups: { review: boolean; writer: boolean };
   /**
    * The most time a deep review may spend on its try with lookups. What is left of the review's own limit
-   * is kept for the answer without them, so a slow lookup never makes the review late. Undefined: six
-   * tenths of the review's limit. Never more than eight tenths, whatever is set.
+   * is kept for the answer without them, so a slow lookup never makes the review late. Undefined: a third
+   * of the review's limit. Never more than half, whatever is set.
    */
   lookupTimeoutMs?: number;
 }
 
-/** How long the try with lookups may run, out of a whole limit of `totalMs`. */
+/**
+ * How long the deep review's try with lookups may run, out of a whole limit of `totalMs`. A third by default
+ * and never more than half: a lookup that hangs then holds an exit back for a third of the limit at most, and
+ * the answer without tools always has at least half of it.
+ */
 export function lookupBudgetMs(totalMs: number, setMs?: number): number {
-  return Math.max(1, Math.round(Math.min(setMs ?? totalMs * 0.6, totalMs * 0.8)));
+  return Math.max(1, Math.round(Math.min(setMs ?? totalMs / 3, totalMs * 0.5)));
+}
+
+/**
+ * The same for the heir's writer: six tenths. A draft is a long answer and no exit waits for it, so its call
+ * with lookups gets the larger part of the time.
+ */
+export function writerLookupBudgetMs(totalMs: number): number {
+  return Math.max(1, Math.round(totalMs * 0.6));
 }
 
 const LOOKUP_ROLES = ['review', 'writer'] as const;
-/** Reads STAKEOUT_LOOKUPS: a list of roles (review, writer), or "none". Blank means both. */
+/** Reads STAKEOUT_LOOKUPS: "both", "none", or a list of roles (review, writer). Blank means both. */
 export function lookupRoles(value: string | undefined): BrainSettings['lookups'] {
-  const v = (value ?? '').trim();
-  if (v === '') return { review: true, writer: true };
+  // Read as an owner types it: capitals, spaces and a comma left at the end do not stop the start.
+  const v = (value ?? '').trim().toLowerCase();
+  if (v === '' || v === 'both') return { review: true, writer: true };
   if (v === 'none') return { review: false, writer: false };
-  const named = v.split(',').map((x) => x.trim());
+  const named = v.split(',').map((x) => x.trim()).filter((x) => x !== '');
   const unknown = named.filter((x) => !(LOOKUP_ROLES as readonly string[]).includes(x));
   // The quick check is not a choice here: a typed "screen" must stop the start, not be passed over.
-  if (unknown.length) throw new Error(`STAKEOUT_LOOKUPS must be none, or a list of: ${LOOKUP_ROLES.join(', ')} (the quick check never looks things up)`);
+  if (unknown.length || named.length === 0) throw new Error(`STAKEOUT_LOOKUPS must be both, none, or a list of: ${LOOKUP_ROLES.join(', ')} (the quick check never looks things up)`);
   return { review: named.includes('review'), writer: named.includes('writer') };
 }
 

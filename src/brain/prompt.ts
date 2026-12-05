@@ -116,6 +116,8 @@ const WITH_LOOKUPS = [
   lookupNotice('to check a fact your answer turns on and the records do not settle: who holds a key now, what a pool holds, whether a notice is real'),
   '- In `reason` you may state a fact a lookup showed you, saying in words where you read it. `evidence` still',
   '  takes only links from `linksYouMayCite`.',
+  '- Code holds you to the rule on entries: a RE-ENTER given after a lookup counts only when the same records,',
+  '  judged once more without any lookup, also say RE-ENTER for that venue.',
   '',
   'When you have looked, return one answer in the required structure, once. You choose a word; you never name',
   'an amount, an account or a destination.',

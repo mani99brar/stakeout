@@ -12,6 +12,10 @@
 // (to a short list of hosts) and web search (see lookups.ts). Every lookup it makes is recorded and travels
 // with its answer. If that try fails in any way, the review is asked again without tools, as before, inside
 // the same time limit. The quick check never gets a tool.
+//
+// Money goes in on a lookup's word only when the records alone say so too: a RE-ENTER given after a lookup
+// is asked once more without tools, and stands only where that second answer also says RE-ENTER. What a
+// stranger can publish for a search to find may make the agent more careful; it cannot by itself put money in.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,7 +30,7 @@ import {
 import { isLater } from '../leash/value.js';
 import type { Brain, DecisionInput, Lookup, PositionState } from '../types.js';
 import { type FailureCause, ruleDecision } from './fallback.js';
-import { ANSWER_TOOL, lookupFault, lookupFlags } from './lookups.js';
+import { ANSWER_TOOL, lookupFault, lookupFlags, MAX_LOOKUPS } from './lookups.js';
 import { type JudgementInput, type Mode, renderPrompt, venuesInPlay, venuesWithOpenQuestion } from './prompt.js';
 import { type Runner, readStream, spawnRunner, type StreamReport } from './runner.js';
 import { answerListSchema } from './schema.js';
@@ -141,6 +145,13 @@ const LIMIT = /usage limit|rate limit|limit reached|quota|too many requests|over
 // A model id may carry a context-size suffix such as "[1m]"; it is the same model.
 const baseModel = (m: string): string => m.replace(/\[.*\]$/, '');
 
+/** Carries the answer that stands out of the try with lookups: the review without tools was already asked. */
+class Standing extends Error {
+  constructor(readonly outcome: BrainDecision | Failed) {
+    super('the answer without lookups stands');
+  }
+}
+
 class Failed extends Error {
   constructor(
     readonly cause: FailureCause,
@@ -235,6 +246,13 @@ export class ClaudeBrain implements Brain {
         };
       }
     }
+    // Lookups of a try that was dropped informed no word of this answer. They were still made in this call,
+    // so they travel with it under their own name, and a reader of the log sees them too.
+    if (!trace.lookupsUsed && trace.lookups.length > 0) {
+      const dropped = trace.lookups.slice(0, MAX_LOOKUPS);
+      decision.lookupsDropped = dropped;
+      for (const d of decision.perVenue ?? []) d.lookupsDropped = dropped;
+    }
     trace.seconds = (Date.now() - started) / 1000;
     try {
       this.opts.onTrace?.(trace);
@@ -267,13 +285,21 @@ export class ClaudeBrain implements Brain {
       try {
         const prompt = renderPrompt(this.version, mode, input, undefined, { lookups: true });
         const report = await this.runOnce([...flags, schema], prompt.text, lookupBudgetMs(timeoutMs, this.settings.lookupTimeoutMs), trace, model, true);
-        const decision = this.decisionFrom(report, input, mode, model, trace);
-        // The lookups travel with every word of this answer: a reader of a call sees what the model looked at.
+        let decision = this.decisionFrom(report, input, mode, model, trace);
         const made = trace.lookups.slice();
+        const entries = (decision.perVenue ?? [decision]).filter((d) => d.word === 'RE-ENTER').map((d) => d.venueId);
+        // Money in after a lookup: the records alone must say so too.
+        if (made.length > 0 && entries.length > 0) decision = await this.confirmEntries(decision, entries, input, schema, model, deadline, trace);
+        // The lookups travel with every word of this answer: a reader of a call sees what the model looked at.
         if (made.length > 0) for (const d of decision.perVenue ?? [decision]) d.lookups = made;
         trace.lookupsUsed = true;
         return made.length > 0 ? { ...decision, lookups: made } : decision;
       } catch (e) {
+        // The review without lookups has already been asked, to confirm an entry: what it gave is what stands.
+        if (e instanceof Standing) {
+          if (e.outcome instanceof Failed) throw e.outcome;
+          return e.outcome;
+        }
         if (!(e instanceof Failed) || NO_SECOND_TRY.includes(e.cause)) throw e;
         trace.lookupProblem = `${e.cause}: ${e.detail}`.slice(0, 500);
         // What the dropped try said is not the answer on record; the next try's is.
@@ -283,6 +309,11 @@ export class ClaudeBrain implements Brain {
       }
     }
 
+    return this.askWithoutTools(mode, input, schema, model, deadline, trace);
+  }
+
+  /** The answer without tools, as every check was asked before lookups: on the time left, checked like any answer. */
+  private async askWithoutTools(mode: Mode, input: JudgementInput, schema: string, model: string, deadline: number, trace: BrainTrace): Promise<BrainDecision> {
     const prompt = renderPrompt(this.version, mode, input);
     const flags = this.flagsFor(mode, model, false);
     trace.flags = [...flags, '<schema>'];
@@ -301,6 +332,49 @@ export class ClaudeBrain implements Brain {
     }
     if (!report?.result || !report.init) throw new Failed('cli-error', 'no report');
     return this.decisionFrom(report, input, mode, model, trace);
+  }
+
+  /**
+   * A RE-ENTER given after a lookup, asked once more without tools. Returns the answer with lookups when the
+   * second answer says RE-ENTER for every one of `entries` too. Where it does not, those entries are taken
+   * out and the other words of the answer with lookups stand: a lookup may always make the agent more
+   * careful. When no word is left, the second answer stands whole, or its failure does (thrown as Standing).
+   */
+  private async confirmEntries(looked: BrainDecision, entries: string[], input: JudgementInput, schema: string, model: string, deadline: number, trace: BrainTrace): Promise<BrainDecision> {
+    // The trace keeps the answer with lookups as the one on record; the second answer only confirms it.
+    const kept = { ...trace };
+    const keep = (): void => {
+      const { attempts, costUsd, lookups } = trace;
+      for (const key of ['needsDeepReview', 'detail', 'cause'] as const) delete trace[key];
+      Object.assign(trace, kept, { attempts, costUsd, lookups });
+    };
+    let second: BrainDecision | undefined;
+    let failed: Failed | undefined;
+    try {
+      second = await this.askWithoutTools('review', input, schema, model, deadline, trace);
+    } catch (e) {
+      failed = e instanceof Failed ? e : new Failed('internal', 'the request could not be built');
+    }
+    const agreed = new Set((second?.perVenue ?? (second ? [second] : [])).filter((d) => d.word === 'RE-ENTER').map((d) => d.venueId));
+    const open = entries.filter((id) => !agreed.has(id));
+    if (open.length === 0) {
+      keep();
+      return looked;
+    }
+    const note = `RE-ENTER after a lookup was not confirmed by the review without lookups${failed ? ` (${failed.cause}: ${failed.detail})` : ''}`.slice(0, 300);
+    const rest = (looked.perVenue ?? [looked]).filter((d) => !open.includes(d.venueId));
+    if (rest.length === 0) {
+      // Nothing of the answer with lookups is left. The second answer stands whole: it is the review as it
+      // was before lookups, and the trace already holds it. If there is none, its failure stands.
+      trace.lookupProblem = `${note}: ${open.join(', ')}`.slice(0, 500);
+      if (failed) trace.answers = kept.answers.map((a) => ({ ...a, refused: a.refused ?? note }));
+      throw new Standing(second ?? failed!);
+    }
+    keep();
+    for (const a of trace.answers) if (open.includes(a.venueId) && a.refused === undefined) a.refused = note;
+    trace.detail = `answers dropped: ${open.map((id) => `${id} (${note})`).join('; ')}`.slice(0, 500);
+    const urgent = byUrgency(rest);
+    return { ...urgent[0]!, perVenue: urgent };
   }
 
   /** The child's arguments, without the schema's text. With lookups, the two read-only tools replace the empty tool list. */

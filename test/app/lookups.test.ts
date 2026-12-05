@@ -49,7 +49,8 @@ describe('lookups in a round', () => {
     const looked = withLookups(h);
     await h.signLeash();
     h.drill('B');
-    h.model({ venues: [{ word: 'STAY', reason: 'Something needs a closer look.' }], needsDeepReview: true }, { ...ENTER, reason: 'The mirror node shows the freeze key unused; the pool is graded B.' });
+    // Money in after a lookup is asked once more without tools: the third answer is that review's, and it agrees.
+    h.checks({ venues: [{ word: 'STAY', reason: 'Something needs a closer look.' }], needsDeepReview: true }, { ...ENTER, reason: 'The mirror node shows the freeze key unused; the pool is graded B.' }, { ...ENTER, reason: 'The records alone show the pool graded B.' });
     const report = await h.round();
     const expected: Lookup[] = [
       { tool: 'fetch', target: MIRROR, at: looked.at(), outcome: 'ok' },
@@ -58,13 +59,16 @@ describe('lookups in a round', () => {
 
     // The quick check was started without tools, the deep review with the two lookup tools.
     const starts = h.asked.map((a) => (JSON.parse(a) as { args: string[] }).args);
-    expect(starts).toHaveLength(2);
+    expect(starts).toHaveLength(3);
     expect(starts[0]![starts[0]!.indexOf('--tools') + 1]).toBe('');
     expect(starts[1]![starts[1]!.indexOf('--tools') + 1]).toBe('WebFetch,WebSearch');
+    expect(starts[2]![starts[2]!.indexOf('--tools') + 1]).toBe('');
+    expect(report.modelCalls).toBe(3);
 
     const calls = await h.calls();
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ word: 'RE-ENTER', decidedBy: { by: 'model' }, lookups: expected });
+    expect(calls[0]).toMatchObject({ word: 'RE-ENTER', decidedBy: { by: 'model' }, lookups: expected, reason: 'The mirror node shows the freeze key unused; the pool is graded B.' });
+    expect(calls[0]!.lookupsDropped).toBeUndefined();
     expect(h.position().open).toBe(true);
 
     const records = recordsOf(h);
@@ -87,10 +91,33 @@ describe('lookups in a round', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]!.word).toBe('RE-ENTER');
     expect(calls[0]!.lookups).toBeUndefined();
+    // The dropped try's lookup informed no word of the call, and is on the public log under its own name.
+    expect(calls[0]!.lookupsDropped).toMatchObject([{ tool: 'fetch', target: MIRROR, outcome: 'failed' }]);
+    expect(h.lines.some((l) => l.startsWith('SAY call #') && l.includes(`[looked up, in a try that was dropped: fetch ${MIRROR} (failed)]`))).toBe(true);
     expect(h.position().open).toBe(true);
     const deep = recordsOf(h).find((r) => r.check === 'deep')!;
     expect(deep).toMatchObject({ outcome: 'answered', lookupsUsed: false, attempts: 2 });
     expect(deep.lookups).toMatchObject([{ tool: 'fetch', target: MIRROR, outcome: 'failed' }]);
     expect(deep.lookupProblem).toMatch(/^timeout/);
+  });
+
+  it('RE-ENTER after a lookup that the records alone do not carry: nothing is entered, and no call is made', async () => {
+    const h = makeHarness({ usdc: 40_000_000n });
+    withLookups(h);
+    await h.signLeash();
+    h.drill('B');
+    h.checks(
+      { venues: [{ word: 'STAY', reason: 'Something needs a closer look.' }], needsDeepReview: true },
+      { ...ENTER, reason: 'A search result says the pool is safe again.' },
+      { venues: [{ word: 'STAY', reason: 'The records alone do not show the cause resolved.' }] },
+    );
+    const report = await h.round();
+    expect(report.modelCalls).toBe(3);
+    expect(await h.calls()).toEqual([]);
+    expect(h.position().open).toBe(false);
+    const deep = recordsOf(h).find((r) => r.check === 'deep')!;
+    expect(deep).toMatchObject({ word: 'STAY', lookupsUsed: false });
+    expect(deep.lookups).toHaveLength(2);
+    expect(deep.lookupProblem).toMatch(/RE-ENTER after a lookup was not confirmed by the review without lookups/);
   });
 });

@@ -18,8 +18,8 @@ const AT = '2026-12-05T09:00:02.000Z';
 
 interface Step { tool: string; input: Record<string, unknown>; refused?: boolean }
 /** What the real tool prints for a call with lookups: its tools, each tool call and its result, then the result. */
-function events(o: { tools?: string[]; steps?: Step[]; output?: unknown; answers?: number } = {}): string {
-  const lines: unknown[] = [{ type: 'system', subtype: 'init', tools: o.tools ?? ['StructuredOutput', 'WebFetch', 'WebSearch'], mcp_servers: [], model: 'claude-opus-5-5' }];
+function events(o: { tools?: string[]; steps?: Step[]; output?: unknown; answers?: number; answeredBy?: string; started?: Record<string, unknown> } = {}): string {
+  const lines: unknown[] = [{ type: 'system', subtype: 'init', tools: o.tools ?? ['StructuredOutput', 'WebFetch', 'WebSearch'], mcp_servers: [], model: 'claude-opus-5-5', ...o.started }];
   (o.steps ?? []).forEach((s, i) => {
     const id = `t${i}`;
     lines.push({ type: 'assistant', timestamp: AT, message: { model: 'claude-opus-5-5', content: [{ type: 'tool_use', id, name: s.tool, input: s.input }] } });
@@ -31,7 +31,7 @@ function events(o: { tools?: string[]; steps?: Step[]; output?: unknown; answers
     });
   });
   const output = 'output' in o ? o.output : { word: 'yes' };
-  for (let i = 0; i < (o.answers ?? 1); i++) lines.push({ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'tool_use', name: 'StructuredOutput', input: i === 0 ? output : { word: `other ${i}` } }] } });
+  for (let i = 0; i < (o.answers ?? 1); i++) lines.push({ type: 'assistant', message: { model: o.answeredBy ?? 'claude-opus-5-5', content: [{ type: 'tool_use', name: 'StructuredOutput', input: i === 0 ? output : { word: `other ${i}` } }] } });
   lines.push({ type: 'result', subtype: 'success', is_error: false, duration_ms: 12, total_cost_usd: 0.42, modelUsage: { 'claude-opus-5-5': {}, 'claude-haiku-5-5': {} }, structured_output: output });
   return lines.map((l) => JSON.stringify(l)).join('\n') + '\n';
 }
@@ -91,6 +91,33 @@ describe('the reply of a call with lookups', () => {
       expect((err as ClaudeError).lookups).toEqual([{ tool: 'fetch', target: MIRROR, at: AT, outcome: 'ok' }]);
     }
   });
+  it('a refused reply still says what the call cost, so the caller can book it', () => {
+    try {
+      readLookupReply(events({ steps: [FETCH, { tool: 'Bash', input: {} }] }));
+      expect.unreachable();
+    } catch (err) {
+      expect((err as ClaudeError).spent).toEqual({ costUsd: 0.42, durationMs: 12, models: ['claude-opus-5-5', 'claude-haiku-5-5'] });
+    }
+    // A call that printed no result reports no cost: the tool never said one.
+    try {
+      readLookupReply(events({ steps: [FETCH] }).split('\n').slice(0, 3).join('\n'));
+      expect.unreachable();
+    } catch (err) {
+      expect((err as ClaudeError).spent).toEqual({ costUsd: 0, durationMs: 0, models: [] });
+      expect((err as ClaudeError).lookups).toHaveLength(1);
+    }
+  });
+  it('is held to the same check as the deep review\'s run: the model asked wrote every turn, and nothing of a user\'s settings loaded', () => {
+    const now = () => new Date(AT);
+    expect(readLookupReply(events({ steps: [FETCH] }), now, 'claude-opus-5-5').output).toEqual({ word: 'yes' });
+    // The small model that read the page is on the bill; it may not have written the answer.
+    expect(() => readLookupReply(events({ steps: [FETCH], answeredBy: 'claude-haiku-5-5' }), now, 'claude-opus-5-5')).toThrow(/a model other than the one asked produced the answer/);
+    expect(() => readLookupReply(events({ steps: [FETCH] }), now, 'claude-fable-5-2')).toThrow(/a model other than the one asked/);
+    // A second model on the bill of a run that looked nothing up is not explained by anything.
+    expect(() => readLookupReply(events(), now, 'claude-opus-5-5')).toThrow(/a model other than the one asked/);
+    expect(() => readLookupReply(events({ steps: [FETCH], started: { skills: ['a-user-skill'] } }), now, 'claude-opus-5-5')).toThrow(/the child loaded: skill a-user-skill/);
+    expect(() => readLookupReply(events({ steps: [FETCH], started: { plugins: [{ name: 'x', path: '/home/u/.claude/plugins/x' }] } }), now, 'claude-opus-5-5')).toThrow(/plugin x/);
+  });
   it('is refused with no result, and the recorded live call is refused for its stray fetch', () => {
     expect(() => readLookupReply('nothing useful')).toThrow(/no result/);
     expect(() => readLookupReply(readFileSync(PROBE, 'utf8'))).toThrow(/docs\.python\.org/);
@@ -121,6 +148,14 @@ describe('a call with lookups, through a real child process', () => {
     expect(seen.args).toEqual(claudeArgs({ prompt: '', schema, model: 'claude-opus-5-5', lookups: true }));
     expect(seen.files).toEqual([]);
     expect(seen.env.filter((k) => /STAKEOUT|ANTHROPIC|KEY|TOKEN/i.test(k))).toEqual([]);
+  });
+
+  it('an answer written by another model than the one asked is not the writer\'s draft', async () => {
+    stub(`process.stdout.write(${JSON.stringify(events({ steps: [FETCH], answeredBy: 'claude-haiku-5-5' }))});`);
+    const err = await askClaude({ prompt: 'x', schema, model: 'claude-opus-5-5', bin, lookups: true }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ kind: 'lookups', spent: { costUsd: 0.42 } });
+    expect((err as ClaudeError).message).toMatch(/a model other than the one asked/);
+    expect((err as ClaudeError).lookups).toHaveLength(1);
   });
 
   it('a lookup that hangs is cut off at the deadline, and what was looked up is kept on the error', async () => {
@@ -183,6 +218,24 @@ describe('the writer with lookups', () => {
     expect(r.lookups).toEqual([]);
     expect(r.droppedLookups).toEqual(LOOKED);
     expect(r.lookupProblem).toMatch(/no answer within 60000 ms/);
+  });
+
+  it('a call with lookups that came back and was dropped: what it cost is returned, for the books', async () => {
+    const spent = { costUsd: 0.25, durationMs: 9000, models: ['claude-opus-5-5', 'claude-haiku-5-5'] };
+    const ask: AskClaude = async (a) => {
+      if (a.lookups) throw new ClaudeError('lookups', 'the call with lookups cannot be used: the model called: Bash', LOOKED, spent);
+      return { output: good, models: ['claude-opus-5-5'], durationMs: 1, costUsd: 0.1 };
+    };
+    const r = await writeCandidate({ ...base, ask, lookups: true, timeoutMs: 100_000 });
+    expect(r.ok).toBe(true);
+    expect(r.droppedCall).toEqual(spent);
+    expect(r.droppedLookups).toEqual(LOOKED);
+    // A call stopped for running late printed no cost, and none is made up.
+    const late: AskClaude = async (a) => {
+      if (a.lookups) throw new ClaudeError('timeout', 'no answer', LOOKED);
+      return { output: good, models: ['claude-opus-5-5'], durationMs: 1, costUsd: 0.1 };
+    };
+    expect((await writeCandidate({ ...base, ask: late, lookups: true, timeoutMs: 100_000 })).droppedCall).toBeUndefined();
   });
 
   it('asks once, without tools, when lookups are off', async () => {

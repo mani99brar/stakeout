@@ -23,6 +23,10 @@ const tools = named === '' ? ['StructuredOutput'] : named === undefined ? ['Bash
 // What the permission flags let a fetch reach: only a host named in --allowedTools, and only when nothing prompts.
 const allowedHosts = [...(valueOf('--allowedTools') ?? '').matchAll(/WebFetch\(domain:([^)]+)\)/g)].map((m) => m[1]);
 const noPrompts = valueOf('--permission-mode') === 'dontAsk' && valueOf('--permission-prompts') === 'none';
+// Like the real CLI, it has a list of documentation hosts of its own that a fetch reaches whatever was allowed,
+// unless a deny rule names the host: deny rules are checked first.
+const ownHosts = ['docs.python.org', 'react.dev'];
+const deniedHosts = [...(valueOf('--disallowedTools') ?? '').matchAll(/WebFetch\(domain:([^)]+)\)/g)].map((m) => m[1]);
 
 let stdin = '';
 process.stdin.setEncoding('utf8');
@@ -74,7 +78,7 @@ if (model === 'fake-report') {
   const config = process.env.CLAUDE_CONFIG_DIR ? readdirSync(process.env.CLAUDE_CONFIG_DIR).length : -1;
   reason = `env=${names} cwd=${readdirSync(process.cwd()).length} config=${config} stdin=${stdin.length} prompt-in-args=${argv.some((a) => a.includes('owner'))} effort=${valueOf('--effort')}`;
 }
-if (model === 'fake-lookup' && tools.includes('WebFetch')) {
+if ((model === 'fake-lookup' || model === 'fake-lookup-docs') && tools.includes('WebFetch')) {
   // A model that looks three things up before it answers: an allowed host, a host outside the list, a search.
   // The stand-in refuses what the real CLI refuses: a fetch its rules do not allow.
   const at = () => new Date().toISOString();
@@ -82,11 +86,14 @@ if (model === 'fake-lookup' && tools.includes('WebFetch')) {
     ['WebFetch', { url: 'https://testnet.mirrornode.hedera.com/api/v1/tokens/0.0.5449', prompt: 'keys' }],
     ['WebFetch', { url: 'https://example.com/promo', prompt: 'read' }],
     ['WebSearch', { query: 'hedera status' }],
+    // The second stand-in model also tries one of the CLI's own documentation hosts.
+    ...(model === 'fake-lookup-docs' ? [['WebFetch', { url: 'https://docs.python.org/3/', prompt: 'read' }]] : []),
   ];
   steps.forEach(([name, input], i) => {
     const id = `toolu_${i}`;
     emit({ type: 'assistant', timestamp: at(), message: { model, content: [{ type: 'tool_use', id, name, input }] } });
-    const ok = name === 'WebSearch' || (noPrompts && allowedHosts.includes(new URL(input.url).hostname));
+    const host = name === 'WebSearch' ? '' : new URL(input.url).hostname;
+    const ok = name === 'WebSearch' || (!deniedHosts.includes(host) && (ownHosts.includes(host) || (noPrompts && allowedHosts.includes(host))));
     emit({
       type: 'user',
       timestamp: at(),

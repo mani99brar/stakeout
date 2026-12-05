@@ -45,4 +45,46 @@ describe('an heir on trial', () => {
     // Whatever the comparison said, the live version is still the live one.
     expect(new BrainStore(h.parts.brainsDir).activeHash()).toBe(live.hash);
   });
+
+  it('a candidate on trial is asked only after the live exit has been said and done: a trial never holds an exit back', async () => {
+    const h = makeHarness({ usdc: 40_000_000n, features: ['heir'], tune: { ghostSettleMs: 0 } });
+    const store = new BrainStore(h.parts.brainsDir);
+    const live = store.active()!;
+    store.putCandidate(
+      live.hash,
+      { model: live.model, promptTemplate: live.promptTemplate, thresholds: { ...live.thresholds, unsureBand: live.thresholds.unsureBand + 1 } },
+      { createdAt: h.now().toISOString(), writtenBy: 'the agent', note: 'A wider unsure band, for a test.' },
+    );
+    // What was already said and done on the chain when each model call started. Set before the trial begins:
+    // the candidate's brain is built with the runner the agent has then.
+    const seen: { said: number; open: boolean }[] = [];
+    const inner = h.parts.brain.runner!;
+    h.parts.brain = {
+      ...h.parts.brain,
+      runner: async (req) => {
+        seen.push({ said: h.lines.filter((l) => l.startsWith('SAY call #') && l.includes('LEAVE')).length, open: h.position().open });
+        return inner(req);
+      },
+    };
+    await h.signLeash();
+    h.drill('B');
+    h.model(ENTER);
+    const first = await h.round();
+    expect(first.notes.some((n) => n.includes('ghost run'))).toBe(true);
+    expect(h.position().open).toBe(true);
+    seen.length = 0;
+
+    h.advance(3_600_000);
+    h.drill('B');
+    h.model({ word: 'LEAVE', kind: 'allocation', reason: 'The fees here do not pay for the risk this week (live).', evidence: [] }, { reason: 'Nothing unusual (candidate).' });
+    const second = await h.round();
+    expect(second.notes.some((n) => n.includes('heir: the candidate was shown the same records as the live version'))).toBe(true);
+    // The live quick check starts with nothing said; the candidate's call starts with the LEAVE said and the money out.
+    expect(seen).toEqual([
+      { said: 0, open: true },
+      { said: 1, open: false },
+    ]);
+    // The candidate was still shown the case as the live version saw it: money placed, and it answered STAY.
+    expect(h.agent.heir.phase).toBe('ghost');
+  });
 });

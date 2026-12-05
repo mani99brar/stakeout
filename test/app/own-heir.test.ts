@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { Agent } from '../../src/app/agent.js';
 import { bigJson } from '../../src/app/local.js';
 import { readGovernance } from '../../src/log/standing.js';
-import type { ClaudeAnswer, ClaudeAsk } from '../../src/heir/claude.js';
+import { type ClaudeAnswer, type ClaudeAsk, ClaudeError } from '../../src/heir/claude.js';
 import { BrainStore } from '../../src/heir/store.js';
 import type { Book } from '../../src/score/book.js';
 import type { Call, LogMessage, Lookup } from '../../src/types.js';
@@ -13,11 +13,13 @@ import { ENTER, type Harness, makeHarness } from './harness.js';
 const HOUR = 3_600_000;
 
 /** The writer's model, as the CLI answers: a changed set of thresholds and a reason. */
-function writer(h: () => Harness, opts: { fail?: boolean; looked?: Lookup[] } = {}) {
+function writer(h: () => Harness, opts: { fail?: boolean; looked?: Lookup[]; lookupCallDropped?: Lookup[] } = {}) {
   const asked: ClaudeAsk[] = [];
   const ask = async (a: ClaudeAsk): Promise<ClaudeAnswer> => {
     asked.push(a);
     if (opts.fail) throw new Error('the claude tool gave no answer within 300000 ms');
+    // The call with lookups came back, was paid for, and failed the fence: its lookups and its cost are on the error.
+    if (a.lookups && opts.lookupCallDropped) throw new ClaudeError('lookups', 'the call with lookups cannot be used: the model called: Bash', opts.lookupCallDropped, { costUsd: 0.25, durationMs: 9000, models: ['claude-opus-5-5', 'claude-haiku-5-5'] });
     const live = new BrainStore(h().parts.brainsDir).active();
     return {
       output: {
@@ -130,6 +132,31 @@ describe('the agent drafts its own heir', () => {
     // The existing step picks the draft up at the same pass.
     expect(notes.some((n) => n.includes(`ghost run`) && n.includes(kept.slice(0, 12)))).toBe(true);
     expect(h.agent.heir.phase).toBe('ghost');
+  });
+
+  it('a call with lookups that was dropped: its cost is booked beside the draft\'s, and its lookups are announced with the draft as dropped', async () => {
+    let h!: Harness;
+    const looked: Lookup[] = [{ tool: 'fetch', target: 'https://hashscan.io/mainnet/token/0.0.456858', at: '2026-12-04T10:00:00.000Z', outcome: 'ok' }];
+    const w = writer(() => h, { lookupCallDropped: looked });
+    h = makeHarness({ features: ['heir'], heirAsk: w.ask });
+    await h.signLeash();
+    const first = await h.round();
+    await seedCalls(h, first.at, ['STAY', 'STAY', 'STAY', 'STAY', 'STAY', 'LEAVE']);
+    h.advance(HOUR);
+    let notes: string[] = [];
+    for (let i = 0; i < 25 && w.asked.length === 0; i++) notes = await hourOn(h);
+    expect(w.asked.map((x) => x.lookups === true)).toEqual([true, false]);
+
+    // Two calls were made and both are in the books: the dropped one on its own line.
+    const lines = h.parts.books!.all().filter((l) => /heir's writer/.test(l.note ?? ''));
+    expect(lines.map((l) => l.usd).sort()).toEqual([0.25, 0.37]);
+    expect(lines.find((l) => l.usd === 0.25)!.note).toContain('a call with lookups that was dropped');
+    expect(lines.find((l) => l.usd === 0.25)!.side).toBe('disclosed');
+
+    const [draft] = await drafts(h);
+    expect(draft!.lookups).toBeUndefined();
+    expect(draft!.lookupsDropped).toEqual(looked);
+    expect(notes.some((n) => n.includes('heir: the writer looked up, in the call that was dropped: fetch https://hashscan.io/mainnet/token/0.0.456858'))).toBe(true);
   });
 
   it('does not ask again after a failed draft, not across a restart, and not after a day on the same record', async () => {

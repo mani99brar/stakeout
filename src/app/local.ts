@@ -66,7 +66,7 @@ export interface LocalState {
     throughSeq?: number;
     ordersThrough?: number;
     last?: { at: string; ok: boolean; why: string; hash?: string };
-    unannounced?: { hash: string; why: string; record: CandidateRecord; order?: number; changed?: ('prompt' | 'thresholds' | 'model')[]; lookups?: Lookup[] };
+    unannounced?: { hash: string; why: string; record: CandidateRecord; order?: number; changed?: ('prompt' | 'thresholds' | 'model')[]; lookups?: Lookup[]; lookupsDropped?: Lookup[] };
   };
 }
 

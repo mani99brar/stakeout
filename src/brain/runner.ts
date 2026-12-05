@@ -6,7 +6,7 @@
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import type { Lookup } from '../types.js';
-import { ANSWER_TOOL, cleanTarget } from './lookups.js';
+import { ANSWER_TOOL, cleanTarget, redirectTarget } from './lookups.js';
 
 export interface RunRequest {
   bin: string;
@@ -218,7 +218,7 @@ export function readStream(stdout: string): StreamReport {
         // The CLI names the address a fetch really read. Where that is not the one asked for (a redirect),
         // both are kept, and the check of the allowed hosts then sees an address that is not on the list.
         const read = isObject(ev.tool_use_result) ? str(ev.tool_use_result.url) : '';
-        if (lookup.tool === 'fetch' && read && cleanTarget(read) !== lookup.target) lookup.target = cleanTarget(`${lookup.target} -> ${read}`);
+        if (lookup.tool === 'fetch' && read && cleanTarget(read) !== lookup.target) lookup.target = redirectTarget(lookup.target, read);
       }
     } else if (ev.type === 'result') {
       if (report.result) report.conflict = 'more than one result event';

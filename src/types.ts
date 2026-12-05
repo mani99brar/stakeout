@@ -187,6 +187,7 @@ export interface Call {
   expects?: { lossAvoidedUsd?: number; feesGivenUpPerHourUsd?: number };
   drill?: boolean; // true for a labelled rehearsal
   lookups?: Lookup[]; // what the model looked up before this answer; absent when it looked up nothing
+  lookupsDropped?: Lookup[]; // lookups of a try whose answer was dropped: made in this call, read by no word of it
 }
 
 /** A pointer to one message on a Hedera topic. */
@@ -328,6 +329,7 @@ export type LogMessage =
       changed: ('prompt' | 'thresholds' | 'model')[];
       drill?: boolean;
       lookups?: Lookup[]; // what the writer looked up before it drafted; absent when it looked up nothing
+      lookupsDropped?: Lookup[]; // what the writer looked up in a call whose draft was dropped
     };
 
 /** What the record a draft was written from held, in counts. */
@@ -432,6 +434,7 @@ export interface Decision {
   decidedBy: DecidedBy;
   needsDeepReview?: boolean; // the quick check asks for a closer look instead of deciding
   lookups?: Lookup[]; // what the model looked up before this answer
+  lookupsDropped?: Lookup[]; // what it looked up in a try whose answer was dropped
   ask?: Pick<Question, 'text' | 'closesAt' | 'settlesBy'>; // unsure, and a better answer is worth paying for
 }
 
