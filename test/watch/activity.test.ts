@@ -1,4 +1,8 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { emptyState, readBaselinesFile, readState, writeState, type LocalState } from '../../src/app/local.js';
 import type { VenueRef } from '../../src/types.js';
 import { swapActivityWatcher, type ActivityMemory, type ActivityTally } from '../../src/watch/activity.js';
 import { POOL_EVENTS } from '../../src/watch/events.js';
@@ -21,6 +25,7 @@ interface Swap {
   a0: bigint; // what the pool took in (+) or paid out (-) of token0
   a1: bigint;
   payer: string;
+  index?: number; // the event's log index; two swaps in one transaction share a time and differ here
 }
 
 /** Swaps that go back and forth: each pair buys and sells about the same amount. */
@@ -47,7 +52,7 @@ function chain(swaps: () => Swap[], opts: { extraLog?: MirrorLog; logPages?: num
     address: '0x' + '0'.repeat(40),
     contract_id: POOL,
     timestamp: tsOf(s.at),
-    index: i % 3,
+    index: s.index ?? i % 3,
     topics: [POOL_EVENTS.swap, '0x' + '0'.repeat(64), '0x' + '0'.repeat(64)],
     data: '0x' + [s.a0, s.a1, 1n, 1n, 0n].map(word).join(''),
   });
@@ -158,6 +163,66 @@ describe('the swap-activity watcher', () => {
     const tally = mem.tallies.get(POOL)!;
     const counted = Object.values(tally.minutes).reduce((n, m) => n + m.n, 0);
     expect(counted).toBe(all.filter((s) => s.at <= clock - 120_000).length);
+  });
+
+  it.each(['the state file', "a dry run's baselines file"])('keeps its tally in %s, written to disk and read back after every look, with no swap counted twice', async (where) => {
+    // A swap a minute from 11:00, each 10% of the pool; every fifth minute holds two swaps in one
+    // transaction (the same consensus time, log index 0 and 1), so the tally's last log index matters too.
+    const start = Date.parse('2026-12-05T11:00:00Z');
+    const all: Swap[] = [];
+    for (let k = 0; k < 45; k++) {
+      const sign = k % 2 === 0 ? 1n : -1n;
+      const one = (index: number): Swap => ({ at: start + k * 60_000, a0: sign * (BALANCE[0] / 10n), a1: -sign * (BALANCE[1] / 10n), payer: k % 2 ? '0.0.7001' : '0.0.7002', index });
+      all.push(one(0));
+      if (k % 5 === 0) all.push(one(1));
+    }
+    let clock = Date.parse('2026-12-05T11:00:30Z');
+    const { mirror, net } = chain(() => all.filter((s) => s.at <= clock));
+    const dir = mkdtempSync(join(tmpdir(), 'activity-'));
+    try {
+      const file = join(dir, where === 'the state file' ? 'agent-state.testnet.json' : 'watch-baselines.dry-run.testnet.json');
+      let state: LocalState = emptyState();
+      // The tally lives where the agent keeps it (Agent.activityMemory): the state's baselines, by pool account.
+      const mem: ActivityMemory = {
+        get: (p) => {
+          const t = state.baselines?.activity?.[p];
+          return t ? structuredClone(t) : undefined;
+        },
+        set: (p, t) => void (((state.baselines ??= {}).activity ??= {})[p] = structuredClone(t)),
+      };
+      let lastUntil: string | undefined;
+      const ids: string[] = [];
+      for (let round = 0; round < 25; round++) {
+        const before = mem.get(POOL);
+        const callsBefore = net.calls.length;
+        const w = nextWindow(lastUntil, clock);
+        // A fresh memory of signals each look: only the tally's own record stops an hour being told twice.
+        const run = await runWatchers([swapActivityWatcher(mirror, [targetFor(venue)], { memory: mem })], w, new SeenSignals());
+        expect(run.failed).toEqual([]);
+        ids.push(...run.signals.map((s) => s.id));
+        // A look with a tally on record reads on from the last swap it counted, not the whole hour again.
+        if (before?.lastTs) expect(net.calls[callsBefore]!.url).toContain(`timestamp=gte:${before.lastTs}`);
+        // The round ends: the state goes to disk, and the next look starts from what is read back.
+        if (where === 'the state file') {
+          writeState(file, state);
+          state = readState(file);
+        } else {
+          writeState(file, state.baselines ?? {});
+          state = { ...emptyState(), baselines: readBaselinesFile(file) };
+        }
+        lastUntil = w.until;
+        clock += 120_000;
+      }
+      expect(ids).toEqual([`swap-activity:${POOL}:2026-12-05T11:00:00.000Z`]);
+      const onDisk = JSON.parse(readFileSync(file, 'utf8')) as { baselines?: { activity?: Record<string, ActivityTally> }; activity?: Record<string, ActivityTally> };
+      const tally = (where === 'the state file' ? onDisk.baselines?.activity : onDisk.activity)?.[POOL];
+      const counted = all.filter((s) => s.at <= clock - 120_000);
+      expect(tally?.reported).toBe('2026-12-05T11:00:00.000Z');
+      expect(Object.values(tally!.minutes).reduce((n, m) => n + m.n, 0)).toBe(counted.length);
+      expect(Object.values(tally!.minutes).reduce((g, m) => g + BigInt(m.g0), 0n)).toBe(counted.reduce((g, s) => g + (s.a0 < 0n ? -s.a0 : s.a0), 0n));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('lets swaps older than the hour drop out of the tally', async () => {
