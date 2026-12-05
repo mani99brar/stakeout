@@ -628,7 +628,7 @@ export class Agent {
     let stopFired = false;
 
     // The loss stop covers the whole book: the placements, and the moving tokens held as capital (the HBAR
-    // that came out of positions). It runs once per arming: after it fired, the leash is exit-only and its
+    // that came out of positions). It runs once per arming: after it fired, the leash is one tier lower (exit-only on the lowest tier) and its
     // sale goes on round by round until no moving token is left as capital.
     const stopCause = `loss-stop:${this.upkeep.armed(s).since}`;
     const stopDone = this.state.snapBacks.includes(stopCause) || this.state.stopSale !== undefined;
@@ -647,6 +647,7 @@ export class Agent {
         pools: poolQuotes(s),
         idle: s.bookHbar > 0n ? [{ token: NATIVE, amount: s.bookHbar }] : [],
         evidence: open.map((p) => this.venueLink(s, p.venueId)),
+        ...(this.upkeep.stopThen(leash) ? { then: this.upkeep.stopThen(leash)! } : {}),
         rangeEvidence: Object.fromEntries(open.map((p) => [p.venueId, [this.venueLink(s, p.venueId)]])),
       });
       stopFired = fired.stopFired;
@@ -655,12 +656,13 @@ export class Agent {
       decisions.push(...(stopFired ? fired.decisions : fired.decisions.filter((d) => open.some((p) => p.venueId === d.venueId))));
     }
 
-    // A stop kept on disk (its sale under way) whose exit-only leash never reached the log, because the
-    // publish failed or the process stopped first: the stop still binds. The shorter leash is tried again,
-    // and every placement comes out as if it were in force.
+    // A stop kept on disk (its sale under way) under a leash that is not exit-only. Either the stop dropped the
+    // leash one tier, and nothing goes in until its sale is done; or its shorter leash never reached the log,
+    // because the publish failed or the process stopped first, and it is tried again. Either way the stop
+    // still binds: every placement comes out as if the leash were exit-only.
     const stopOwed = !stopFired && !leash.exitOnly && this.state.stopSale !== undefined && this.state.stopSale.since === this.upkeep.armed(s).since;
-    if (stopOwed) {
-      this.note('the loss stop fired and its exit-only leash is not on the log yet: publishing it again, and leaving every placement meanwhile');
+    if (stopOwed && !this.state.snapBacks.includes(stopCause)) {
+      this.note('the loss stop fired and its shorter leash is not on the log yet: publishing it again, and leaving every placement meanwhile');
       await this.upkeep.afterStop(s);
     }
     const exitOnly = leash.exitOnly || stopOwed;
@@ -758,6 +760,16 @@ export class Agent {
         decidedBy: { by: 'rule', rule: 'owner-order' },
       };
     }
+    if (!s.leash?.exitOnly && this.state.stopSale) {
+      return {
+        venueId,
+        word: 'LEAVE',
+        reason: "Plain rule (loss stop): the loss stop fired and its sale is under way. Every placement comes out, and nothing goes in until the sale is done. This is a price rule, not a security alarm.",
+        kind: 'price',
+        evidence,
+        decidedBy: { by: 'rule', rule: 'loss-stop' },
+      };
+    }
     if (this.state.snapBacks.includes(stopCause) || this.state.stopSale) {
       return {
         venueId,
@@ -820,6 +832,7 @@ export class Agent {
       }
       if (sell.length === 0) {
         this.state.stopSale = undefined;
+        this.upkeep.stopSaleDone(s, pending.since);
         this.note("the loss stop's sale is done: the book holds no moving token as capital");
         this.save();
         return sold;
@@ -841,6 +854,7 @@ export class Agent {
         if (stillOpen.length > 0) return sold;
         // What is left cannot be sold by a swap at all: the sale is as done as it can be.
         this.state.stopSale = undefined;
+        this.upkeep.stopSaleDone(s, pending.since);
         this.save();
         return sold;
       }

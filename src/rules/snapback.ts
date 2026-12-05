@@ -8,6 +8,9 @@
 // Each function returns the new, shorter leash. None of them can lengthen anything: a cap only falls,
 // the list of venues only shrinks, the security floor only rises, and exit-only is never switched off.
 // Only the owner re-arms.
+//
+// These are the rules on the lowest tier of the leash's ladder. Above it the running agent drops the leash one
+// tier for any of the four instead, and earns the tier back by its record (src/leash/tiers.ts).
 import type { Call, Evidence, Grade, Leash } from '../types.js';
 
 const GRADES: Grade[] = ['A', 'B', 'C', 'D'];

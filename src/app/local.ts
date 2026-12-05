@@ -23,6 +23,14 @@ export interface LocalState {
   fundingSeenThrough?: string; // consensus time through which transfers from the owner were booked
   heirTried: string[]; // candidate versions whose ghost run was already started
   leashRequestAt?: string;
+  // The tier gate's record. `tierSamples`: the capital lines of each published books message, with the fees
+  // not yet collected. `tierExits`: every exit scored against staying put. `tierCheckedAt`: when the record
+  // was last judged. `stopRebasedAt`: when the sale of a loss stop that dropped the leash one tier was done;
+  // the loss stop is measured from the book's value at that time.
+  tierSamples?: { at: string; since: string; nowUsd: number; holdUsd: number; unclaimedUsd: number }[];
+  tierExits?: { seq: number; at: string; savedUsd: number }[];
+  tierCheckedAt?: string;
+  stopRebasedAt?: string;
   snapBacks: string[]; // what already shortened the leash, so no cause is applied twice
   // Markets the agent opened: the opening transaction, the reward it put in, and the alarms recorded while it ran.
   markets: Record<string, { openTx?: string; rewardTinybar?: string; alarms: { what: string; url: string; at?: string }[]; mismatch?: boolean }>;

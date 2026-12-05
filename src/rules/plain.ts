@@ -117,6 +117,8 @@ export interface StopInput {
   slices?: number;
   slippageBps?: number;
   evidence?: Evidence[];
+  // What follows the sale, for the reason. Default: staying out until the owner re-arms (an exit-only leash).
+  then?: string;
 }
 
 export interface StopOutcome {
@@ -179,7 +181,7 @@ export function lossStopRule(input: StopInput): StopOutcome | null {
   const reason =
     `Plain rule (loss stop): the book is worth $${input.bookUsd.toFixed(2)}, at or under the stop of $${floorUsd.toFixed(2)} ` +
     `(its start of $${input.startUsd.toFixed(2)} less ${pct}%). Leaving, selling the moving side for USDC in slices, ` +
-    'and staying out until the owner re-arms. This is a price rule, not a security alarm.';
+    `and ${input.then ?? 'staying out until the owner re-arms'}. This is a price rule, not a security alarm.`;
   const leave = (venueId: string): Decision => ({
     venueId,
     word: 'LEAVE',
