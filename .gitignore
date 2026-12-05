@@ -8,3 +8,6 @@ data/
 contracts/out/
 contracts/cache/
 contracts/broadcast/
+# Past data and results of the replay simulation: fetched and written locally, never committed.
+sim/history/
+sim/out/

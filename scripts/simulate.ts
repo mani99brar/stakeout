@@ -2,7 +2,7 @@
 // the agent's book beside holding and the plain rules. Reads only sim/; nothing is signed on any network,
 // no key is loaded, and nothing reaches a public topic: the log is a stand-in in memory.
 //   npx tsx scripts/simulate.ts --from 2026-11-26 --to 2026-12-03 --model replay|record|off [--max-model-usd 25]
-// Every output row carries the label "simulation <from> to <to>". See the Simulation brief for the method.
+// Every output row carries the label "simulation <from> to <to>".
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +12,7 @@ import { LIMITS, NETWORKS } from '../src/config.js';
 import { Agent, type RoundReport } from '../src/app/agent.js';
 import { answersFile, type AnswerRecord } from '../src/app/answers.js';
 import type { Parts, Tuning } from '../src/app/parts.js';
-import { DEFAULT_SETTINGS, settingsFromEnv } from '../src/brain/settings.js';
+import { settingsFromEnv } from '../src/brain/settings.js';
 import { BRAINS_DIR } from '../src/heir/active.js';
 import { Books } from '../src/log/books.js';
 import { HcsLog } from '../src/log/hcs-log.js';
@@ -88,7 +88,7 @@ for (const pool of POOLS) {
 const FEE_HBAR = 30n; // HBAR for network fees, beside the $500
 const account = world.addAccount('0.0.5001', '0x' + 'a1'.repeat(20), FEE_HBAR * HBAR_TINY);
 world.give(account, usdc, 500_000_000n);
-// Network fees measured on testnet, per transaction, by what the call does (see the brief's cost table).
+// Network fees measured on testnet, per transaction, by what the call does.
 const CALL_FEES: [string, bigint][] = [
   ['88316456', 250_000_000n], // mint: an entry with its two allowances comes to about 3.5 HBAR
   ['219f5d17', 250_000_000n], // increaseLiquidity
@@ -163,7 +163,12 @@ const tune: Tuning = {
   leashRaise: 1.5,
   callFreshMs: 15 * 60_000,
 };
-const settings = mode === 'record' ? settingsFromEnv(process.env) : { ...DEFAULT_SETTINGS, login: 'own-login' as const };
+// A replay of past dates never looks anything up: a lookup would read today's web, not the day being replayed.
+// Both modes read the same settings from the environment and differ only in the login, which is not part of a
+// question. A recorded answer is found again by the arguments of its call, and those name the model, so the
+// replay must ask on the same models the recording did.
+const fromEnv = settingsFromEnv({ ...process.env, STAKEOUT_LOOKUPS: 'none' });
+const settings = mode === 'record' ? fromEnv : { ...fromEnv, login: 'own-login' as const };
 const parts: Parts = {
   network: 'mainnet',
   dryRun: false,

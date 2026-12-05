@@ -424,7 +424,7 @@ export class History {
       return ok(body);
     }
 
-    return undefined; // news feeds: unread, as the brief says
+    return undefined; // news feeds: unread in a replay
   }
 }
 
