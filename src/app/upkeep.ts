@@ -12,8 +12,9 @@ import type { KeptBook } from '../heir/record.js';
 import { buildLeashRequest } from '../leash/request.js';
 import { MAX_BOOKS_GAP_HOURS, dropOneTier, judgeRecord, requestWhy, tierAbove, tierOf, tierSettings, tierWish, toolsForTier, type TierSettings } from '../leash/tiers.js';
 import { ROLE_WORDS, toolsInForce, toolsThatFit, toolWords } from '../leash/tools.js';
-import { bookPrices, failedActionLine, inferenceEstimateLine, networkFeeLine, ownerFundingLine, pricedFields, readChargedFee, receiptLines, type BookPricing, type LedgerEntry } from '../log/book-lines.js';
+import { bookPrices, failedActionLine, inferenceEstimateLine, networkFeeLine, ownerFundingLine, pricedFields, readChargedFee, receiptLines, type BookableReceipt, type BookPricing, type LedgerEntry } from '../log/book-lines.js';
 import { booksMessage, statementLine, summaryOf } from '../log/books.js';
+import { TEXT_MAX } from '../log/schema.js';
 import { courtRulingsOnLog } from '../court/ruling.js';
 import { fieldProblems } from '../court/template.js';
 import { longerOn } from '../log/governance.js';
@@ -25,6 +26,7 @@ import type { ActionReceipt, BooksSnapshot, Evidence, Leash, LogRef, PositionSta
 import { isDollarToken } from '../watch/registry.js';
 import type { Agent, Situation } from './agent.js';
 import { bigJson, fromBigJson } from './local.js';
+import { txKey } from './money-tx.js';
 
 const NATIVE = 'HBAR';
 const TINYBAR = 100_000_000;
@@ -267,6 +269,19 @@ export class Upkeep {
     for (const line of receiptLines(receipt, this.pricing(s))) await this.add(line);
   }
 
+  /**
+   * The lines of a send that went through with no receipt, built from the chain's record of its transaction: the
+   * lines its receipt would have given, each with `label` at the end of its note (the start of a note says when a
+   * line has no price). `withFee` false leaves its network fee out, because a line of the books already holds it.
+   */
+  async bookFromChain(s: Situation, receipt: BookableReceipt, label: string, withFee: boolean): Promise<void> {
+    for (const line of receiptLines(receipt, this.pricing(s))) {
+      if (!withFee && line.side === 'cost' && line.source === 'network-fee') continue;
+      const note = line.note ? `${line.note.slice(0, TEXT_MAX - label.length - 2)}; ${label}` : label;
+      await this.add({ ...line, note });
+    }
+  }
+
   async bookFailure(_s: Situation, txId: string, what: string): Promise<void> {
     this.agent.state.pendingFees.push({ txId, what: `failed: ${what}` });
     this.agent.save();
@@ -289,8 +304,16 @@ export class Upkeep {
     const { parts, state } = this.agent;
     for (const txId of parts.logTxIds.splice(0)) state.pendingFees.push({ txId, what: 'a message on the public log' });
     if (!parts.feeMirror || !parts.books) return;
+    // The fee of an exit or a collect whose receipt was lost waits while its send is in doubt: if it went through,
+    // it is booked with what the send moved, from the chain's record of it, and labelled so. Once the send's fate
+    // is known any other way, or the owner resolves it, its fee is booked here as before.
+    const inDoubt = new Set([state.unsettled, ...(state.unsettledMore ?? [])].flatMap((m) => (m?.txId ? [txKey(m.txId)] : [])));
     const still: typeof state.pendingFees = [];
     for (const pending of state.pendingFees) {
+      if (inDoubt.has(txKey(pending.txId))) {
+        still.push(pending);
+        continue;
+      }
       try {
         const fee = await this.feeOf(pending.txId);
         if (!fee) {
@@ -516,6 +539,14 @@ export class Upkeep {
       this.keepTierExit({ seq: receipt.callSeq, at: s.at, savedUsd: null });
       this.agent.note(`exit under call #${receipt.callSeq} will not be scored: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  /**
+   * An exit booked from the chain with no receipt: the book before it was never kept, so it cannot be scored
+   * against staying put, and the tier gate reads it as an exit it cannot score.
+   */
+  unscoredExit(seq: number, at: string, costUsd: number): void {
+    this.keepTierExit({ seq, at, savedUsd: null, costUsd });
   }
 
   /**

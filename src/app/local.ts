@@ -14,6 +14,9 @@ export interface SendMark {
   action: string;
   since: string;
   before?: number;
+  // An exit's or a collect's own transaction id, when the network took the transaction and no receipt came
+  // back. If the mirror node shows that very transaction went through, what it moved is booked from the chain.
+  txId?: string;
 }
 
 export interface LocalState {
@@ -66,6 +69,9 @@ export interface LocalState {
   held?: { since: string; why: string; txIds: string[]; reported: boolean; venueId: string };
   // The transactions of earlier holds that the owner marked resolved (the newest 200): they never hold a later send.
   resolvedTxIds?: string[];
+  // The agent's own exits and collects that went through with no receipt and were booked from the mirror node's
+  // record of their transaction (the newest 200), so that a restart or a later round never books one twice.
+  chainBooked?: string[];
   // The leash cuts published for costly false alarms: the public record a clean-record promise reads.
   falseAlarmCuts?: { seq: number; ref: LogRef }[];
   // Grants whose promise code could not settle, already put to the arbitrator on the log.
