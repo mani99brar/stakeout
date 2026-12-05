@@ -23,6 +23,9 @@ export interface LocalState {
   lastModelPrint?: string; // what the situation looked like when the model was last asked
   lastModelFine?: string; // the same, in the finer grain of scores and money placed
   ownMove?: boolean; // the agent itself moved money since the model was last asked
+  // Venue -> how many times the model was asked again because its LEAVE or PARTIAL there did not go through,
+  // since an exit there last went through or the position was last read closed.
+  exitReasks?: Record<string, number>;
   lastHourlyAt?: string;
   booksPeriodStart?: string;
   watchedUntil?: string;
