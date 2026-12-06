@@ -539,3 +539,95 @@
   .lb-rb__mk.is-new .lb-mark, .lb-rb__stem.is-new::after { animation: none; outline: 3px solid var(--mark); outline-offset: 3px; }
   .lb-drawer, .lb-drawer::backdrop { transition: none; }
 }
+
+/* ------------------------------------------------------------ the heir on trial (view.js trialField, drawer.js trial)
+   One wide field under the strip, only while a trial of a new version is open or ended within the last day: its label,
+   where it stands (the time left while its run is under way, with a thin bar from start to end), and a quiet line. */
+.lb-trial { margin-top: var(--space-3); }
+.lb .lb-tf {
+  width: 100%; display: grid; align-items: center;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr) auto;
+  grid-template-areas: "label label label" "value run q";
+  column-gap: var(--space-6); row-gap: 6px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+}
+.lb .lb-tf[data-run="no"] { grid-template-areas: "label label label" "value value q"; grid-template-columns: auto minmax(0, 1fr) auto; }
+.lb-tf > .lb-f__label { grid-area: label; }
+.lb-tf > .lb-f__value { grid-area: value; white-space: normal; }
+.lb-tf > .lb-tf__run { grid-area: run; display: block; min-width: 0; }
+.lb-tf > .lb-tf__q { grid-area: q; justify-self: end; text-align: right; font-size: var(--step--1); color: var(--ink-2); line-height: 1.3; }
+.lb-tf > .lb-tf__q:empty { display: none; }
+.lb-tf__ends { display: flex; justify-content: space-between; gap: var(--space-3); margin-top: 6px; font-family: var(--font-data); font-size: var(--step--1); color: var(--ink-2); font-variant-numeric: tabular-nums; line-height: 1.2; }
+
+/* In its sheet: an expand that says what it opens (a native details), the cases as rows that open, earlier trials. */
+.lb-x > summary {
+  display: inline-flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; list-style: none;
+  color: var(--accent-text); text-decoration: underline; text-underline-offset: 0.24em;
+}
+.lb-x > summary::-webkit-details-marker { display: none; }
+.lb-x > summary::after {
+  content: ""; width: 7px; height: 7px; flex: none; margin-top: -4px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(45deg); transition: transform var(--dur-2) var(--ease-out);
+}
+.lb-x[open] > summary::after { margin-top: 4px; transform: rotate(-135deg); }
+.lb-x__shut, .lb-x[open] .lb-x__open { display: none; }
+.lb-x[open] .lb-x__shut { display: inline; }
+.lb-x__body { margin-top: var(--space-2); }
+.lb-long > * + * { margin-top: var(--space-2); }
+.lb-long:has(> .lb-x[open]) > .lb-long__cut { display: none; }
+
+.lb-dsec.lb-tsec > * + * { margin-top: var(--space-3); }
+.lb-cases { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.lb-cases > li { background: var(--bg-2); min-width: 0; }
+.lb-case > summary {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) 16px; grid-template-areas: "t v go" "pair pair go";
+  gap: 4px 14px; align-items: center; min-height: 52px; padding: 10px 16px; cursor: pointer; list-style: none;
+  transition: background-color var(--dur-2) var(--ease-out);
+}
+.lb-case > summary::-webkit-details-marker { display: none; }
+.lb-case > summary:focus-visible { outline-offset: -3px; }
+.lb-case__t { grid-area: t; font-family: var(--font-data); font-size: var(--step--1); color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lb-case__v { grid-area: v; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.lb-case__pair { grid-area: pair; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-width: 0; }
+.lb-case__w { display: inline-flex; align-items: center; gap: 6px; }
+.lb-case__diff { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; }
+.lb-case__diff > i { width: 9px; height: 9px; flex: none; background: var(--mark); transform: rotate(45deg); }
+.lb-case__chev { grid-area: go; display: inline-flex; }
+.lb-case__chev .lb-chev { transition: transform var(--dur-2) var(--ease-out); }
+.lb-case[open] .lb-case__chev .lb-chev { transform: rotate(90deg); }
+.lb-case__body { display: grid; gap: var(--space-4); padding: 4px 16px 18px; }
+.lb-case__side > * + * { margin-top: var(--space-2); }
+.lb-case__who { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; font-weight: 600; }
+/* The two reasons inside an open case are plain text, not boxes inside the row. */
+.lb-case .lb-quote { padding: 0; background: none; }
+.lb-case .lb-quote blockquote { font-size: var(--step-0); line-height: 1.55; }
+.lb-dtrial { display: grid; gap: 2px; }
+.lb-dtrial > strong { font-weight: 600; }
+
+@media (hover: hover) {
+  .lb-case > summary:hover { background: color-mix(in srgb, var(--ink) 5%, var(--bg-2)); }
+  .lb-case > summary:hover .lb-chev { color: var(--ink); }
+  .lb-x > summary:hover { color: var(--ink); }
+}
+@media (hover: none) {
+  .lb-case > summary:active { background: color-mix(in srgb, var(--ink) 10%, var(--bg-2)); }
+}
+
+/* Tablets and narrow windows: the same field, a narrower first column. */
+@media (min-width: 761px) and (max-width: 1179px) {
+  .lb .lb-tf { grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) auto; column-gap: var(--space-5); }
+}
+/* Phones: one column, the bar under the time left, the quiet line last. */
+@media (max-width: 760px) {
+  .lb .lb-tf, .lb .lb-tf[data-run="no"] {
+    grid-template-columns: minmax(0, 1fr); grid-template-areas: "label" "value" "run" "q";
+    row-gap: 4px; padding: 12px 14px 14px;
+  }
+  .lb-tf > .lb-tf__run { margin-top: 6px; }
+  .lb-tf > .lb-tf__q { justify-self: start; text-align: left; margin-top: 2px; }
+  .lb-case > summary { padding: 10px 14px; gap: 4px 12px; }
+  .lb-case__body { padding: 4px 14px 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lb-x > summary::after, .lb-case__chev .lb-chev { transition: none; }
+}

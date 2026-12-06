@@ -7,7 +7,8 @@ import { currentSet, setInfo, chooseSet, mountNetworkSwitch } from '../shared/se
 import { watchAgent } from '../shared/data/index.js';
 import { linkPages } from '../shared/shell.js';
 import { morph } from './morph.js';
-import { renderView, renderLoading, renderNotStarted, renderOutage, LIST_FOLD } from './view.js';
+import { renderView, renderLoading, renderNotStarted, renderOutage, LIST_FOLD, trialSig } from './view.js';
+import { leftText } from '../shared/data/heir.js';
 import { drawRibbon } from './ribbon.js';
 import { contents, signature } from './drawer.js';
 import { shortAgo } from './util.js';
@@ -25,7 +26,7 @@ const visible = (els) => els.find((e) => e.getClientRects().length) || els[0];
 const announce = document.querySelector('[data-announce]');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
-const state = { gen: 0, watch: null, data: null, mode: 'loading', freshTimer: null, fresh: new Set(), freshClear: null };
+const state = { gen: 0, watch: null, data: null, mode: 'loading', freshTimer: null, fresh: new Set(), freshClear: null, trialSig: '' };
 const drawer = { kind: null, arg: null, sig: '', opener: null, openerKey: null, stack: [] };
 // What the reader chose on the page itself, kept across re-reads: the whole list instead of its newest rows (phones).
 const ui = { listAll: false };
@@ -96,6 +97,7 @@ function show(d, info) {
   if (first || !info || info.first) return;
   const marked = new Set();
   for (const el of out.changed) {
+    if (el.hasAttribute('data-trial-left')) continue; // the time left moves with the clock alone: no news in it
     const live = el.closest('[data-live]');
     if (live && !marked.has(live)) { marked.add(live); flash(live); }
   }
@@ -107,6 +109,7 @@ function show(d, info) {
 /** The page drawn from the newest data and the reader's own choices, with what is new marked. */
 function draw() {
   const out = paint(renderView(state.data, ui));
+  state.trialSig = trialSig(state.data);
   for (const k of state.fresh) view.querySelector(`[data-key="tl-${CSS.escape(k)}"]`)?.classList.add('is-new');
   ribbon();
   tick();
@@ -115,7 +118,7 @@ function draw() {
 
 // ------------------------------------------------------------------ keeping the reader's place
 
-const PLACE_SEL = '.lb-list > li, .lb-rows > li, .lb-strip > .lb-f, .lb-leash .lb-f, .lb-dc-line > li, .lb-dc-more, .lb-dmoves, .lb-dbook, .lb-head, .lb-thead, .lb-more';
+const PLACE_SEL = '.lb-list > li, .lb-rows > li, .lb-strip > .lb-f, .lb-trial > .lb-f, .lb-leash .lb-f, .lb-dc-line > li, .lb-dc-more, .lb-dmoves, .lb-dbook, .lb-head, .lb-thead, .lb-more';
 /** The part of the page the reader is on: the first row or field that reaches below the bar, or with mid, the one
  *  under a line two fifths down the screen (where the eyes are: new rows can arrive between the top and it). */
 function readingPlace(mid = false) {
@@ -155,12 +158,30 @@ addEventListener('resize', () => {
   holdPlace(place, Math.max(0, document.querySelector('[data-site-bar]')?.getBoundingClientRect().bottom || 0));
 });
 
-/** The ages ("4 min ago") move on with the clock. */
+/** The ages ("4 min ago") move on with the clock, and so do a trial's time left and its bar. */
 function tick() {
   for (const el of document.querySelectorAll('[data-ago]')) {
     const t = shortAgo(el.getAttribute('data-ago'));
     if (t && el.textContent !== t) el.textContent = t;
   }
+  const now = Date.now();
+  for (const el of document.querySelectorAll('[data-trial-left]')) {
+    const t = leftText(Date.parse(el.getAttribute('data-trial-left')) - now);
+    if (el.textContent !== t) el.textContent = t;
+  }
+  for (const el of document.querySelectorAll('[data-trial-bar]')) {
+    const a = Date.parse(el.getAttribute('data-start'));
+    const b = Date.parse(el.getAttribute('data-end'));
+    const w = `${(Math.max(0, Math.min(1, (now - a) / (b - a))) * 100).toFixed(1)}%`;
+    const bar = el.firstElementChild;
+    if (bar && bar.style.width !== w) bar.style.width = w;
+  }
+  // A trial also moves on with the clock alone (its run ends, its settling hour runs out, its day on the page is
+  // over): the field and an open sheet are drawn again when it does.
+  if (state.mode === 'view' && state.data && trialSig(state.data, now) !== state.trialSig) {
+    draw();
+    refreshDrawer();
+  } else if (dlg.open && drawer.kind === 'trial') refreshDrawer();
 }
 setInterval(tick, 5000);
 

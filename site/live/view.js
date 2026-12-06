@@ -3,7 +3,8 @@
 // time. Every field is a button that opens the drawer (drawer.js) for its detail. No sentence is printed here
 // except the states "not started yet" and "could not be read".
 import { pageHref } from '../shared/pages.js';
-import { esc, usd, shortAgo, clock, WORD_TONE, laneOf, ENTRY_NAME, index, shortTitle } from './util.js';
+import { currentTrial, trialNow } from '../shared/data/heir.js';
+import { esc, usd, shortAgo, clock, WORD_TONE, laneOf, ENTRY_NAME, index, shortTitle, trialSpan, casesText } from './util.js';
 import { ribbonWindow } from './ribbon.js';
 
 const CHEVRON = '<svg class="lb-chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg>';
@@ -98,6 +99,47 @@ function strip(d) {
     ${field('book', 'book', 'Book vs holding', book, { pic: bookPic, wide: true })}
     ${field('call', c ? 'call' : 'calls', 'Newest call', call, { pic: callPic })}
   </section>`;
+}
+
+// ------------------------------------------------------------------ the heir on trial
+// One wide field under the strip, only while a trial of a new version is open or ended within the last day. While its
+// run is under way: the time left and a thin bar from its start to its end (main.js moves both on with the clock).
+// Otherwise: where it stands, in a few words. It opens the trial's sheet (drawer.js).
+
+/** The trial field's HTML, or '' when the record holds no trial worth showing now. */
+export function trialField(d, nowMs = Date.now()) {
+  const H = d && d.heir;
+  if (!ok(H)) return '';
+  const t = currentTrial(H.trials, nowMs);
+  if (!t) return '';
+  const s = trialNow(t, nowMs);
+  const cases = casesText(t, s);
+  let value;
+  let pic = '';
+  if (s.state === 'running') {
+    const pct = (s.fraction * 100).toFixed(1);
+    value = `<span data-trial-left="${esc(t.endsAt)}">${esc(s.value)}</span>`;
+    pic = `<span class="lb-tf__run">
+        <span class="lb-gauge" role="img" aria-label="${esc(`Started ${clock(t.startsAt, nowMs)}, ends ${clock(t.endsAt, nowMs)}`)}" data-trial-bar data-start="${esc(t.startsAt)}" data-end="${esc(t.endsAt)}"><i style="width:${pct}%"></i></span>
+        <span class="lb-tf__ends" aria-hidden="true"><span>${esc(clock(t.startsAt, nowMs))}</span><span>${esc(clock(t.endsAt, nowMs))}</span></span>
+      </span>`;
+  } else value = esc(s.value);
+  const quiet = [s.state === 'running' ? null : trialSpan(t, s, nowMs), cases].filter(Boolean).join(' · ');
+  return `<section class="lb-trial" data-key="trial" aria-label="The trial of a new version of its judgement">
+    <button type="button" class="lb-f lb-tf" data-open="trial" data-arg="${esc(t.key)}" data-key="f-trial" data-live data-run="${s.state === 'running' ? 'yes' : 'no'}" data-trial-state="${esc(s.state)}">
+      <span class="lb-f__label">${esc(s.label)}</span>${CHEVRON}
+      <span class="lb-f__value">${value}</span>${pic}
+      <span class="lb-tf__q">${esc(quiet)}</span>
+    </button>
+  </section>`;
+}
+
+/** What the trial field shows, as a key: when it changes with the clock alone, main.js draws the page again. */
+export function trialSig(d, nowMs = Date.now()) {
+  const H = d && d.heir;
+  if (!ok(H)) return '';
+  const t = currentTrial(H.trials, nowMs);
+  return t ? `${t.key}:${trialNow(t, nowMs).state}` : '';
 }
 
 // ------------------------------------------------------------------ the pools
@@ -345,6 +387,7 @@ function history(d, ui = {}) {
 export function renderView(d, ui = {}) {
   return `<div class="lb-page" data-key="page">
     ${strip(d)}
+    ${trialField(d)}
     <div class="lb-mid" data-key="mid">${pools(d)}${leash(d)}</div>
     ${day(d)}
     ${dayPhone(d)}
