@@ -114,10 +114,9 @@ export function startMap(root, mark) {
   const fmt = (pts) => pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
   let drawn = false;
   let lastSize = '';
-  // Wide screens: the left column holds the sentence on top and the Agent label at the bottom, in rows as tall as the
-  // mark. The four words show only where they fit between the two; if even the sentence does not fit, the rows grow.
+  // Wide screens: the left column holds the heading on top and the Agent label at the bottom, in rows as tall as the
+  // mark. If the heading does not fit above the label (its words as a still list take more lines), the rows grow.
   const intro = root.querySelector('.intro');
-  const words = root.querySelector('.intro__words');
   // The first screen's height leaves room for the strip below it, measured (its sentences wrap differently with
   // every width and every status).
   const strip = root.querySelector('.strip');
@@ -130,10 +129,7 @@ export function startMap(root, mark) {
     if (!wide.matches) { delete root.dataset.fit; return; }
     delete root.dataset.fit;
     const agent = labels.agent.getBoundingClientRect();
-    const bottom = (el) => el.getBoundingClientRect().bottom;
-    if (bottom(words) + 20 <= agent.top) return;
-    root.dataset.fit = 'tight';
-    if (bottom(intro) + 20 <= agent.top) return;
+    if (intro.getBoundingClientRect().bottom + 20 <= agent.top) return;
     root.dataset.fit = 'grow';
   }
   function layout(full = false) {

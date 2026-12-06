@@ -22,8 +22,8 @@
     })();
   </script>
   <script type="module" src="./shared/shell.js"></script>
-  <title>stakeout · an AI agent on Hedera that looks after its own money, in public</title>
-  <meta name="description" content="Stakeout is an AI agent on Hedera. It grades the places its money can sit, moves that money only inside limits its owner signs, says every call on a public log before the money moves, and a neutral third party can rule against it.">
+  <title>stakeout · an AI agent on Hedera that anyone can watch</title>
+  <meta name="description" content="Stakeout is an AI agent on Hedera with its own money. It is watched, restricted, greedy, learning, evolving, accountable and stoppable: it watches its money, and anyone can watch it.">
   <!-- The page labels wait for their leader lines; if the script never runs, they show anyway after 3 seconds. -->
   <script>document.documentElement.classList.add('js');setTimeout(function(){document.documentElement.classList.add('is-ready')},3000);</script>
   <link rel="stylesheet" href="css/home.css">
@@ -33,10 +33,24 @@
 
   <main class="home" id="main" data-map>
     <div class="stage">
+      <!-- The heading is one sentence: "An agent that is" and the words in the bar. The bar is a solid that shows
+           one word on its front face and makes a half turn to the next every couple of seconds (js/roll.js); all the
+           words are here with their commas, so the sentence reads whole. Each word opens the page that shows it.
+           With scripts off, or where less motion is asked for, the words are a still list. -->
       <div class="intro">
-        <h1 class="intro__title">Stakeout is an AI agent on Hedera that looks after its own money, in public.</h1>
-        <p class="intro__lead">It grades the places its money can sit, and moves that money only inside limits its owner signs. Every call goes on a public log before the money moves, and a neutral third party can rule against it.</p>
-        <p class="intro__words">For each place, it answers one of four words: <b>STAY</b> keeps its money there, <b>PARTIAL</b> takes some out, <b>LEAVE</b> takes all of it out, and <b>RE-ENTER</b> puts money in.</p>
+        <h1 class="intro__title">
+          <span class="intro__say">An agent that is</span>
+          <span class="roll" data-roll>
+            <a class="roll__w is-on" data-page-link="live" title="Every call goes on a public log before its money moves.">watched</a><span class="sr">, </span>
+            <a class="roll__w" data-page-link="agent" data-part="policy" title="It moves money only inside limits its owner signs.">restricted</a><span class="sr">, </span>
+            <a class="roll__w" data-page-link="shop" title="It puts its money where it earns, and puts a price on what it sees.">greedy</a><span class="sr">, </span>
+            <a class="roll__w" data-page-link="how" title="It writes its next version from its own misses and false alarms.">learning</a><span class="sr">, </span>
+            <a class="roll__w" data-page-link="how" title="Its heir runs as a ghost, with no money, before it can take over.">evolving</a><span class="sr">, </span>
+            <a class="roll__w" data-page-link="agent" data-part="court" title="A neutral third party can rule against it.">accountable</a><span class="sr"> and </span>
+            <a class="roll__w" data-page-link="agent" data-part="stop" title="Its owner can order all its money out.">stoppable</a><span class="sr">.</span>
+          </span>
+        </h1>
+        <p class="intro__lead">It watches its own money on Hedera. Anyone can watch it.</p>
       </div>
 
       <!-- The mark: the same lit 3D object as on How it works, at rest. Until its first 3D frame (and instead of it on
@@ -72,28 +86,28 @@
             <a data-page-link="live">
               <svg class="pg__key" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path class="pg__rest" d="M0 4h2v4H0zM14 4h2v4h-2zM3 4h4v4H3zM9 4h4v4H9zM10 5v2h2V5z"/><path class="pg__part" d="M0 0h16v3H0zM0 9h16v3H0zM0 13h16v3H0z"/></svg>
               <span class="pg__name">Live<svg class="arrow" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg></span>
-              <span class="pg__line">What it holds and does right now, from its public log.</span>
+              <span class="pg__line">Watch it work, right now.</span>
             </a>
           </li>
           <li class="pg" data-pair="shop" style="--i:1">
             <a data-page-link="shop">
               <svg class="pg__key" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path class="pg__part" d="M2 4h12v4H2z"/><path class="pg__rest" d="M0 0h16v3H0zM0 9h16v3H0zM0 13h16v3H0zM0 4h2v4H0zM14 4h2v4h-2zM3 4h4v4H3zM9 4h4v4H9zM10 5v2h2V5z"/></svg>
               <span class="pg__name">Shop<svg class="arrow" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg></span>
-              <span class="pg__line">Risk reads and deposit checks other agents can buy.</span>
+              <span class="pg__line">Its risk reads, at a price.</span>
             </a>
           </li>
           <li class="pg" data-pair="how" style="--i:2">
             <a data-page-link="how">
               <svg class="pg__key" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path class="pg__rest" d="M0 0h16v3H0zM0 9h16v3H0zM0 13h16v3H0zM3 4h4v4H3zM9 4h4v4H9zM10 5v2h2V5z"/><path class="pg__part" d="M0 4h2v4H0zM14 4h2v4h-2z"/></svg>
               <span class="pg__name">How it works<svg class="arrow" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg></span>
-              <span class="pg__line">How it watches, what limits it, and who can rule against it.</span>
+              <span class="pg__line">The watch, the leash, the court.</span>
             </a>
           </li>
           <li class="pg" data-pair="agent" style="--i:3">
             <a data-page-link="agent">
               <svg class="pg__key" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path class="pg__rest" d="M0 0h16v3H0zM0 9h16v3H0zM0 13h16v3H0zM0 4h2v4H0zM14 4h2v4h-2z"/><path class="pg__part" d="M3 4h4v4H3zM9 4h4v4H9zM10 5v2h2V5z"/></svg>
               <span class="pg__name">Agent<svg class="arrow" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg></span>
-              <span class="pg__line">Its current rules, what it has done, and its test runs.</span>
+              <span class="pg__line">Its rules and its record.</span>
             </a>
           </li>
         </ul>
@@ -103,20 +117,47 @@
       <svg class="leaders" aria-hidden="true" focusable="false"></svg>
     </div>
 
-    <!-- The agent right now, from the shared status reader (the public mirror node), read again about once a minute. -->
+    <!-- The agent right now, from the shared status reader (the public mirror node), read again about once a minute:
+         four fields, a label over a value, each one a link to Live or to the public record its value comes from
+         (js/strip.js). A field holds a dash until its value is read. -->
     <section class="strip" data-strip data-state="loading" aria-labelledby="strip-title">
-      <h2 class="sr" id="strip-title">The agent right now</h2>
       <div class="strip__head">
+        <h2 class="strip__title" id="strip-title">The agent right now</h2>
         <p data-data-notice></p>
         <p class="strip__links">
           <span class="strip__out" data-out hidden></span>
           <a class="strip__go" data-page-link="live">Open Live<svg class="arrow" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg></a>
         </p>
       </div>
-      <div class="strip__facts" aria-live="polite">
-        <p class="fact" data-fact="call">Reading the agent's state from its public log…</p>
-        <p class="fact" data-fact="mode"></p>
-        <p class="fact" data-fact="wrote"></p>
+      <div class="fields">
+        <a class="fld" data-field="status" data-page-link="live">
+          <span class="fld__label">Status</span>
+          <span class="fld__value">–</span>
+          <span class="fld__sub">&nbsp;</span>
+          <span class="sr fld__where">, on Live</span>
+          <svg class="arrow fld__go" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg>
+        </a>
+        <a class="fld" data-field="call" data-page-link="live">
+          <span class="fld__label">Last call</span>
+          <span class="fld__value">–</span>
+          <span class="fld__sub">&nbsp;</span>
+          <span class="sr fld__where">, on Live</span>
+          <svg class="arrow fld__go" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg>
+        </a>
+        <a class="fld" data-field="pool" data-page-link="live">
+          <span class="fld__label">Pool</span>
+          <span class="fld__value">–</span>
+          <span class="fld__sub">&nbsp;</span>
+          <span class="sr fld__where">, on Live</span>
+          <svg class="arrow fld__go" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg>
+        </a>
+        <a class="fld" data-field="wrote" data-page-link="live">
+          <span class="fld__label">Last wrote</span>
+          <span class="fld__value">–</span>
+          <span class="fld__sub">&nbsp;</span>
+          <span class="sr fld__where">, on Live</span>
+          <svg class="arrow fld__go" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg>
+        </a>
       </div>
     </section>
   </main>
@@ -124,11 +165,13 @@
   <script type="module">
     import { SITE } from './shared/config.js';
     import { currentSet, setInfo } from './shared/sets.js';
-    import { idLink } from './shared/ids.js';
+    import { explorerUrl } from './shared/ids.js';
+    import { pageHref } from './shared/pages.js';
     import { readStatus } from './shared/status.js';
-    import { KNOWN_TOKENS } from './shared/data/networks.js';
+    import { KNOWN_TOKENS, KNOWN_POOLS } from './shared/data/networks.js';
     import { createMark } from './js/mark.js';
     import { startMap } from './js/map.js';
+    import { startRoll } from './js/roll.js';
     import { startStrip } from './js/strip.js';
     import { showOutside } from './js/outside.js';
 
@@ -140,9 +183,11 @@
     document.body.addEventListener('touchstart', () => {}, { passive: true });
 
     showOutside(document.querySelector('[data-out]'), SITE.links);
+    const roll = startRoll(document.querySelector('[data-roll]'), { pageHref });
     const mark = createMark(document.querySelector('[data-mark]'), { loadStage });
     startMap(document.querySelector('[data-map]'), mark);
-    startStrip(document.querySelector('[data-strip]'), { readStatus, currentSet, setInfo, idLink, tokens: KNOWN_TOKENS });
+    if (window.__home) window.__home.roll = roll; // for the page's own checks, beside the map's
+    startStrip(document.querySelector('[data-strip]'), { readStatus, currentSet, setInfo, pageHref, explorerUrl, tokens: KNOWN_TOKENS, pools: KNOWN_POOLS });
   </script>
 </body>
 </html>
