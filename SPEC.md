@@ -155,6 +155,9 @@ These rules hold wherever two parts meet. Each part is tested against them.
     waits for the LEAVE. A question whose market was never opened is closed void at the next start. The
     answer is published only when the contract and the log agree (the owner's `end-market` order ends both
     challenge periods). A contract whose roles do not match the agent's settings is not used that run.
+    The reward is less than the answer's value and at most 0.4% of the total of the leash in force when the
+    market is planned, rounded down to the cent ($2 under a $500 leash), so a cut lowers it at once;
+    `STAKEOUT_MAX_REWARD_USD` can only lower that cap, and 0 there opens no market.
 11. **A send whose fate is unknown.** What runs and what waits is in [POLICY.md](POLICY.md), section 5. Each
     send leaves a mark on disk until its receipt is on the log, an exit that goes ahead of a slow log
     included; several marks may be open at once. Once a send can no longer land (4 minutes), a full exit or a

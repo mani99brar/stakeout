@@ -79,7 +79,8 @@ export const DEFAULT_SETTINGS: BrainSettings = {
   screenTimeoutMs: 90_000,
   reviewTimeoutMs: 300_000,
   login: 'token',
-  ask: { marketCostUsd: 0.5, rewardShare: 0.5, maxRewardUsd: 25 },
+  // No ceiling of its own: the reward's cap is the leash's share (see REWARD_CAP_BPS_OF_LEASH in value.ts).
+  ask: { marketCostUsd: 0.5, rewardShare: 0.5 },
   lookups: { review: true, writer: true },
 };
 
@@ -106,6 +107,8 @@ export function settingsFromEnv(env: Record<string, string | undefined> = proces
   if (login !== undefined && login !== 'token' && login !== 'own-login') throw new Error('STAKEOUT_CLAUDE_LOGIN must be token or own-login');
   const screenModel = env.STAKEOUT_SCREEN_MODEL?.trim() || DEFAULT_SCREEN_MODEL;
   if (!SCREEN_MODELS.includes(screenModel)) throw new Error(`STAKEOUT_SCREEN_MODEL must be one of ${SCREEN_MODELS.join(', ')}`);
+  // An optional ceiling on top of the leash's cap; 0 means no market. Blank or not a number: no ceiling.
+  const ceiling = numOrZero(env.STAKEOUT_MAX_REWARD_USD, Number.NaN);
   return {
     screenModel,
     bin: env.STAKEOUT_CLAUDE_BIN || d.bin,
@@ -117,7 +120,7 @@ export function settingsFromEnv(env: Record<string, string | undefined> = proces
     ask: {
       marketCostUsd: numOrZero(env.STAKEOUT_MARKET_COST_USD, d.ask.marketCostUsd),
       rewardShare: numOrZero(env.STAKEOUT_REWARD_SHARE, d.ask.rewardShare),
-      maxRewardUsd: numOrZero(env.STAKEOUT_MAX_REWARD_USD, d.ask.maxRewardUsd),
+      ...(Number.isFinite(ceiling) ? { maxRewardUsd: ceiling } : {}),
     },
   };
 }

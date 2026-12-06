@@ -555,7 +555,8 @@ export class ClaudeBrain implements Brain {
         // Money that leaves on a fear stays out at least as long as this version's re-entry wait.
         feesLostByLeavingUsd: Math.max(0, perHour) * this.version.thresholds.reenterAfterHours,
       });
-      plan = planAsk(value, this.settings.ask);
+      // The reward's cap follows the leash the round runs under, a cut made this round included.
+      plan = planAsk(value, this.settings.ask, input.leash.maxTotalUsd);
     } catch {
       return; // a sum that cannot be done is never a bid
     }

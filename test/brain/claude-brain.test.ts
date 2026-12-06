@@ -92,9 +92,12 @@ describe('how the child is started', () => {
   it('keeps a written zero for the market settings instead of putting the default back', () => {
     const s = settingsFromEnv({ STAKEOUT_MAX_REWARD_USD: '0', STAKEOUT_MARKET_COST_USD: '0', STAKEOUT_REWARD_SHARE: '0' });
     expect(s.ask).toEqual({ marketCostUsd: 0, rewardShare: 0, maxRewardUsd: 0 });
-    // Not a number, negative or empty: the default.
+    // Not a number, negative or empty: the default. The reward's ceiling has none: the leash's share alone caps it.
     const d = settingsFromEnv({ STAKEOUT_MAX_REWARD_USD: 'lots', STAKEOUT_MARKET_COST_USD: '-1', STAKEOUT_REWARD_SHARE: '' });
-    expect(d.ask).toEqual({ marketCostUsd: 0.5, rewardShare: 0.5, maxRewardUsd: 25 });
+    expect(d.ask).toEqual({ marketCostUsd: 0.5, rewardShare: 0.5 });
+    expect(settingsFromEnv({}).ask).toEqual({ marketCostUsd: 0.5, rewardShare: 0.5 });
+    expect(settingsFromEnv({ STAKEOUT_MAX_REWARD_USD: ' ' }).ask.maxRewardUsd).toBeUndefined();
+    expect(settingsFromEnv({ STAKEOUT_MAX_REWARD_USD: '0.05' }).ask.maxRewardUsd).toBe(0.05);
   });
 
   it('gives each mode its own time limit', async () => {
@@ -347,13 +350,16 @@ describe('a declined request', () => {
 
 describe('when the model cannot tell', () => {
   const unsure = { question: 'Will the freeze key be used on the pool before 11:00 UTC?', settlesBy: 'The token page on HashScan', chancePct: 20 };
-  const settings = { ask: { marketCostUsd: 0.5, rewardShare: 0.5, maxRewardUsd: 25 } };
+  // No ceiling set: the leash's share caps the reward, as by default.
+  const settings = { ask: { marketCostUsd: 0.5, rewardShare: 0.5 } };
   // Money that leaves on a fear stays out for the version's re-entry wait: four hours in these tests.
   const version = testVersion({ thresholds: { reenterAfterHours: 4 } });
+  // A leash whose cap on the reward ($40.00) is above the share of the value these tests offer.
+  const wide = leash({ maxTotalUsd: 10_000 });
 
   it('asks a market when the answer is worth more than a market costs, and takes half out while it runs', async () => {
     const { brain } = brainWith([reply({ structured: answer({ unsure }) })], { settings, version });
-    const d = await brain.review(decisionInput());
+    const d = await brain.review(decisionInput({ leash: wide }));
     // $200 at risk x 20% = $40.00; no fee estimate on record, so nothing is taken off.
     expect(d.ask).toEqual({ text: unsure.question, closesAt: '2026-12-04T11:00:00.000Z', settlesBy: unsure.settlesBy });
     expect(d.word).toBe('PARTIAL');
@@ -369,6 +375,18 @@ describe('when the model cannot tell', () => {
     expect(d.askPlan!.valueNote).toMatch(/\$200\.00 at risk x 20% chance the fear is right = \$40\.00/);
   });
 
+  it('caps the reward by the leash the round runs under: $2.00 under $500, $8.00 under $2,000, $1.00 once cut to $250', async () => {
+    const rewards: number[] = [];
+    for (const maxTotalUsd of [500, 2_000, 250]) {
+      const { brain } = brainWith([reply({ structured: answer({ unsure }) })], { settings, version });
+      const d = await brain.review(decisionInput({ leash: leash({ maxTotalUsd }) }));
+      expect(d.ask).toBeDefined();
+      expect(d.askPlan!.valueNote).toContain(`The cap under this leash ($${maxTotalUsd.toFixed(2)} in all) is $${d.askPlan!.rewardCapUsd.toFixed(2)}.`);
+      rewards.push(d.askPlan!.rewardUsd);
+    }
+    expect(rewards).toEqual([2, 8, 1]);
+  });
+
   it('does not ask when the answer is worth less than a market costs: the model\'s own word stands', async () => {
     const small = decisionInput({ positions: [position(POOL, 2)] }); // $2 x 20% = $0.40, under the $0.50 cost
     const { brain } = brainWith([reply({ structured: answer({ unsure }) })], { settings, version });
@@ -381,7 +399,7 @@ describe('when the model cannot tell', () => {
 
   it('takes the fees lost by leaving off the value', async () => {
     // The last call put the fees given up at $2.40 an hour; the version's wait of 4 hours out is $9.60. $40.00 - $9.60 = $30.40.
-    const input = decisionInput({ lastCalls: [lastCall({ expects: { feesGivenUpPerHourUsd: 2.4 } })] });
+    const input = decisionInput({ lastCalls: [lastCall({ expects: { feesGivenUpPerHourUsd: 2.4 } })], leash: wide });
     const { brain } = brainWith([reply({ structured: answer({ unsure }) })], { settings, version });
     const d = await brain.review(input);
     expect(d.askPlan!.valueUsd).toBeCloseTo(30.4, 10);

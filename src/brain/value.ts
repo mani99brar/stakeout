@@ -35,24 +35,45 @@ export function answerValue(input: AnswerValueInput): AnswerValue {
 export interface AskSettings {
   marketCostUsd: number; // what opening and settling one market costs the agent, apart from the reward
   rewardShare: number; // the share of (value - cost) offered as the reward, above 0 and below 1
-  maxRewardUsd: number; // the most it ever adds to one pot
+  /**
+   * A ceiling on top of the cap the leash gives (see REWARD_CAP_BPS_OF_LEASH): the reward is never more than
+   * the smaller of the two. 0 means no market ever opens. Undefined: the leash's cap alone.
+   */
+  maxRewardUsd?: number;
 }
 
 export interface AskPlan {
   worthAsking: boolean;
   valueUsd: number;
-  valueNote: string; // the working, with the comparison against the market's cost
+  valueNote: string; // the working, with the comparison against the market's cost and the cap that applied
   marketCostUsd: number;
   rewardUsd: number; // 0 unless worthAsking; always less than valueUsd
+  rewardCapUsd: number; // the most this market's reward could be, under the leash in force and the setting; 0 when none
 }
 
 const MIN_REWARD_USD = 0.01;
 
 /**
- * Decides whether to open a market and what to put in its pot. The reward is a share of what is left of the
- * value after the market's cost, rounded down to the cent, so reward + cost stays under the value.
+ * The cap on one market's reward, as a share of the total of the leash in force, in basis points: 40 is 0.4%.
+ * It comes from the owner's decision of 5 Dec 2026: $2 under the first $500 leash, and it moves with the leash,
+ * so a larger leash raises it and a cut lowers it at once.
  */
-export function planAsk(value: AnswerValue, settings: AskSettings): AskPlan {
+export const REWARD_CAP_BPS_OF_LEASH = 40;
+
+/** The cap the leash gives one market's reward: its share of the leash's total, rounded down to the cent. */
+export function leashRewardCapUsd(leashTotalUsd: number): number {
+  if (!Number.isFinite(leashTotalUsd) || !(leashTotalUsd > 0)) return 0;
+  // In whole cents, so that $500 gives exactly $2.00 and not a cent less.
+  return Math.floor((Math.round(leashTotalUsd * 100) * REWARD_CAP_BPS_OF_LEASH) / 10_000) / 100;
+}
+
+/**
+ * Decides whether to open a market and what to put in its pot. The reward is a share of what is left of the
+ * value after the market's cost, rounded down to the cent, so reward + cost stays under the value. It is
+ * never more than the cap the leash in force gives (`leashTotalUsd` is that leash's total), nor more than
+ * the setting's ceiling when one is set.
+ */
+export function planAsk(value: AnswerValue, settings: AskSettings, leashTotalUsd: number): AskPlan {
   const cost = settings.marketCostUsd;
   const no = (why: string): AskPlan => ({
     worthAsking: false,
@@ -60,14 +81,22 @@ export function planAsk(value: AnswerValue, settings: AskSettings): AskPlan {
     valueNote: `${value.working}. ${why}`,
     marketCostUsd: cost,
     rewardUsd: 0,
+    rewardCapUsd: 0,
   });
   if (!Number.isFinite(cost) || cost < 0) return no('The cost of a market is not set, so no market.');
   if (!Number.isFinite(value.valueUsd)) return no('The value is not a number, so no market.');
   if (!(value.valueUsd > cost)) return no(`That is not more than the ${usd(cost)} a market costs, so no market.`);
   const share = settings.rewardShare;
   if (!(share > 0 && share < 1)) return no('The reward share must be above 0 and below 1, so no market.');
-  if (!(settings.maxRewardUsd > 0)) return no('The reward cap is not set, so no market.');
-  const raw = Math.min(settings.maxRewardUsd, (value.valueUsd - cost) * share);
+  const ceiling = settings.maxRewardUsd;
+  if (ceiling !== undefined && !(ceiling > 0)) return no('The reward cap is set to zero, so no market.');
+  if (!Number.isFinite(leashTotalUsd) || !(leashTotalUsd > 0)) return no('The leash in force allows nothing, so there is no reward cap and no market.');
+  const leashCap = leashRewardCapUsd(leashTotalUsd);
+  const underLeash = `this leash (${usd(leashTotalUsd)} in all)`;
+  if (!(leashCap > 0)) return no(`The reward cap under ${underLeash} rounds to nothing, so no market.`);
+  const cap = ceiling === undefined ? leashCap : Math.min(leashCap, ceiling);
+  const capNote = cap < leashCap ? `The cap is ${usd(cap)}, set below the ${usd(leashCap)} that ${underLeash} allows.` : `The cap under ${underLeash} is ${usd(cap)}.`;
+  const raw = Math.min(cap, (value.valueUsd - cost) * share);
   const rewardUsd = Math.floor(raw * 100) / 100;
   if (!(rewardUsd >= MIN_REWARD_USD)) return no('The reward it could offer rounds to nothing, so no market.');
   if (!(rewardUsd < value.valueUsd)) return no('The reward would not be less than the value, so no market.');
@@ -75,8 +104,9 @@ export function planAsk(value: AnswerValue, settings: AskSettings): AskPlan {
   return {
     worthAsking: true,
     valueUsd: value.valueUsd,
-    valueNote: `${value.working}. That is more than the ${usd(cost)} a market costs. Reward offered: ${usd(rewardUsd)}, less than the value.`,
+    valueNote: `${value.working}. That is more than the ${usd(cost)} a market costs. Reward offered: ${usd(rewardUsd)}, less than the value. ${capNote}`,
     marketCostUsd: cost,
     rewardUsd,
+    rewardCapUsd: cap,
   };
 }

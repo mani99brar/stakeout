@@ -237,7 +237,7 @@ export function makeHarness(opts: HarnessOptions = {}) {
     draftLeash: null,
     readers,
     http: net.http,
-    brain: { settings: { ...DEFAULT_SETTINGS, login: 'own-login', ask: { marketCostUsd: 0.01, rewardShare: 0.5, maxRewardUsd: 25 } }, runner, parentEnv: {} },
+    brain: { settings: { ...DEFAULT_SETTINGS, login: 'own-login', ask: { marketCostUsd: 0.01, rewardShare: 0.5 } }, runner, parentEnv: {} },
     brainsDir,
     market: marketOn ? { client: createMarketClient(fakeMarket.as(account.evm), { contractId: MARKET_ID }), contractId: MARKET_ID } : null,
     books: new Books({ file: join(dir, 'data', 'books.jsonl'), team }),
