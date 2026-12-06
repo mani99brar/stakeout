@@ -1,0 +1,117 @@
+{
+  "_about": "Test shop (hedera:testnet), 6 Dec 2026 07:49 UTC. The whole output of `node buy.mjs check hedera:saucerswap-v2:0.0.9283328 25`, paid 0.4 test HBAR. A real check: there is no drill field. Answer no: three of six checks failed.",
+  "ok": true,
+  "command": "check",
+  "shop": "https://stakeout-rho.vercel.app/x402-testnet",
+  "network": "hedera:testnet",
+  "request": {
+    "method": "POST",
+    "path": "/check",
+    "body": {
+      "venueId": "hedera:saucerswap-v2:0.0.9283328",
+      "amountUsd": 25
+    }
+  },
+  "paid": {
+    "amount": "40000000",
+    "display": "0.4 HBAR",
+    "asset": "0.0.0",
+    "token": "HBAR",
+    "to": "0.0.11726336",
+    "from": "0.0.11718522",
+    "transaction": "0.0.7162784@1796543388.401645135",
+    "explorer": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796543388-401645135"
+  },
+  "answer": {
+    "kind": "pre-deposit-check",
+    "venueId": "hedera:saucerswap-v2:0.0.9283328",
+    "amountUsd": 25,
+    "answer": "no",
+    "reasons": [
+      "The venue is graded D, which means no money.",
+      "Security scores 0 against a floor of 60.",
+      "depth: The pool holds about $1k: it is all but empty, and nothing of size can trade in it at a fair price.",
+      "token-admin-keys: USDC (0.0.5449) keys: admin (can rotate the other keys or delete the token): one ED25519 key (5214e944…). It has no wipe, freeze, pause, KYC, supply, fee-schedule key, and a key missing at creation can never be added.",
+      "peg: USDC (0.0.5449) is meant to be a dollar and shows $0.0341 by the exchange's own pool price, 96.6% off. No outside reference price confirms it, so this is unconfirmed."
+    ],
+    "checks": [
+      {
+        "rule": "grade",
+        "pass": false,
+        "detail": "The venue is graded D, which means no money."
+      },
+      {
+        "rule": "security-floor",
+        "pass": false,
+        "detail": "Security scores 0 against a floor of 60."
+      },
+      {
+        "rule": "blocking-finding",
+        "pass": false,
+        "detail": "depth: The pool holds about $1k: it is all but empty, and nothing of size can trade in it at a fair price."
+      },
+      {
+        "rule": "paused-now",
+        "pass": true,
+        "detail": "Nothing in the venue is reported paused or frozen."
+      },
+      {
+        "rule": "standing-alarm",
+        "pass": true,
+        "detail": "No alarm the agent's watchers reported for this venue stands now."
+      },
+      {
+        "rule": "size",
+        "pass": true,
+        "detail": "$25 would be 0.06% of the $39014 in the venue; the limit is 20%."
+      }
+    ],
+    "decidedBy": {
+      "by": "rule",
+      "rules": {
+        "securityFloor": 60,
+        "maxShareOfVenuePct": 20
+      }
+    },
+    "grade": "D",
+    "scores": {
+      "security": 0,
+      "price": 66,
+      "profit": 53,
+      "sentiment": 100
+    },
+    "gradedAt": "2026-12-06T07:47:00.573Z",
+    "servedAt": "2026-12-06T07:49:55.696Z",
+    "evidence": [
+      {
+        "what": "The pool account's reserves on the mirror node",
+        "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.9283328/tokens"
+      },
+      {
+        "what": "Daily liquidity and volume from the exchange's API",
+        "url": "https://test-api.saucerswap.finance/v2/pools/conversionRates/91?from=1793664000&to=1796601600&interval=DAY"
+      },
+      {
+        "what": "USDC (0.0.5449) on the explorer",
+        "url": "https://hashscan.io/testnet/token/0.0.5449"
+      },
+      {
+        "what": "Mirror-node record of USDC's keys",
+        "url": "https://testnet.mirrornode.hedera.com/api/v1/tokens/0.0.5449"
+      },
+      {
+        "what": "USDC price from the exchange's own pool price",
+        "url": "https://test-api.saucerswap.finance/tokens/"
+      }
+    ],
+    "alarms": [],
+    "hasStake": false,
+    "stakeNote": "I have no money there; this is a read, not a stake.",
+    "payment": {
+      "transaction": "0.0.7162784@1796543388.401645135",
+      "payer": "0.0.11718522",
+      "network": "hedera:testnet",
+      "url": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796543388-401645135"
+    }
+  }
+}

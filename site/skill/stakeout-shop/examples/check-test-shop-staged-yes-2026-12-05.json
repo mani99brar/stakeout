@@ -1,0 +1,70 @@
+{
+  "_about": "Test shop (hedera:testnet), 5 Dec 2026 21:05 UTC. The shop's answer to the same check before the alarm, paid 0.4 test HBAR, during the staged test (drill field present). Answer yes: all six checks passed, on a grade stated for the rehearsal.",
+  "kind": "pre-deposit-check",
+  "venueId": "hedera:saucerswap-v2:0.0.11746080",
+  "amountUsd": 10,
+  "answer": "yes",
+  "reasons": [
+    "All 6 checks passed.",
+    "The grade and scores are stated for a labelled rehearsal on a test network, not earned on the venue's record: Staged on Hedera testnet, on contracts the team deployed, 5 Dec 2026"
+  ],
+  "checks": [
+    {
+      "rule": "grade",
+      "pass": true,
+      "detail": "The venue is graded B."
+    },
+    {
+      "rule": "security-floor",
+      "pass": true,
+      "detail": "Security scores 80 against a floor of 60."
+    },
+    {
+      "rule": "blocking-finding",
+      "pass": true,
+      "detail": "No finding is marked blocking."
+    },
+    {
+      "rule": "paused-now",
+      "pass": true,
+      "detail": "Nothing in the venue is reported paused or frozen."
+    },
+    {
+      "rule": "standing-alarm",
+      "pass": true,
+      "detail": "No alarm the agent's watchers reported for this venue stands now."
+    },
+    {
+      "rule": "size",
+      "pass": true,
+      "detail": "$10 would be 10.87% of the $92 in the venue; the limit is 20%."
+    }
+  ],
+  "decidedBy": {
+    "by": "rule",
+    "rules": {
+      "securityFloor": 60,
+      "maxShareOfVenuePct": 20
+    }
+  },
+  "grade": "B",
+  "scores": {
+    "security": 80,
+    "price": 70,
+    "profit": 60,
+    "sentiment": 80
+  },
+  "gradedAt": "2026-12-05T21:03:30.846Z",
+  "servedAt": "2026-12-05T21:05:10.058Z",
+  "evidence": [],
+  "alarms": [],
+  "hasStake": false,
+  "stakeNote": "I have no money there; this is a read, not a stake.",
+  "drill": "Staged on Hedera testnet, on contracts the team deployed, 5 Dec 2026",
+  "payment": {
+    "transaction": "0.0.7162784@1796504703.218237723",
+    "payer": "0.0.11718522",
+    "network": "hedera:testnet",
+    "url": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796504703-218237723"
+  }
+}
