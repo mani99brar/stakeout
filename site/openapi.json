@@ -1,0 +1,3653 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Stakeout shop",
+    "summary": "Risk reads on Hedera venues, sold over x402 by an agent that puts its own money where it grades.",
+    "version": "2026-12-06",
+    "description": "Stakeout is one AI agent on Hedera. It grades DeFi venues, places its own money inside a leash its owner signs, and sells its risk reads here over x402 (version 2, scheme exact, paid on Hedera).\n\nPaid: a venue's risk read (readVenue), a pre-deposit check (checkDeposit), reads for a protocol on another chain (readExternal) and a Hedera token's key scan (scanToken). Free: an account's X-ray (xrayAccount) and the discovery document (discover). Call `GET /` first: the price, the asset, the account to pay and the venue ids come from it.\n\nAn answer is a risk read: information, not financial advice. When an answer carries `drill`, its grade and scores were staged for a labelled rehearsal on testnet, not earned.\n\nLimits:\n- Paid answers have been bought by the team on the test shop only, so far. The mainnet shop answers 402 with its terms; no paid mainnet call has been made by the team.\n- 30 free lookups a minute, shared by all callers of the public address; /xray and /scan/token are counted apart. Past it: 429, wait 60 seconds.\n- No venue outside Hedera is listed today, so readExternal answers 404 and charges nothing.\n- Requests to the public addresses have sometimes failed or hung: set a timeout. After a paid call fails, look at the payer account on HashScan before paying again.\n\nThe first server is the test shop, the second the mainnet shop. How to pay and how to read each answer: https://stakeout-rho.vercel.app/skill/stakeout-shop/SKILL.md",
+    "contact": {
+      "url": "https://github.com/mani99brar/stakeout"
+    }
+  },
+  "externalDocs": {
+    "description": "The agent skill: how to pay and how to read each answer",
+    "url": "https://stakeout-rho.vercel.app/skill/stakeout-shop/SKILL.md"
+  },
+  "servers": [
+    {
+      "url": "https://stakeout-rho.vercel.app/x402-testnet",
+      "description": "Test shop, Hedera testnet (hedera:testnet). Paid calls cost test HBAR (0.4 HBAR on 6 Dec 2026; read the price from GET /). Some answers are staged rehearsals on contracts the team deployed, marked by `drill`. All paid answers bought so far are from this shop."
+    },
+    {
+      "url": "https://stakeout-rho.vercel.app/x402",
+      "description": "Mainnet shop, Hedera mainnet (hedera:mainnet). Paid calls cost real USDC (token 0.0.456858; 0.02 USDC on 6 Dec 2026; read the price from GET /). The paying account must be associated with USDC. No paid call to it has been made by the team."
+    }
+  ],
+  "tags": [
+    {
+      "name": "paid",
+      "description": "Paid over x402; the price is in GET /."
+    },
+    {
+      "name": "free",
+      "description": "No payment."
+    }
+  ],
+  "paths": {
+    "/": {
+      "get": {
+        "operationId": "discover",
+        "tags": [
+          "free"
+        ],
+        "summary": "The discovery document: price, account to pay, venues",
+        "description": "Free and not rate limited. Answers the network, the account every payment goes to (`payTo`), the price of each paid call in the asset's smallest unit, what the `alarms` and `drill` fields mean, and the venues on sale. Call it first: take venue ids from `venues[]` (they change with each of the agent's rounds), and check the 402 terms against `network`, `payTo`, `price.asset` and `price.amount` before you pay.",
+        "responses": {
+          "200": {
+            "description": "The discovery document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Discovery"
+                },
+                "examples": {
+                  "testShop": {
+                    "summary": "Test shop, 6 Dec 2026 07:18Z",
+                    "value": {
+                      "name": "Stakeout shop",
+                      "about": "Risk reads from an agent that puts its own money into venues it grades. Each read says whether its money is in that venue now.",
+                      "x402Version": 2,
+                      "network": "hedera:testnet",
+                      "payTo": "0.0.11726336",
+                      "paymentFlow": "upfront",
+                      "price": {
+                        "asset": "0.0.0",
+                        "token": "HBAR",
+                        "amount": "40000000",
+                        "decimals": 8,
+                        "display": "0.4 HBAR"
+                      },
+                      "paid": [
+                        {
+                          "method": "GET",
+                          "path": "/read/:venueId",
+                          "price": "0.4 HBAR",
+                          "description": "A venue's risk read: grade, four scores, evidence, the alarms of the agent's watchers that stand for the venue, and whether the agent's own money is there."
+                        },
+                        {
+                          "method": "POST",
+                          "path": "/check",
+                          "price": "0.4 HBAR",
+                          "description": "A second opinion on another agent's move: send the venue and the dollar amount as { venueId, amountUsd }, get go (answer yes) or no-go (answer no) with the venue's grade and the reasons. While an alarm stands for the venue the answer is no.",
+                          "body": {
+                            "venueId": "string",
+                            "amountUsd": "number"
+                          }
+                        },
+                        {
+                          "method": "GET",
+                          "path": "/read/external/:protocol",
+                          "price": "0.4 HBAR",
+                          "description": "Risk reads for one protocol on a chain other than Hedera."
+                        },
+                        {
+                          "method": "GET",
+                          "path": "/scan/token/:tokenId",
+                          "price": "0.4 HBAR",
+                          "description": "A Hedera token's key scan: who holds its admin, supply, wipe, freeze, pause, KYC and fee-schedule keys, the fees it charges, and which keys or supply changed in the last 7 days, with plain findings."
+                        }
+                      ],
+                      "fields": {
+                        "alarms": {
+                          "holds": "Every signal of the agent's watchers that is not routine, names this venue and still stands, the latest first: watcher, severity, reportedAt (the agent's round that reported it), standsUntil, summary and evidence as the watcher wrote them, with its id and its own time (at). An empty list when none stands.",
+                          "standsFor": "From reportedAt for as long as the agent's own wait after an alarm before money goes back in (reenterAfterHours of its active judgement). A later report by the same watcher is a new alarm and stands from its own round.",
+                          "leftOut": "Routine signals, and network-wide signals, which name no venue.",
+                          "check": "While one stands the pre-deposit check says no, and its reasons name each with its time and summary; its evidence carries their records."
+                        },
+                        "drill": "Present only when the venue's grade and scores are stated for a labelled rehearsal on this test network, not earned on its record: the rehearsal's note. The check says so among its reasons."
+                      },
+                      "free": [
+                        {
+                          "method": "GET",
+                          "path": "/xray/:accountId",
+                          "description": "An account's SaucerSwap positions and who can freeze, wipe or mint the tokens in them."
+                        },
+                        {
+                          "method": "GET",
+                          "path": "/",
+                          "description": "This document."
+                        }
+                      ],
+                      "venues": [
+                        {
+                          "id": "hedera:token:0.0.11739876",
+                          "name": "TAVO held, traded on SaucerSwap V2 against USDC",
+                          "chain": "hedera",
+                          "kind": "token-holding"
+                        },
+                        {
+                          "id": "hedera:saucerswap-v2:0.0.11746080",
+                          "name": "SaucerSwap V2 HBAR/CRVN 0.30%",
+                          "chain": "hedera",
+                          "kind": "saucerswap-v2-pool"
+                        },
+                        {
+                          "id": "hedera:saucerswap-v2:0.0.9283328",
+                          "name": "SaucerSwap V2 USDC/HBAR 0.30%",
+                          "chain": "hedera",
+                          "kind": "saucerswap-v2-pool"
+                        }
+                      ]
+                    },
+                    "description": "Venues change with each round."
+                  },
+                  "mainnetShop": {
+                    "summary": "Mainnet shop, 6 Dec 2026 07:18Z",
+                    "value": {
+                      "name": "Stakeout shop",
+                      "about": "Risk reads from an agent that puts its own money into venues it grades. Each read says whether its money is in that venue now.",
+                      "x402Version": 2,
+                      "network": "hedera:mainnet",
+                      "payTo": "0.0.10978595",
+                      "paymentFlow": "upfront",
+                      "price": {
+                        "asset": "0.0.456858",
+                        "token": "USDC",
+                        "amount": "20000",
+                        "decimals": 6,
+                        "display": "0.02 USDC"
+                      },
+                      "paid": [
+                        {
+                          "method": "GET",
+                          "path": "/read/:venueId",
+                          "price": "0.02 USDC",
+                          "description": "A venue's risk read: grade, four scores, evidence, the alarms of the agent's watchers that stand for the venue, and whether the agent's own money is there."
+                        },
+                        {
+                          "method": "POST",
+                          "path": "/check",
+                          "price": "0.02 USDC",
+                          "description": "A second opinion on another agent's move: send the venue and the dollar amount as { venueId, amountUsd }, get go (answer yes) or no-go (answer no) with the venue's grade and the reasons. While an alarm stands for the venue the answer is no.",
+                          "body": {
+                            "venueId": "string",
+                            "amountUsd": "number"
+                          }
+                        },
+                        {
+                          "method": "GET",
+                          "path": "/read/external/:protocol",
+                          "price": "0.02 USDC",
+                          "description": "Risk reads for one protocol on a chain other than Hedera."
+                        },
+                        {
+                          "method": "GET",
+                          "path": "/scan/token/:tokenId",
+                          "price": "0.02 USDC",
+                          "description": "A Hedera token's key scan: who holds its admin, supply, wipe, freeze, pause, KYC and fee-schedule keys, the fees it charges, and which keys or supply changed in the last 7 days, with plain findings."
+                        }
+                      ],
+                      "fields": {
+                        "alarms": {
+                          "holds": "Every signal of the agent's watchers that is not routine, names this venue and still stands, the latest first: watcher, severity, reportedAt (the agent's round that reported it), standsUntil, summary and evidence as the watcher wrote them, with its id and its own time (at). An empty list when none stands.",
+                          "standsFor": "From reportedAt for as long as the agent's own wait after an alarm before money goes back in (reenterAfterHours of its active judgement). A later report by the same watcher is a new alarm and stands from its own round.",
+                          "leftOut": "Routine signals, and network-wide signals, which name no venue.",
+                          "check": "While one stands the pre-deposit check says no, and its reasons name each with its time and summary; its evidence carries their records."
+                        }
+                      },
+                      "free": [
+                        {
+                          "method": "GET",
+                          "path": "/xray/:accountId",
+                          "description": "An account's SaucerSwap positions and who can freeze, wipe or mint the tokens in them."
+                        },
+                        {
+                          "method": "GET",
+                          "path": "/",
+                          "description": "This document."
+                        }
+                      ],
+                      "venues": [
+                        {
+                          "id": "hedera:saucerswap-v2:0.0.3964804",
+                          "name": "SaucerSwap V2 USDC/HBAR 0.15%",
+                          "chain": "hedera",
+                          "kind": "saucerswap-v2-pool"
+                        },
+                        {
+                          "id": "hedera:saucerswap-v2:0.0.10418141",
+                          "name": "SaucerSwap V2 USDC/USDT0 0.05%",
+                          "chain": "hedera",
+                          "kind": "saucerswap-v2-pool"
+                        }
+                      ]
+                    },
+                    "description": "Venues change with each round."
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/read/{venueId}": {
+      "get": {
+        "operationId": "readVenue",
+        "tags": [
+          "paid"
+        ],
+        "summary": "A venue's risk read: grade, scores, findings, standing alarms",
+        "description": "Answers how risky one venue is now: a grade A to D, four scores 0-100, the findings with public records, the alarms of the agent's watchers that stand for the venue, and whether the agent's own money is there. Use it before you put money into a venue listed in `GET /`, or to watch one you are in. For a yes or no on one amount, use checkDeposit. If `drill` is present, the grade and scores are staged. An unknown venue answers 404 before any 402 and costs nothing.\n\n**Paid** over x402 version 2 (price in `GET /`): call without proof and get 402 with the terms (base64 JSON) in `PAYMENT-REQUIRED`, pay exactly `accepts[0].amount` of `accepts[0].asset` to `accepts[0].payTo` on Hedera, then send the same request again with the proof in `PAYMENT-SIGNATURE` (a standard x402 client, `@x402/fetch` with `@x402/hedera`, does this for you).\nStep by step: https://stakeout-rho.vercel.app/skill/stakeout-shop/SKILL.md",
+        "x-payment": {
+          "protocol": "x402",
+          "version": 2,
+          "price": "see GET /"
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/VenueId"
+          },
+          {
+            "$ref": "#/components/parameters/PaymentSignature"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The paid read.",
+            "headers": {
+              "PAYMENT-RESPONSE": {
+                "$ref": "#/components/headers/PaymentResponse"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaidVenueRead"
+                },
+                "examples": {
+                  "testShopRealGradeD": {
+                    "summary": "Test shop, paid, 6 Dec 2026 07:24Z: a real read (no drill), grade D on a blocking finding",
+                    "value": {
+                      "kind": "venue-read",
+                      "venueId": "hedera:saucerswap-v2:0.0.9283328",
+                      "venue": {
+                        "id": "hedera:saucerswap-v2:0.0.9283328",
+                        "chain": "hedera",
+                        "network": "testnet",
+                        "kind": "saucerswap-v2-pool",
+                        "name": "SaucerSwap V2 USDC/HBAR 0.30%",
+                        "contract": "0.0.9283328",
+                        "tokens": [
+                          "0.0.5449",
+                          "0.0.15058"
+                        ],
+                        "exposure": "moving"
+                      },
+                      "gradedAt": "2026-12-06T07:19:30.875Z",
+                      "servedAt": "2026-12-06T07:24:44.491Z",
+                      "grade": "D",
+                      "scores": {
+                        "security": 0,
+                        "price": 66,
+                        "profit": 53,
+                        "sentiment": 100
+                      },
+                      "summary": "Grade D: do not put money in SaucerSwap V2 USDC/HBAR 0.30%. The pool holds about $1k: it is all but empty, and nothing of size can trade in it at a fair price. Weighted it scores 33.8 of 100, but a blocking finding overrides the weighting.",
+                      "evidence": [
+                        {
+                          "key": "depth",
+                          "finding": "The pool holds about $1k: it is all but empty, and nothing of size can trade in it at a fair price.",
+                          "concern": "blocking",
+                          "evidence": [
+                            {
+                              "what": "The pool account's reserves on the mirror node",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.9283328/tokens"
+                            },
+                            {
+                              "what": "Daily liquidity and volume from the exchange's API",
+                              "url": "https://test-api.saucerswap.finance/v2/pools/conversionRates/91?from=1793664000&to=1796601600&interval=DAY"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "token-admin-keys",
+                          "finding": "USDC (0.0.5449) keys: admin (can rotate the other keys or delete the token): one ED25519 key (5214e944\u2026). It has no wipe, freeze, pause, KYC, supply, fee-schedule key, and a key missing at creation can never be added.",
+                          "concern": "high",
+                          "evidence": [
+                            {
+                              "what": "USDC (0.0.5449) on the explorer",
+                              "url": "https://hashscan.io/testnet/token/0.0.5449"
+                            },
+                            {
+                              "what": "Mirror-node record of USDC's keys",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/tokens/0.0.5449"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "peg",
+                          "finding": "USDC (0.0.5449) is meant to be a dollar and shows $0.0342 by the exchange's own pool price, 96.6% off. No outside reference price confirms it, so this is unconfirmed.",
+                          "concern": "high",
+                          "evidence": [
+                            {
+                              "what": "USDC price from the exchange's own pool price",
+                              "url": "https://test-api.saucerswap.finance/tokens/"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "token-admin-keys",
+                          "finding": "WHBAR (0.0.15058) keys: supply (can mint and burn): contract 0.0.15057, whose code cannot be changed. It has no admin, wipe, freeze, pause, KYC, fee-schedule key, and a key missing at creation can never be added.",
+                          "concern": "low",
+                          "evidence": [
+                            {
+                              "what": "WHBAR (0.0.15058) on the explorer",
+                              "url": "https://hashscan.io/testnet/token/0.0.15058"
+                            },
+                            {
+                              "what": "Mirror-node record of WHBAR's keys",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/tokens/0.0.15058"
+                            },
+                            {
+                              "what": "Contract 0.0.15057 on the explorer",
+                              "url": "https://hashscan.io/testnet/contract/0.0.15057"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "contract-control",
+                          "finding": "The pool contract 0.0.9283328 is not a proxy and its bytecode shows no upgrade function. No pause function was found in its bytecode. Its Hedera admin key is the contract itself, so no outside key can change the entity. The factory's owner is account 0.0.3923, held by one ED25519 key (5214e944\u2026); in this design the owner sets the protocol's share of fees, not who may withdraw. These points come from a scan of the deployed bytecode and the mirror node, not from verified source.",
+                          "concern": "low",
+                          "evidence": [
+                            {
+                              "what": "Contract 0.0.9283328 on the explorer",
+                              "url": "https://hashscan.io/testnet/contract/0.0.9283328"
+                            },
+                            {
+                              "what": "Factory 0.0.1197038 on the explorer",
+                              "url": "https://hashscan.io/testnet/contract/0.0.1197038"
+                            },
+                            {
+                              "what": "The factory owner's account 0.0.3923",
+                              "url": "https://hashscan.io/testnet/account/0.0.3923"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "network",
+                          "finding": "The status page shows no open incident for this network. The network itself has an exploit on record: $600k on 2023-03-10 (Improper Access Control). A network-wide stop locks every venue at once and cannot be exited during it.",
+                          "concern": "low",
+                          "evidence": [
+                            {
+                              "what": "Hedera status page",
+                              "url": "https://status.hedera.com"
+                            },
+                            {
+                              "what": "DefiLlama hacks list",
+                              "url": "https://defillama.com/hacks"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "peg",
+                          "finding": "Price: moving. USDC is a dollar token (62% of the venue); WHBAR moved 5.3% a day over the last 30 days (38% of the venue). Weighted, the venue's dollar value moves about 2.0% a day. This is price risk, not security risk.",
+                          "concern": "low",
+                          "evidence": [
+                            {
+                              "what": "WHBAR daily prices from the exchange's API",
+                              "url": "https://test-api.saucerswap.finance/tokens/prices/0.0.15058?from=1793664000&to=1796601600&interval=DAY"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "pause-state",
+                          "finding": "Nothing is frozen or paused now: no token is paused or deleted, and the pool's account is not frozen for either token.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "The pool account's token balances and freeze status",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.9283328/tokens"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "oracle",
+                          "finding": "The pool prices from its own trades and trusts no outside price feed.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "Pool contract 0.0.9283328",
+                              "url": "https://hashscan.io/testnet/contract/0.0.9283328"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "history",
+                          "finding": "No exploit is recorded against this venue or its tokens in DefiLlama's hacks list. The list is not complete, so this is absence of a record, not proof.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "DefiLlama hacks list",
+                              "url": "https://defillama.com/hacks"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "activity",
+                          "finding": "Flows: Liquidity here averaged 12.0% more over the last 7 finished days than over the 7 before, after taking out what the price of WHBAR alone did to the dollar figure.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "Daily liquidity from the exchange's API",
+                              "url": "https://test-api.saucerswap.finance/v2/pools/conversionRates/91?from=1793664000&to=1796601600&interval=DAY"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "activity",
+                          "finding": "Fee income (estimate): read from the pool's own fee counters over the 30 whole days that ended at 00:00 UTC on 2026-12-06. A $1,000 position within \u00b110% of today's price that stayed in range all that time would have been paid about $13.10, which is 15.9% a year. By the exchange's own figures traders did $263 of volume in the last 30 finished days at the 0.30% tier. It leaves out impermanent loss, time out of range, rewards and network fees.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "The pool's fee counter on the mirror node, as it stood at the end of the period",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/contracts/0.0.9283328/state?slot=0x1&timestamp=lte:1796515200.000000000"
+                            },
+                            {
+                              "what": "Daily volume from the exchange's API",
+                              "url": "https://test-api.saucerswap.finance/v2/pools/conversionRates/91?from=1793664000&to=1796601600&interval=DAY"
+                            },
+                            {
+                              "what": "The pool contract (fee tier, active liquidity, protocol fee share)",
+                              "url": "https://hashscan.io/testnet/contract/0.0.9283328"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "history",
+                          "finding": "Talk: no negative item names this venue or its tokens in the last 30 days. Sources read: cointelegraph-hacks, defillama-hacks, hedera-blog, hedera-status, rekt-news. Talk moves the sentiment score only; it never justifies entering.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "DefiLlama hacks list",
+                              "url": "https://defillama.com/hacks"
+                            }
+                          ]
+                        }
+                      ],
+                      "alarms": [],
+                      "hasStake": false,
+                      "stakeNote": "I have no money there; this is a read, not a stake.",
+                      "payment": {
+                        "transaction": "0.0.7162784@1796541876.683008901",
+                        "payer": "0.0.11718522",
+                        "network": "hedera:testnet",
+                        "url": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796541876-683008901"
+                      }
+                    },
+                    "description": "SaucerSwap V2 USDC/HBAR 0.30% on testnet. Bought with a standard x402 client through the public address."
+                  },
+                  "testShopStagedAlarm": {
+                    "summary": "Test shop, paid, 5 Dec 2026 21:36Z: staged rehearsal (drill), one standing alarm",
+                    "value": {
+                      "kind": "venue-read",
+                      "venueId": "hedera:saucerswap-v2:0.0.11746080",
+                      "venue": {
+                        "id": "hedera:saucerswap-v2:0.0.11746080",
+                        "chain": "hedera",
+                        "network": "testnet",
+                        "kind": "saucerswap-v2-pool",
+                        "name": "SaucerSwap V2 HBAR/CRVN 0.30%",
+                        "contract": "0.0.11746080",
+                        "tokens": [
+                          "0.0.15058",
+                          "0.0.11746078"
+                        ],
+                        "exposure": "moving"
+                      },
+                      "gradedAt": "2026-12-05T21:31:06.204Z",
+                      "servedAt": "2026-12-05T21:36:03.344Z",
+                      "grade": "B",
+                      "scores": {
+                        "security": 80,
+                        "price": 70,
+                        "profit": 60,
+                        "sentiment": 80
+                      },
+                      "summary": "DRILL (a rehearsal, not a real finding): For this staged run the venue starts at grade B, as the owner states for every venue in it; on its real testnet record it grades lower.",
+                      "evidence": [
+                        {
+                          "key": "contract-control",
+                          "finding": "DRILL (a rehearsal, not a real finding): the owner states no blocking finding for this venue at the start of the run.",
+                          "concern": "low",
+                          "evidence": [
+                            {
+                              "what": "This venue on HashScan",
+                              "url": "https://hashscan.io/testnet/contract/0.0.11746080"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "activity",
+                          "finding": "Fee income (estimate): it could not be estimated, because a price is missing or fewer than 7 finished days of volume are on record.",
+                          "concern": "medium",
+                          "evidence": [
+                            {
+                              "what": "Daily volume from the exchange's API",
+                              "url": "https://test-api.saucerswap.finance/v2/pools/conversionRates/110?from=1793577600&to=1796515200&interval=DAY"
+                            },
+                            {
+                              "what": "The pool contract (fee tier, active liquidity, protocol fee share)",
+                              "url": "https://hashscan.io/testnet/contract/0.0.11746080"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "token-admin-keys",
+                          "finding": "WHBAR (0.0.15058) keys: supply (can mint and burn): contract 0.0.15057, whose code cannot be changed. It has no admin, wipe, freeze, pause, KYC, fee-schedule key, and a key missing at creation can never be added.",
+                          "concern": "low",
+                          "evidence": [
+                            {
+                              "what": "WHBAR (0.0.15058) on the explorer",
+                              "url": "https://hashscan.io/testnet/token/0.0.15058"
+                            },
+                            {
+                              "what": "Mirror-node record of WHBAR's keys",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/tokens/0.0.15058"
+                            },
+                            {
+                              "what": "Contract 0.0.15057 on the explorer",
+                              "url": "https://hashscan.io/testnet/contract/0.0.15057"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "contract-control",
+                          "finding": "The pool contract 0.0.11746080 is not a proxy and its bytecode shows no upgrade function. No pause function was found in its bytecode. Its Hedera admin key is the contract itself, so no outside key can change the entity. The factory's owner is account 0.0.3923, held by one ED25519 key (5214e944\u2026); in this design the owner sets the protocol's share of fees, not who may withdraw. These points come from a scan of the deployed bytecode and the mirror node, not from verified source.",
+                          "concern": "low",
+                          "evidence": [
+                            {
+                              "what": "Contract 0.0.11746080 on the explorer",
+                              "url": "https://hashscan.io/testnet/contract/0.0.11746080"
+                            },
+                            {
+                              "what": "Factory 0.0.1197038 on the explorer",
+                              "url": "https://hashscan.io/testnet/contract/0.0.1197038"
+                            },
+                            {
+                              "what": "The factory owner's account 0.0.3923",
+                              "url": "https://hashscan.io/testnet/account/0.0.3923"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "network",
+                          "finding": "The status page shows no open incident for this network. The network itself has an exploit on record: $600k on 2023-03-10 (Improper Access Control). A network-wide stop locks every venue at once and cannot be exited during it.",
+                          "concern": "low",
+                          "evidence": [
+                            {
+                              "what": "Hedera status page",
+                              "url": "https://status.hedera.com"
+                            },
+                            {
+                              "what": "DefiLlama hacks list",
+                              "url": "https://defillama.com/hacks"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "token-admin-keys",
+                          "finding": "CRVN (0.0.11746078) has no keys at all: nobody can freeze, wipe, pause, mint or change it.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "CRVN (0.0.11746078) on the explorer",
+                              "url": "https://hashscan.io/testnet/token/0.0.11746078"
+                            },
+                            {
+                              "what": "Mirror-node record of CRVN's keys",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/tokens/0.0.11746078"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "pause-state",
+                          "finding": "Nothing is frozen or paused now: no token is paused or deleted, and the pool's account is not frozen for either token.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "The pool account's token balances and freeze status",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.11746080/tokens"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "oracle",
+                          "finding": "The pool prices from its own trades and trusts no outside price feed.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "Pool contract 0.0.11746080",
+                              "url": "https://hashscan.io/testnet/contract/0.0.11746080"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "history",
+                          "finding": "No exploit is recorded against this venue or its tokens in DefiLlama's hacks list. The list is not complete, so this is absence of a record, not proof.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "DefiLlama hacks list",
+                              "url": "https://defillama.com/hacks"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "history",
+                          "finding": "Talk: no negative item names this venue or its tokens in the last 30 days. Sources read: cointelegraph-hacks, defillama-hacks, hedera-blog, hedera-status, rekt-news. Talk moves the sentiment score only; it never justifies entering.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "DefiLlama hacks list",
+                              "url": "https://defillama.com/hacks"
+                            }
+                          ]
+                        }
+                      ],
+                      "alarms": [
+                        {
+                          "watcher": "swap-activity",
+                          "severity": "unusual",
+                          "reportedAt": "2026-12-05T21:30:54.918Z",
+                          "standsUntil": "2026-12-06T03:30:54.918Z",
+                          "summary": "In the 60 minutes to 2026-12-05T21:30:54.918Z, the pool account 0.0.11746080 of SaucerSwap V2 HBAR/CRVN 0.30% took 10 swaps, paid for by 2 accounts (the busiest, 0.0.11746086, paid for 5). Their gross volume came to 1.23 times the pool's balance of 0.0.15058 and 2.73 times its balance of 0.0.11746078, and 79.7% of it went back the other way: the net change over that time was 1011956401 of 0.0.15058 and -98802119 of 0.0.11746078 (smallest units, as the pool saw it). For scale, the busiest mainnet pool (0.0.3964804) peaked at 0.35 times its balance in an hour on 4-5 Dec 2026, with 80-84% going back (arbitrage). Swaps paid for by the agent's own account are left out. The account counted for a swap is the one that paid for its transaction.",
+                          "evidence": [
+                            {
+                              "what": "The pool's Swap events in that time on the mirror node",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/contracts/0.0.11746080/results/logs?topic0=0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67&timestamp=gte:1796502654.918000000&timestamp=lte:1796506254.918000000&order=asc&limit=100",
+                              "at": "2026-12-05T21:30:54.918Z"
+                            },
+                            {
+                              "what": "What the pool account 0.0.11746080 holds",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.11746080/tokens",
+                              "at": "2026-12-05T21:30:54.918Z"
+                            },
+                            {
+                              "what": "Pool account 0.0.11746080 on the explorer",
+                              "url": "https://hashscan.io/testnet/account/0.0.11746080"
+                            },
+                            {
+                              "what": "The account that paid for the most swaps, 0.0.11746086",
+                              "url": "https://hashscan.io/testnet/account/0.0.11746086"
+                            }
+                          ],
+                          "id": "swap-activity:0.0.11746080:2026-12-05T21:00:00.000Z",
+                          "at": "2026-12-05T21:28:02.904Z",
+                          "venueId": "hedera:saucerswap-v2:0.0.11746080"
+                        }
+                      ],
+                      "hasStake": false,
+                      "stakeNote": "I have no money there; this is a read, not a stake.",
+                      "drill": "Staged on Hedera testnet, on contracts the team deployed, 5 Dec 2026",
+                      "payment": {
+                        "transaction": "0.0.7162784@1796506553.733871420",
+                        "payer": "0.0.11718522",
+                        "network": "hedera:testnet",
+                        "url": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796506553-733871420"
+                      }
+                    },
+                    "description": "The grade and scores are stated for the rehearsal. The alarm is the agent's swap-activity watcher reporting swaps the team made on the staged pool."
+                  },
+                  "testShopStagedToken": {
+                    "summary": "Test shop, paid, 5 Dec 2026 21:00Z: staged rehearsal (drill), a held token, no alarm",
+                    "value": {
+                      "kind": "venue-read",
+                      "venueId": "hedera:token:0.0.11739876",
+                      "venue": {
+                        "id": "hedera:token:0.0.11739876",
+                        "chain": "hedera",
+                        "network": "testnet",
+                        "kind": "token-holding",
+                        "name": "TAVO held, traded on SaucerSwap V2 against USDC",
+                        "contract": "0.0.11739876",
+                        "tokens": [
+                          "0.0.11739876"
+                        ],
+                        "exposure": "moving",
+                        "tradingPool": {
+                          "contract": "0.0.11745612",
+                          "tokens": [
+                            "0.0.5449",
+                            "0.0.11739876"
+                          ]
+                        }
+                      },
+                      "gradedAt": "2026-12-05T20:57:58.987Z",
+                      "servedAt": "2026-12-05T21:00:23.388Z",
+                      "grade": "B",
+                      "scores": {
+                        "security": 80,
+                        "price": 70,
+                        "profit": 60,
+                        "sentiment": 80
+                      },
+                      "summary": "DRILL (a rehearsal, not a real finding): For this staged run the venue starts at grade B, as the owner states for every venue in it; on its real testnet record it grades lower.",
+                      "evidence": [
+                        {
+                          "key": "contract-control",
+                          "finding": "DRILL (a rehearsal, not a real finding): the owner states no blocking finding for this venue at the start of the run.",
+                          "concern": "low",
+                          "evidence": [
+                            {
+                              "what": "This venue on HashScan",
+                              "url": "https://hashscan.io/testnet/token/0.0.11739876"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "token-admin-keys",
+                          "finding": "TAVO (0.0.11739876) keys: admin (can rotate the other keys or delete the token): 2-of-3 keys; supply (can mint and burn): one ECDSA key (03bd97e4\u2026). It has no wipe, freeze, pause, KYC, fee-schedule key, and a key missing at creation can never be added.",
+                          "concern": "medium",
+                          "evidence": [
+                            {
+                              "what": "TAVO (0.0.11739876) on the explorer",
+                              "url": "https://hashscan.io/testnet/token/0.0.11739876"
+                            },
+                            {
+                              "what": "Mirror-node record of TAVO's keys",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/tokens/0.0.11739876"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "activity",
+                          "finding": "Chance of profit (estimate): a held token pays nothing by itself, and there is too little history to read a trend.",
+                          "concern": "medium",
+                          "evidence": [
+                            {
+                              "what": "TAVO daily liquidity and volume from the exchange's API",
+                              "url": "https://test-api.saucerswap.finance/tokens/prices/0.0.11739876?from=1793577600&to=1796515200&interval=DAY"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "network",
+                          "finding": "The status page shows no open incident for this network. The network itself has an exploit on record: $600k on 2023-03-10 (Improper Access Control). A network-wide stop locks every venue at once and cannot be exited during it.",
+                          "concern": "low",
+                          "evidence": [
+                            {
+                              "what": "Hedera status page",
+                              "url": "https://status.hedera.com"
+                            },
+                            {
+                              "what": "DefiLlama hacks list",
+                              "url": "https://defillama.com/hacks"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "contract-control",
+                          "finding": "A token held in the agent's own account sits in no contract, so no contract owner can move or lock it. The token's own keys are listed separately.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "TAVO on the explorer",
+                              "url": "https://hashscan.io/testnet/token/0.0.11739876"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "pause-state",
+                          "finding": "Nothing is paused now: the token is neither paused nor deleted, new holders do not start frozen, and the pool 0.0.11745612 it trades through is not frozen for either of its tokens.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "The token balances and freeze status of the pool 0.0.11745612 it trades through",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.11745612/tokens"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "history",
+                          "finding": "No exploit is recorded against this venue or its tokens in DefiLlama's hacks list. The list is not complete, so this is absence of a record, not proof.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "DefiLlama hacks list",
+                              "url": "https://defillama.com/hacks"
+                            }
+                          ]
+                        },
+                        {
+                          "key": "history",
+                          "finding": "Talk: no negative item names this venue or its tokens in the last 30 days. Sources read: cointelegraph-hacks, defillama-hacks, hedera-blog, hedera-status, rekt-news. Talk moves the sentiment score only; it never justifies entering.",
+                          "concern": "none",
+                          "evidence": [
+                            {
+                              "what": "DefiLlama hacks list",
+                              "url": "https://defillama.com/hacks"
+                            }
+                          ]
+                        }
+                      ],
+                      "alarms": [],
+                      "hasStake": false,
+                      "stakeNote": "I have no money there; this is a read, not a stake.",
+                      "drill": "Staged on Hedera testnet, on contracts the team deployed, 5 Dec 2026",
+                      "payment": {
+                        "transaction": "0.0.7162784@1796504416.313947321",
+                        "payer": "0.0.11718522",
+                        "network": "hedera:testnet",
+                        "url": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796504416-313947321"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "402": {
+            "$ref": "#/components/responses/PaymentRequired"
+          },
+          "404": {
+            "description": "The venue is not in `venues[]`. Nothing was charged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownVenue"
+                },
+                "examples": {
+                  "unknownVenue": {
+                    "summary": "Both shops, 6 Dec 2026",
+                    "value": {
+                      "error": "unknown_venue",
+                      "venueId": "hedera:saucerswap-v2:0.0.1"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/check": {
+      "post": {
+        "operationId": "checkDeposit",
+        "tags": [
+          "paid"
+        ],
+        "summary": "A pre-deposit check: yes or no for one amount into one venue",
+        "description": "Answers \"should this many dollars go into this venue now?\": `answer` yes (go) or no (no-go), the six rule checks with pass or fail, and the reasons. It says no when the grade is D, security is under the floor, a finding is blocking, something is paused now, an alarm of the agent's stands for the venue, or the deposit is above the share limit of the venue's value. Use it right before you deposit a known amount into a venue from `GET /`. Plain rules decide (`decidedBy`), not a model. A bad body or an unknown venue answers 400 or 404 before any 402 and costs nothing.\n\n**Paid** over x402 version 2 (price in `GET /`): call without proof and get 402 with the terms (base64 JSON) in `PAYMENT-REQUIRED`, pay exactly `accepts[0].amount` of `accepts[0].asset` to `accepts[0].payTo` on Hedera, then send the same request again with the proof in `PAYMENT-SIGNATURE` (a standard x402 client, `@x402/fetch` with `@x402/hedera`, does this for you).\nStep by step: https://stakeout-rho.vercel.app/skill/stakeout-shop/SKILL.md",
+        "x-payment": {
+          "protocol": "x402",
+          "version": 2,
+          "price": "see GET /"
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PaymentSignature"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "JSON, at most 16 KB. Send `content-type: application/json`.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckRequest"
+              },
+              "examples": {
+                "testShop": {
+                  "summary": "Test shop: $10 into SaucerSwap V2 HBAR/CRVN 0.30% (sent 5 Dec 2026)",
+                  "value": {
+                    "venueId": "hedera:saucerswap-v2:0.0.11746080",
+                    "amountUsd": 10
+                  }
+                },
+                "mainnetShop": {
+                  "summary": "Mainnet shop: $100 into SaucerSwap V2 USDC/HBAR 0.15% (sent unpaid 6 Dec 2026)",
+                  "value": {
+                    "venueId": "hedera:saucerswap-v2:0.0.3964804",
+                    "amountUsd": 100
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The paid check.",
+            "headers": {
+              "PAYMENT-RESPONSE": {
+                "$ref": "#/components/headers/PaymentResponse"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreDepositCheck"
+                },
+                "examples": {
+                  "testShopStagedYes": {
+                    "summary": "Test shop, paid, 5 Dec 2026 21:05Z: staged rehearsal (drill), $10, answer yes",
+                    "value": {
+                      "kind": "pre-deposit-check",
+                      "venueId": "hedera:saucerswap-v2:0.0.11746080",
+                      "amountUsd": 10,
+                      "answer": "yes",
+                      "reasons": [
+                        "All 6 checks passed.",
+                        "The grade and scores are stated for a labelled rehearsal on a test network, not earned on the venue's record: Staged on Hedera testnet, on contracts the team deployed, 5 Dec 2026"
+                      ],
+                      "checks": [
+                        {
+                          "rule": "grade",
+                          "pass": true,
+                          "detail": "The venue is graded B."
+                        },
+                        {
+                          "rule": "security-floor",
+                          "pass": true,
+                          "detail": "Security scores 80 against a floor of 60."
+                        },
+                        {
+                          "rule": "blocking-finding",
+                          "pass": true,
+                          "detail": "No finding is marked blocking."
+                        },
+                        {
+                          "rule": "paused-now",
+                          "pass": true,
+                          "detail": "Nothing in the venue is reported paused or frozen."
+                        },
+                        {
+                          "rule": "standing-alarm",
+                          "pass": true,
+                          "detail": "No alarm the agent's watchers reported for this venue stands now."
+                        },
+                        {
+                          "rule": "size",
+                          "pass": true,
+                          "detail": "$10 would be 10.87% of the $92 in the venue; the limit is 20%."
+                        }
+                      ],
+                      "decidedBy": {
+                        "by": "rule",
+                        "rules": {
+                          "securityFloor": 60,
+                          "maxShareOfVenuePct": 20
+                        }
+                      },
+                      "grade": "B",
+                      "scores": {
+                        "security": 80,
+                        "price": 70,
+                        "profit": 60,
+                        "sentiment": 80
+                      },
+                      "gradedAt": "2026-12-05T21:03:30.846Z",
+                      "servedAt": "2026-12-05T21:05:10.058Z",
+                      "evidence": [],
+                      "alarms": [],
+                      "hasStake": false,
+                      "stakeNote": "I have no money there; this is a read, not a stake.",
+                      "drill": "Staged on Hedera testnet, on contracts the team deployed, 5 Dec 2026",
+                      "payment": {
+                        "transaction": "0.0.7162784@1796504703.218237723",
+                        "payer": "0.0.11718522",
+                        "network": "hedera:testnet",
+                        "url": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796504703-218237723"
+                      }
+                    }
+                  },
+                  "testShopStagedNo": {
+                    "summary": "Test shop, paid, 5 Dec 2026 21:36Z: staged rehearsal (drill), $10, answer no while an alarm stands",
+                    "value": {
+                      "kind": "pre-deposit-check",
+                      "venueId": "hedera:saucerswap-v2:0.0.11746080",
+                      "amountUsd": 10,
+                      "answer": "no",
+                      "reasons": [
+                        "1 alarm the agent's watchers reported for this venue stands now.",
+                        "swap-activity (unusual), reported 2026-12-05T21:30:54.918Z, stands until 2026-12-06T03:30:54.918Z: In the 60 minutes to 2026-12-05T21:30:54.918Z, the pool account 0.0.11746080 of SaucerSwap V2 HBAR/CRVN 0.30% took 10 swaps, paid for by 2 accounts (the busiest, 0.0.11746086, paid for 5). Their gross volume came to 1.23 times the pool's balance of 0.0.15058 and 2.73 times its balance of 0.0.11746078, and 79.7% of it went back the other way: the net change over that time was 1011956401 of 0.0.15058 and -98802119 of 0.0.11746078 (smallest units, as the pool saw it). For scale, the busiest mainnet pool (0.0.3964804) peaked at 0.35 times its balance in an hour on 4-5 Dec 2026, with 80-84% going back (arbitrage). Swaps paid for by the agent's own account are left out. The account counted for a swap is the one that paid for its transaction.",
+                        "The grade and scores are stated for a labelled rehearsal on a test network, not earned on the venue's record: Staged on Hedera testnet, on contracts the team deployed, 5 Dec 2026"
+                      ],
+                      "checks": [
+                        {
+                          "rule": "grade",
+                          "pass": true,
+                          "detail": "The venue is graded B."
+                        },
+                        {
+                          "rule": "security-floor",
+                          "pass": true,
+                          "detail": "Security scores 80 against a floor of 60."
+                        },
+                        {
+                          "rule": "blocking-finding",
+                          "pass": true,
+                          "detail": "No finding is marked blocking."
+                        },
+                        {
+                          "rule": "paused-now",
+                          "pass": true,
+                          "detail": "Nothing in the venue is reported paused or frozen."
+                        },
+                        {
+                          "rule": "standing-alarm",
+                          "pass": false,
+                          "detail": "1 alarm the agent's watchers reported for this venue stands now."
+                        },
+                        {
+                          "rule": "size",
+                          "pass": true,
+                          "detail": "$10 would be 10.90% of the $92 in the venue; the limit is 20%."
+                        }
+                      ],
+                      "decidedBy": {
+                        "by": "rule",
+                        "rules": {
+                          "securityFloor": 60,
+                          "maxShareOfVenuePct": 20
+                        }
+                      },
+                      "grade": "B",
+                      "scores": {
+                        "security": 80,
+                        "price": 70,
+                        "profit": 60,
+                        "sentiment": 80
+                      },
+                      "gradedAt": "2026-12-05T21:31:06.204Z",
+                      "servedAt": "2026-12-05T21:36:09.214Z",
+                      "evidence": [
+                        {
+                          "what": "The pool's Swap events in that time on the mirror node",
+                          "url": "https://testnet.mirrornode.hedera.com/api/v1/contracts/0.0.11746080/results/logs?topic0=0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67&timestamp=gte:1796502654.918000000&timestamp=lte:1796506254.918000000&order=asc&limit=100",
+                          "at": "2026-12-05T21:30:54.918Z"
+                        },
+                        {
+                          "what": "What the pool account 0.0.11746080 holds",
+                          "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.11746080/tokens",
+                          "at": "2026-12-05T21:30:54.918Z"
+                        },
+                        {
+                          "what": "Pool account 0.0.11746080 on the explorer",
+                          "url": "https://hashscan.io/testnet/account/0.0.11746080"
+                        },
+                        {
+                          "what": "The account that paid for the most swaps, 0.0.11746086",
+                          "url": "https://hashscan.io/testnet/account/0.0.11746086"
+                        }
+                      ],
+                      "alarms": [
+                        {
+                          "watcher": "swap-activity",
+                          "severity": "unusual",
+                          "reportedAt": "2026-12-05T21:30:54.918Z",
+                          "standsUntil": "2026-12-06T03:30:54.918Z",
+                          "summary": "In the 60 minutes to 2026-12-05T21:30:54.918Z, the pool account 0.0.11746080 of SaucerSwap V2 HBAR/CRVN 0.30% took 10 swaps, paid for by 2 accounts (the busiest, 0.0.11746086, paid for 5). Their gross volume came to 1.23 times the pool's balance of 0.0.15058 and 2.73 times its balance of 0.0.11746078, and 79.7% of it went back the other way: the net change over that time was 1011956401 of 0.0.15058 and -98802119 of 0.0.11746078 (smallest units, as the pool saw it). For scale, the busiest mainnet pool (0.0.3964804) peaked at 0.35 times its balance in an hour on 4-5 Dec 2026, with 80-84% going back (arbitrage). Swaps paid for by the agent's own account are left out. The account counted for a swap is the one that paid for its transaction.",
+                          "evidence": [
+                            {
+                              "what": "The pool's Swap events in that time on the mirror node",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/contracts/0.0.11746080/results/logs?topic0=0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67&timestamp=gte:1796502654.918000000&timestamp=lte:1796506254.918000000&order=asc&limit=100",
+                              "at": "2026-12-05T21:30:54.918Z"
+                            },
+                            {
+                              "what": "What the pool account 0.0.11746080 holds",
+                              "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.11746080/tokens",
+                              "at": "2026-12-05T21:30:54.918Z"
+                            },
+                            {
+                              "what": "Pool account 0.0.11746080 on the explorer",
+                              "url": "https://hashscan.io/testnet/account/0.0.11746080"
+                            },
+                            {
+                              "what": "The account that paid for the most swaps, 0.0.11746086",
+                              "url": "https://hashscan.io/testnet/account/0.0.11746086"
+                            }
+                          ],
+                          "id": "swap-activity:0.0.11746080:2026-12-05T21:00:00.000Z",
+                          "at": "2026-12-05T21:28:02.904Z",
+                          "venueId": "hedera:saucerswap-v2:0.0.11746080"
+                        }
+                      ],
+                      "hasStake": false,
+                      "stakeNote": "I have no money there; this is a read, not a stake.",
+                      "drill": "Staged on Hedera testnet, on contracts the team deployed, 5 Dec 2026",
+                      "payment": {
+                        "transaction": "0.0.7162784@1796506562.323948410",
+                        "payer": "0.0.11718522",
+                        "network": "hedera:testnet",
+                        "url": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796506562-323948410"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON, or `venueId` is not a string, or `amountUsd` is not a number above 0. Nothing was charged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckBadRequest"
+                },
+                "examples": {
+                  "fieldMissingOrWrong": {
+                    "summary": "Both shops, 6 Dec 2026: amountUsd missing, 0 or a string",
+                    "value": {
+                      "error": "bad_request",
+                      "expected": {
+                        "venueId": "string",
+                        "amountUsd": "a number of dollars above 0"
+                      }
+                    }
+                  },
+                  "notJson": {
+                    "summary": "Test shop, 6 Dec 2026: a body that is not JSON",
+                    "value": {
+                      "error": "bad_request"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "402": {
+            "$ref": "#/components/responses/PaymentRequired"
+          },
+          "404": {
+            "description": "The venue is not in `venues[]`. Nothing was charged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownVenue"
+                },
+                "examples": {
+                  "unknownVenue": {
+                    "summary": "Test shop, 6 Dec 2026",
+                    "value": {
+                      "error": "unknown_venue",
+                      "venueId": "hedera:saucerswap-v2:0.0.1"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/read/external/{protocol}": {
+      "get": {
+        "operationId": "readExternal",
+        "tags": [
+          "paid"
+        ],
+        "summary": "Risk reads for one protocol on a chain other than Hedera",
+        "description": "Answers a full read for every venue of one protocol outside Hedera (for example `aave-v3`), with a note on whether the agent's own money is in any of them. Use it when `GET /` lists a venue outside Hedera. Today none is listed, so every protocol answers 404 unknown_protocol before any 402 and nothing is charged. The 200 shape is from the shop's code; it has not been served yet.\n\n**Paid** over x402 version 2 (price in `GET /`): call without proof and get 402 with the terms (base64 JSON) in `PAYMENT-REQUIRED`, pay exactly `accepts[0].amount` of `accepts[0].asset` to `accepts[0].payTo` on Hedera, then send the same request again with the proof in `PAYMENT-SIGNATURE` (a standard x402 client, `@x402/fetch` with `@x402/hedera`, does this for you).\nStep by step: https://stakeout-rho.vercel.app/skill/stakeout-shop/SKILL.md",
+        "x-payment": {
+          "protocol": "x402",
+          "version": 2,
+          "price": "see GET /"
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Protocol"
+          },
+          {
+            "$ref": "#/components/parameters/PaymentSignature"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The paid reads. Never served so far: shape from the code, no example.",
+            "headers": {
+              "PAYMENT-RESPONSE": {
+                "$ref": "#/components/headers/PaymentResponse"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalRead"
+                }
+              }
+            }
+          },
+          "402": {
+            "$ref": "#/components/responses/PaymentRequired"
+          },
+          "404": {
+            "description": "No venue of this protocol is listed. Nothing was charged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownProtocol"
+                },
+                "examples": {
+                  "unknownProtocol": {
+                    "summary": "Both shops, 6 Dec 2026",
+                    "value": {
+                      "error": "unknown_protocol",
+                      "protocol": "aave-v3"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/scan/token/{tokenId}": {
+      "get": {
+        "operationId": "scanToken",
+        "tags": [
+          "paid"
+        ],
+        "summary": "A Hedera token's key scan: who can freeze, wipe, mint, pause or change it",
+        "description": "Answers who holds a Hedera token's admin, supply, wipe, freeze, pause, KYC and fee-schedule keys, the fees it charges, what changed in its keys and supply over the last 7 days, and plain findings with a concern level. Any token on the shop's network, not only listed venues. Use it before you buy, hold or accept a token. A scan is not a grade. Counts against the free-lookup limit: the unpaid call and the paid retry count one each. A malformed or unknown token answers 400 or 404 before any 402 and costs nothing.\n\n**Paid** over x402 version 2 (price in `GET /`): call without proof and get 402 with the terms (base64 JSON) in `PAYMENT-REQUIRED`, pay exactly `accepts[0].amount` of `accepts[0].asset` to `accepts[0].payTo` on Hedera, then send the same request again with the proof in `PAYMENT-SIGNATURE` (a standard x402 client, `@x402/fetch` with `@x402/hedera`, does this for you).\nStep by step: https://stakeout-rho.vercel.app/skill/stakeout-shop/SKILL.md",
+        "x-payment": {
+          "protocol": "x402",
+          "version": 2,
+          "price": "see GET /"
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TokenId"
+          },
+          {
+            "$ref": "#/components/parameters/PaymentSignature"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The paid scan.",
+            "headers": {
+              "PAYMENT-RESPONSE": {
+                "$ref": "#/components/headers/PaymentResponse"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenScan"
+                },
+                "examples": {
+                  "testShopTavo": {
+                    "summary": "Test shop, paid, 6 Dec 2026 07:27Z: TAVO (0.0.11739876)",
+                    "value": {
+                      "kind": "token-scan",
+                      "network": "testnet",
+                      "at": "2026-12-06T07:18:35.489Z",
+                      "token": {
+                        "id": "0.0.11739876",
+                        "name": "Tavo",
+                        "symbol": "TAVO",
+                        "canFreeze": {
+                          "held": false,
+                          "by": "nobody"
+                        },
+                        "canWipe": {
+                          "held": false,
+                          "by": "nobody"
+                        },
+                        "canMint": {
+                          "held": true,
+                          "kind": "single-key",
+                          "by": "one ECDSA_SECP256K1 key",
+                          "algorithm": "ECDSA_SECP256K1",
+                          "publicKey": "03bd97e447cbd74a87275915491e2bf442d18a35967e6ffce245ca4a4d2c78b342"
+                        },
+                        "canPause": {
+                          "held": false,
+                          "by": "nobody"
+                        },
+                        "canGrantKyc": {
+                          "held": false,
+                          "by": "nobody"
+                        },
+                        "canChangeFees": {
+                          "held": false,
+                          "by": "nobody"
+                        },
+                        "admin": {
+                          "held": true,
+                          "kind": "threshold",
+                          "by": "any 2 of 3 keys",
+                          "needed": 2,
+                          "of": 3
+                        },
+                        "pausedNow": false,
+                        "url": "https://hashscan.io/testnet/token/0.0.11739876"
+                      },
+                      "deleted": false,
+                      "supply": {
+                        "type": "INFINITE",
+                        "total": "61000000000000",
+                        "max": "0",
+                        "decimals": "6",
+                        "treasury": "0.0.11717771"
+                      },
+                      "chargesFees": false,
+                      "fees": [],
+                      "changedLately": {
+                        "since": "2026-11-29T07:18:35.489Z",
+                        "existedThen": false,
+                        "keys": [],
+                        "supply": null,
+                        "note": "The token did not exist 7 days ago, so there is nothing to compare. This compares the token as it stood 7 days ago with now. A key changed and changed back in between, a mint offset by a burn, and anything older than that do not show. It does not list accounts that were frozen, wiped or had KYC revoked."
+                      },
+                      "findings": [
+                        {
+                          "concern": "medium",
+                          "finding": "The admin key is held by any 2 of 3 keys, so it can replace the other keys or delete the token."
+                        },
+                        {
+                          "concern": "low",
+                          "finding": "The supply key is held by one ECDSA_SECP256K1 key, so it can mint more at any time, or burn."
+                        }
+                      ],
+                      "notes": [
+                        "Reads the mirror node only. A key held by a contract is named, but the contract itself is not read: who controls it, and whether it can be upgraded, is not checked here.",
+                        "Fees are listed as the token record states them; amounts are in the smallest unit of the token they are paid in.",
+                        "This is a scan, not a grade: a token is not a venue."
+                      ],
+                      "payment": {
+                        "transaction": "0.0.7162784@1796542032.622280152",
+                        "payer": "0.0.11718522",
+                        "network": "hedera:testnet",
+                        "url": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796542032-622280152"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a Hedera token id. Nothing was charged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanError"
+                },
+                "examples": {
+                  "malformed": {
+                    "summary": "Both shops, 6 Dec 2026",
+                    "value": {
+                      "error": "bad_request",
+                      "why": "token must be a Hedera id such as 0.0.1234"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "402": {
+            "$ref": "#/components/responses/PaymentRequired"
+          },
+          "404": {
+            "description": "No such token on the shop's network. Nothing was charged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanError"
+                },
+                "examples": {
+                  "unknownToken": {
+                    "summary": "Test shop, 6 Dec 2026",
+                    "value": {
+                      "error": "unknown_token",
+                      "why": "no token 0.0.999999999 on testnet"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the free-lookup limit: 30 calls a minute, one bucket shared by every caller of the public address. Wait 60 seconds and retry. Nothing was charged. Body from the shop's code; not triggered on purpose.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TooManyRequests"
+                },
+                "examples": {
+                  "limit": {
+                    "summary": "From the shop's code, not seen live",
+                    "value": {
+                      "error": "too_many_requests",
+                      "retryAfterSeconds": 60
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/xray/{accountId}": {
+      "get": {
+        "operationId": "xrayAccount",
+        "tags": [
+          "free"
+        ],
+        "summary": "Free: an account's SaucerSwap positions and who controls their tokens",
+        "description": "Free, no payment. Answers an account's SaucerSwap positions (V2 position NFTs and V1 LP tokens held in the account itself, at most 40) and, for every token in them, who can freeze, wipe, mint, pause or change it. Use it to see what an account holds on SaucerSwap and who controls those tokens. Limited to 30 calls a minute, shared by every caller. On testnet SaucerSwap's API returns no position for any account we tried, so the test shop's X-ray comes back empty. Errors carry a message only: 404 no such account and 502 an upstream failed (both from the code, not seen live).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The X-ray.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/XrayReport"
+                },
+                "examples": {
+                  "mainnetOnePosition": {
+                    "summary": "Mainnet shop, free, 6 Dec 2026 07:18Z: the shop's own account, one SaucerSwap V2 position",
+                    "value": {
+                      "kind": "xray",
+                      "account": "0.0.10978595",
+                      "network": "mainnet",
+                      "at": "2026-12-06T07:18:57.555Z",
+                      "positions": [
+                        {
+                          "kind": "saucerswap-v2",
+                          "tokens": [
+                            "0.0.456858",
+                            "0.0.1456986"
+                          ],
+                          "holding": {
+                            "token": "0.0.4054027",
+                            "serial": 78377
+                          },
+                          "feePips": 1500,
+                          "ticks": {
+                            "lower": 74760,
+                            "upper": 76800
+                          },
+                          "liquidity": "125356802122",
+                          "url": "https://hashscan.io/mainnet/token/0.0.4054027/78377"
+                        }
+                      ],
+                      "tokens": [
+                        {
+                          "id": "0.0.456858",
+                          "name": "USD Coin",
+                          "symbol": "USDC",
+                          "canFreeze": {
+                            "held": true,
+                            "kind": "threshold",
+                            "by": "any 2 of 4 keys",
+                            "needed": 2,
+                            "of": 4
+                          },
+                          "canWipe": {
+                            "held": false,
+                            "by": "nobody"
+                          },
+                          "canMint": {
+                            "held": true,
+                            "kind": "threshold",
+                            "by": "any 2 of 4 keys",
+                            "needed": 2,
+                            "of": 4
+                          },
+                          "canPause": {
+                            "held": false,
+                            "by": "nobody"
+                          },
+                          "canGrantKyc": {
+                            "held": false,
+                            "by": "nobody"
+                          },
+                          "canChangeFees": {
+                            "held": false,
+                            "by": "nobody"
+                          },
+                          "admin": {
+                            "held": true,
+                            "kind": "threshold",
+                            "by": "any 2 of 4 keys",
+                            "needed": 2,
+                            "of": 4
+                          },
+                          "pausedNow": false,
+                          "url": "https://hashscan.io/mainnet/token/0.0.456858"
+                        },
+                        {
+                          "id": "0.0.1456986",
+                          "name": "Wrapped Hbar",
+                          "symbol": "WHBAR",
+                          "canFreeze": {
+                            "held": false,
+                            "by": "nobody"
+                          },
+                          "canWipe": {
+                            "held": false,
+                            "by": "nobody"
+                          },
+                          "canMint": {
+                            "held": true,
+                            "kind": "contract",
+                            "by": "contract 0.0.1456985",
+                            "contract": "0.0.1456985"
+                          },
+                          "canPause": {
+                            "held": false,
+                            "by": "nobody"
+                          },
+                          "canGrantKyc": {
+                            "held": false,
+                            "by": "nobody"
+                          },
+                          "canChangeFees": {
+                            "held": false,
+                            "by": "nobody"
+                          },
+                          "admin": {
+                            "held": false,
+                            "by": "nobody"
+                          },
+                          "pausedNow": false,
+                          "url": "https://hashscan.io/mainnet/token/0.0.1456986"
+                        }
+                      ],
+                      "notes": [
+                        "Covers SaucerSwap V2 positions and V1 liquidity tokens held in the account itself. Tokens staked in farms, vaults or auto pools are not listed."
+                      ]
+                    }
+                  },
+                  "testnetEmpty": {
+                    "summary": "Test shop, free, 6 Dec 2026 07:18Z: no position found",
+                    "value": {
+                      "kind": "xray",
+                      "account": "0.0.11726336",
+                      "network": "testnet",
+                      "at": "2026-12-06T07:18:54.118Z",
+                      "positions": [],
+                      "tokens": [],
+                      "notes": [
+                        "Covers SaucerSwap V2 positions and V1 liquidity tokens held in the account itself. Tokens staked in farms, vaults or auto pools are not listed.",
+                        "No SaucerSwap position was found for this account."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a Hedera account id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/XrayError"
+                },
+                "examples": {
+                  "malformed": {
+                    "summary": "Both shops, 6 Dec 2026",
+                    "value": {
+                      "error": "account must be a Hedera id such as 0.0.1234"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Over the free-lookup limit: 30 calls a minute, one bucket shared by every caller of the public address. Wait 60 seconds and retry. Nothing was charged. Body from the shop's code; not triggered on purpose.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TooManyRequests"
+                },
+                "examples": {
+                  "limit": {
+                    "summary": "From the shop's code, not seen live",
+                    "value": {
+                      "error": "too_many_requests",
+                      "retryAfterSeconds": 60
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "404 no such account, 502 SaucerSwap or the mirror node did not answer (from the code, not seen live).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/XrayError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Evidence": {
+        "type": "object",
+        "description": "A public record anyone can open.",
+        "required": [
+          "what",
+          "url"
+        ],
+        "properties": {
+          "what": {
+            "type": "string",
+            "description": "One plain sentence."
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "HashScan, the mirror node, or an official page."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the record was made. Not always present."
+          }
+        }
+      },
+      "Concern": {
+        "type": "string",
+        "enum": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "blocking"
+        ],
+        "description": "`blocking`: it can take or lock the money now."
+      },
+      "Grade": {
+        "type": "string",
+        "enum": [
+          "A",
+          "B",
+          "C",
+          "D"
+        ],
+        "description": "A is best. D means do not put money here. A finding marked `blocking` makes the grade D whatever the scores say."
+      },
+      "Scores": {
+        "type": "object",
+        "description": "Four scores, each 0 (worst) to 100 (best).",
+        "required": [
+          "security",
+          "price",
+          "profit",
+          "sentiment"
+        ],
+        "properties": {
+          "security": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Who can take, freeze or lock the money."
+          },
+          "price": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "How steady the placement's dollar value is."
+          },
+          "profit": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "The chance it earns more than it costs over the next days."
+          },
+          "sentiment": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "What public talk and public flows say about it."
+          }
+        }
+      },
+      "Finding": {
+        "type": "object",
+        "description": "One finding of the grade, with the public records behind it.",
+        "required": [
+          "key",
+          "finding",
+          "concern",
+          "evidence"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "token-admin-keys",
+              "contract-control",
+              "pause-state",
+              "oracle",
+              "history",
+              "depth",
+              "activity",
+              "peg",
+              "network"
+            ],
+            "description": "What the finding is about. A key can appear more than once (one per token, for example)."
+          },
+          "finding": {
+            "type": "string",
+            "description": "One or two plain sentences."
+          },
+          "concern": {
+            "$ref": "#/components/schemas/Concern"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            }
+          }
+        }
+      },
+      "Venue": {
+        "type": "object",
+        "required": [
+          "id",
+          "chain",
+          "network",
+          "kind",
+          "name",
+          "tokens",
+          "exposure"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "chain": {
+            "type": "string",
+            "enum": [
+              "hedera",
+              "base",
+              "arbitrum",
+              "ethereum"
+            ]
+          },
+          "network": {
+            "type": "string",
+            "enum": [
+              "mainnet",
+              "testnet"
+            ],
+            "description": "Of that chain."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "saucerswap-v2-pool",
+              "token-holding",
+              "lending",
+              "other"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "contract": {
+            "type": "string",
+            "description": "0.0.N on Hedera, a 0x address elsewhere. Not always present."
+          },
+          "tokens": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Token ids the venue holds; a pool lists the wrapped HBAR token."
+          },
+          "exposure": {
+            "type": "string",
+            "enum": [
+              "steady",
+              "moving"
+            ],
+            "description": "`steady`: every asset is a dollar token. `moving`: it holds an asset whose price moves."
+          },
+          "tradingPool": {
+            "type": "object",
+            "description": "Held tokens only: the pool the token is bought and sold through.",
+            "required": [
+              "contract",
+              "tokens"
+            ],
+            "properties": {
+              "contract": {
+                "type": "string"
+              },
+              "tokens": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Alarm": {
+        "type": "object",
+        "description": "An alarm of the agent's watchers that stands for this venue now.",
+        "required": [
+          "watcher",
+          "severity",
+          "reportedAt",
+          "standsUntil",
+          "summary",
+          "evidence",
+          "id",
+          "at",
+          "venueId"
+        ],
+        "properties": {
+          "watcher": {
+            "type": "string",
+            "description": "Which watcher saw it, e.g. `swap-activity`. An open list, not an enum."
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "unusual",
+              "alarm"
+            ]
+          },
+          "reportedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The agent's round that reported it. The alarm stands from here."
+          },
+          "standsUntil": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it stops standing. Always read this field: the wait is a setting, not a constant."
+          },
+          "summary": {
+            "type": "string",
+            "description": "The watcher's own words."
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            }
+          },
+          "id": {
+            "type": "string",
+            "description": "The signal's id."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The watcher's own time for the record."
+          },
+          "venueId": {
+            "type": "string"
+          }
+        }
+      },
+      "Payment": {
+        "type": "object",
+        "description": "The payment that bought this answer. On every paid answer.",
+        "required": [
+          "transaction",
+          "payer",
+          "network",
+          "url"
+        ],
+        "properties": {
+          "transaction": {
+            "type": "string",
+            "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+@[0-9]+\\.[0-9]+$",
+            "description": "The Hedera transaction id, `<fee payer>@<seconds>.<nanos>`."
+          },
+          "payer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The paying account, or null when the facilitator did not name it."
+          },
+          "network": {
+            "type": "string",
+            "enum": [
+              "hedera:testnet",
+              "hedera:mainnet"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "The transaction on HashScan."
+          }
+        }
+      },
+      "VenueRead": {
+        "type": "object",
+        "description": "A venue's risk read. `payment` is on the paid read, not on each read inside an external read.",
+        "required": [
+          "kind",
+          "venueId",
+          "venue",
+          "gradedAt",
+          "servedAt",
+          "grade",
+          "scores",
+          "summary",
+          "evidence",
+          "hasStake",
+          "stakeNote"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "venue-read"
+            ]
+          },
+          "venueId": {
+            "type": "string"
+          },
+          "venue": {
+            "$ref": "#/components/schemas/Venue"
+          },
+          "gradedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The agent's latest round, which made this grade."
+          },
+          "servedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the shop built this answer. Alarms are as of this time."
+          },
+          "grade": {
+            "$ref": "#/components/schemas/Grade"
+          },
+          "scores": {
+            "$ref": "#/components/schemas/Scores"
+          },
+          "summary": {
+            "type": "string",
+            "description": "2-3 sentences a liquidity provider can act on."
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "description": "The findings behind the grade."
+          },
+          "alarms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Alarm"
+            },
+            "description": "The alarms that stand for this venue now, latest first; `[]` when none. Both public shops always send it."
+          },
+          "hasStake": {
+            "type": "boolean",
+            "description": "True only when the agent's own money is in this venue right now."
+          },
+          "stakeNote": {
+            "type": "string",
+            "description": "With `hasStake` false it is always exactly \"I have no money there; this is a read, not a stake.\""
+          },
+          "drill": {
+            "type": "string",
+            "description": "Test shop only. Present when the venue's grade and scores were stated for a labelled rehearsal on a test network, not earned on the venue's record: the rehearsal's note. When present, treat `grade` and `scores` as staged."
+          },
+          "payment": {
+            "$ref": "#/components/schemas/Payment"
+          }
+        }
+      },
+      "PaidVenueRead": {
+        "description": "The paid read: a VenueRead that always carries `payment`.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/VenueRead"
+          },
+          {
+            "required": [
+              "payment"
+            ]
+          }
+        ]
+      },
+      "CheckRequest": {
+        "type": "object",
+        "required": [
+          "venueId",
+          "amountUsd"
+        ],
+        "properties": {
+          "venueId": {
+            "type": "string",
+            "description": "One id from `venues[].id` in `GET /`."
+          },
+          "amountUsd": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "The deposit in dollars. A JSON number above 0; a string such as \"100\" is refused."
+          }
+        }
+      },
+      "CheckLine": {
+        "type": "object",
+        "required": [
+          "rule",
+          "pass",
+          "detail"
+        ],
+        "properties": {
+          "rule": {
+            "type": "string",
+            "enum": [
+              "grade",
+              "security-floor",
+              "blocking-finding",
+              "paused-now",
+              "standing-alarm",
+              "size"
+            ],
+            "description": "grade: no when graded D. security-floor: no when security is under the floor. blocking-finding: no when a finding is blocking. paused-now: no when something is paused or frozen now. standing-alarm: no while an alarm stands. size: no when the deposit is above the share limit of the venue's value."
+          },
+          "pass": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "PreDepositCheck": {
+        "type": "object",
+        "required": [
+          "kind",
+          "venueId",
+          "amountUsd",
+          "answer",
+          "reasons",
+          "checks",
+          "decidedBy",
+          "grade",
+          "scores",
+          "gradedAt",
+          "servedAt",
+          "evidence",
+          "hasStake",
+          "stakeNote",
+          "payment"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "pre-deposit-check"
+            ]
+          },
+          "venueId": {
+            "type": "string"
+          },
+          "amountUsd": {
+            "type": "number",
+            "description": "As sent."
+          },
+          "answer": {
+            "type": "string",
+            "enum": [
+              "yes",
+              "no"
+            ],
+            "description": "yes = go, no = no-go. Yes only when every check passed."
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For no: each failed check, and one line per standing alarm. For yes: \"All 6 checks passed.\" Then the drill sentence when `drill` is present, then cautions (findings of concern high)."
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckLine"
+            },
+            "description": "One line per rule, in a fixed order."
+          },
+          "decidedBy": {
+            "type": "object",
+            "description": "Plain rules decide the answer, not a model.",
+            "required": [
+              "by",
+              "rules"
+            ],
+            "properties": {
+              "by": {
+                "type": "string",
+                "enum": [
+                  "rule"
+                ]
+              },
+              "rules": {
+                "type": "object",
+                "required": [
+                  "securityFloor",
+                  "maxShareOfVenuePct"
+                ],
+                "properties": {
+                  "securityFloor": {
+                    "type": "number",
+                    "description": "A venue scoring under this on security gets a no."
+                  },
+                  "maxShareOfVenuePct": {
+                    "type": "number",
+                    "description": "A deposit above this share of the venue's value gets a no."
+                  }
+                }
+              }
+            }
+          },
+          "grade": {
+            "$ref": "#/components/schemas/Grade"
+          },
+          "scores": {
+            "$ref": "#/components/schemas/Scores"
+          },
+          "gradedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "servedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "description": "The records behind every failed check and every caution."
+          },
+          "alarms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Alarm"
+            },
+            "description": "The alarms that stand for this venue now, latest first; `[]` when none. Both public shops always send it."
+          },
+          "hasStake": {
+            "type": "boolean"
+          },
+          "stakeNote": {
+            "type": "string",
+            "description": "With `hasStake` false it is always exactly \"I have no money there; this is a read, not a stake.\""
+          },
+          "drill": {
+            "type": "string",
+            "description": "Test shop only. Present when the venue's grade and scores were stated for a labelled rehearsal on a test network, not earned on the venue's record: the rehearsal's note. When present, treat `grade` and `scores` as staged."
+          },
+          "payment": {
+            "$ref": "#/components/schemas/Payment"
+          }
+        }
+      },
+      "ExternalRead": {
+        "type": "object",
+        "description": "Shape from the shop's code. Not served yet: no venue outside Hedera is listed.",
+        "required": [
+          "kind",
+          "protocol",
+          "servedAt",
+          "reads",
+          "note",
+          "payment"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "external-read"
+            ]
+          },
+          "protocol": {
+            "type": "string",
+            "description": "Lower case."
+          },
+          "servedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VenueRead"
+            },
+            "description": "One read per venue of that protocol, without `payment`."
+          },
+          "note": {
+            "type": "string",
+            "enum": [
+              "The agent has no money in these venues: these are reads, not stakes.",
+              "The agent has its own money in at least one of these venues; see hasStake on each read."
+            ]
+          },
+          "payment": {
+            "$ref": "#/components/schemas/Payment"
+          }
+        }
+      },
+      "KeyHolder": {
+        "description": "Who holds one key of a token.",
+        "oneOf": [
+          {
+            "title": "nobody",
+            "type": "object",
+            "description": "The key was never set: nobody can do it, and it can never be added.",
+            "required": [
+              "held",
+              "by"
+            ],
+            "properties": {
+              "held": {
+                "const": false
+              },
+              "by": {
+                "const": "nobody"
+              }
+            }
+          },
+          {
+            "title": "single key",
+            "type": "object",
+            "required": [
+              "held",
+              "kind",
+              "by",
+              "algorithm",
+              "publicKey"
+            ],
+            "properties": {
+              "held": {
+                "const": true
+              },
+              "kind": {
+                "const": "single-key"
+              },
+              "by": {
+                "type": "string",
+                "description": "Who holds the key, in plain words."
+              },
+              "algorithm": {
+                "type": "string",
+                "description": "ED25519 or ECDSA_SECP256K1."
+              },
+              "publicKey": {
+                "type": "string",
+                "description": "Hex."
+              }
+            }
+          },
+          {
+            "title": "threshold",
+            "type": "object",
+            "description": "Any `needed` of `of` keys.",
+            "required": [
+              "held",
+              "kind",
+              "by",
+              "needed",
+              "of"
+            ],
+            "properties": {
+              "held": {
+                "const": true
+              },
+              "kind": {
+                "const": "threshold"
+              },
+              "by": {
+                "type": "string",
+                "description": "Who holds the key, in plain words."
+              },
+              "needed": {
+                "type": "integer"
+              },
+              "of": {
+                "type": "integer"
+              }
+            }
+          },
+          {
+            "title": "key list",
+            "type": "object",
+            "description": "All `of` keys must sign together.",
+            "required": [
+              "held",
+              "kind",
+              "by",
+              "of"
+            ],
+            "properties": {
+              "held": {
+                "const": true
+              },
+              "kind": {
+                "const": "key-list"
+              },
+              "by": {
+                "type": "string",
+                "description": "Who holds the key, in plain words."
+              },
+              "of": {
+                "type": "integer"
+              }
+            }
+          },
+          {
+            "title": "contract",
+            "type": "object",
+            "description": "A contract holds it. The contract itself is not read.",
+            "required": [
+              "held",
+              "kind",
+              "by",
+              "contract"
+            ],
+            "properties": {
+              "held": {
+                "const": true
+              },
+              "kind": {
+                "const": "contract"
+              },
+              "by": {
+                "type": "string",
+                "description": "Who holds the key, in plain words."
+              },
+              "contract": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "title": "unknown",
+            "type": "object",
+            "description": "A key the reader could not read.",
+            "required": [
+              "held",
+              "kind",
+              "by",
+              "raw"
+            ],
+            "properties": {
+              "held": {
+                "const": true
+              },
+              "kind": {
+                "const": "unknown"
+              },
+              "by": {
+                "type": "string",
+                "description": "Who holds the key, in plain words."
+              },
+              "raw": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "Token": {
+        "type": "object",
+        "description": "A Hedera token and who holds each of its keys.",
+        "required": [
+          "id",
+          "name",
+          "symbol",
+          "canFreeze",
+          "canWipe",
+          "canMint",
+          "canPause",
+          "canGrantKyc",
+          "canChangeFees",
+          "admin",
+          "pausedNow",
+          "url"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "canFreeze": {
+            "$ref": "#/components/schemas/KeyHolder",
+            "description": "Can freeze one account's balance."
+          },
+          "canWipe": {
+            "$ref": "#/components/schemas/KeyHolder",
+            "description": "Can remove tokens from an account."
+          },
+          "canMint": {
+            "$ref": "#/components/schemas/KeyHolder",
+            "description": "Can mint or burn supply."
+          },
+          "canPause": {
+            "$ref": "#/components/schemas/KeyHolder",
+            "description": "Can stop every transfer."
+          },
+          "canGrantKyc": {
+            "$ref": "#/components/schemas/KeyHolder",
+            "description": "Where set, an account needs its approval to hold the token."
+          },
+          "canChangeFees": {
+            "$ref": "#/components/schemas/KeyHolder",
+            "description": "Can add or change transfer fees."
+          },
+          "admin": {
+            "$ref": "#/components/schemas/KeyHolder",
+            "description": "Can replace any key that exists (not add one never set) or delete the token."
+          },
+          "pausedNow": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      },
+      "TokenFee": {
+        "type": "object",
+        "required": [
+          "kind",
+          "collector"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "fractional",
+              "royalty"
+            ]
+          },
+          "collector": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "Fixed fees: in the smallest unit of `token`."
+          },
+          "token": {
+            "type": "string",
+            "description": "Fixed fees: `HBAR` or the token id it is paid in."
+          },
+          "share": {
+            "type": "string",
+            "description": "Fractional and royalty fees: \"numerator/denominator\"."
+          },
+          "minimum": {
+            "type": "string"
+          },
+          "maximum": {
+            "type": "string"
+          }
+        }
+      },
+      "KeyChange": {
+        "type": "object",
+        "required": [
+          "key",
+          "before",
+          "after",
+          "weaker"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "admin",
+              "wipe",
+              "freeze",
+              "pause",
+              "KYC",
+              "supply",
+              "fee-schedule"
+            ]
+          },
+          "before": {
+            "type": "string"
+          },
+          "after": {
+            "type": "string"
+          },
+          "weaker": {
+            "type": "boolean",
+            "description": "True when fewer signers are needed now, a key exists where none did, or plain keys took over from a contract."
+          }
+        }
+      },
+      "TokenScan": {
+        "type": "object",
+        "description": "A scan, not a grade: a token is not a venue.",
+        "required": [
+          "kind",
+          "network",
+          "at",
+          "token",
+          "deleted",
+          "supply",
+          "chargesFees",
+          "fees",
+          "changedLately",
+          "findings",
+          "notes",
+          "payment"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "token-scan"
+            ]
+          },
+          "network": {
+            "type": "string",
+            "enum": [
+              "testnet",
+              "mainnet"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the lookup was made. Cached 10 minutes per token, so it can be before the purchase."
+          },
+          "token": {
+            "$ref": "#/components/schemas/Token"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "supply": {
+            "type": "object",
+            "description": "All strings; amounts in the smallest unit. `max` is \"0\" for an infinite supply.",
+            "required": [
+              "type",
+              "total",
+              "max",
+              "decimals",
+              "treasury"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "INFINITE",
+                  "FINITE"
+                ]
+              },
+              "total": {
+                "type": "string"
+              },
+              "max": {
+                "type": "string"
+              },
+              "decimals": {
+                "type": "string"
+              },
+              "treasury": {
+                "type": "string"
+              }
+            }
+          },
+          "chargesFees": {
+            "type": "boolean"
+          },
+          "fees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenFee"
+            }
+          },
+          "changedLately": {
+            "type": "object",
+            "description": "The token now against the token 7 days ago.",
+            "required": [
+              "since",
+              "existedThen",
+              "keys",
+              "supply",
+              "note"
+            ],
+            "properties": {
+              "since": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "existedThen": {
+                "type": "boolean",
+                "description": "False when the token is newer than 7 days."
+              },
+              "keys": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/KeyChange"
+                }
+              },
+              "supply": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "Null when the token did not exist 7 days ago.",
+                "required": [
+                  "then",
+                  "now",
+                  "changed"
+                ],
+                "properties": {
+                  "then": {
+                    "type": "string"
+                  },
+                  "now": {
+                    "type": "string"
+                  },
+                  "changed": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "note": {
+                "type": "string",
+                "description": "What the comparison cannot see."
+              }
+            }
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "concern",
+                "finding"
+              ],
+              "properties": {
+                "concern": {
+                  "$ref": "#/components/schemas/Concern"
+                },
+                "finding": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "payment": {
+            "$ref": "#/components/schemas/Payment"
+          }
+        }
+      },
+      "XrayPosition": {
+        "type": "object",
+        "required": [
+          "kind",
+          "tokens",
+          "holding",
+          "url"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "saucerswap-v2",
+              "saucerswap-v1"
+            ]
+          },
+          "tokens": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "The two tokens of the pool."
+          },
+          "holding": {
+            "type": "object",
+            "description": "V2: the position NFT and its serial. V1: the LP token and its balance.",
+            "required": [
+              "token"
+            ],
+            "properties": {
+              "token": {
+                "type": "string"
+              },
+              "serial": {
+                "type": "integer"
+              },
+              "balance": {
+                "type": "string",
+                "description": "Smallest unit."
+              }
+            }
+          },
+          "feePips": {
+            "type": "integer",
+            "description": "V2 only. 1500 = 0.15%."
+          },
+          "ticks": {
+            "type": "object",
+            "description": "V2 only.",
+            "required": [
+              "lower",
+              "upper"
+            ],
+            "properties": {
+              "lower": {
+                "type": "integer"
+              },
+              "upper": {
+                "type": "integer"
+              }
+            }
+          },
+          "liquidity": {
+            "type": "string",
+            "description": "V2 only."
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      },
+      "XrayReport": {
+        "type": "object",
+        "required": [
+          "kind",
+          "account",
+          "network",
+          "at",
+          "positions",
+          "tokens",
+          "notes"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "xray"
+            ]
+          },
+          "account": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string",
+            "enum": [
+              "testnet",
+              "mainnet"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "positions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/XrayPosition"
+            },
+            "maxItems": 40,
+            "description": "At most 40; more are counted in a note."
+          },
+          "tokens": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Token"
+            },
+            "description": "One per token in the positions, wrapped HBAR included."
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Discovery": {
+        "type": "object",
+        "required": [
+          "name",
+          "about",
+          "x402Version",
+          "network",
+          "payTo",
+          "paymentFlow",
+          "price",
+          "paid",
+          "fields",
+          "free",
+          "venues"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "about": {
+            "type": "string"
+          },
+          "x402Version": {
+            "type": "integer"
+          },
+          "network": {
+            "type": "string",
+            "enum": [
+              "hedera:testnet",
+              "hedera:mainnet"
+            ]
+          },
+          "payTo": {
+            "type": "string",
+            "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+            "description": "The account every payment goes to."
+          },
+          "paymentFlow": {
+            "type": "string",
+            "enum": [
+              "upfront"
+            ],
+            "description": "The payment settles on Hedera before the shop builds the answer."
+          },
+          "price": {
+            "type": "object",
+            "description": "The price of every paid call.",
+            "required": [
+              "asset",
+              "token",
+              "amount",
+              "decimals",
+              "display"
+            ],
+            "properties": {
+              "asset": {
+                "type": "string",
+                "description": "`0.0.0` for HBAR, else the token id."
+              },
+              "token": {
+                "type": "string",
+                "enum": [
+                  "HBAR",
+                  "USDC"
+                ]
+              },
+              "amount": {
+                "type": "string",
+                "pattern": "^[0-9]+$",
+                "description": "Per call, in the asset's smallest unit."
+              },
+              "decimals": {
+                "type": "integer"
+              },
+              "display": {
+                "type": "string"
+              }
+            }
+          },
+          "paid": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "method",
+                "path",
+                "price",
+                "description"
+              ],
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "enum": [
+                    "GET",
+                    "POST"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
+                "price": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "object",
+                  "description": "POST /check only: the body fields and their types.",
+                  "required": [
+                    "venueId",
+                    "amountUsd"
+                  ],
+                  "properties": {
+                    "venueId": {
+                      "type": "string"
+                    },
+                    "amountUsd": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "fields": {
+            "type": "object",
+            "description": "What the alarms and drill fields of a read and a check mean.",
+            "required": [
+              "alarms"
+            ],
+            "properties": {
+              "alarms": {
+                "type": "object",
+                "required": [
+                  "holds"
+                ],
+                "properties": {
+                  "holds": {
+                    "type": "string"
+                  },
+                  "standsFor": {
+                    "type": "string"
+                  },
+                  "leftOut": {
+                    "type": "string"
+                  },
+                  "check": {
+                    "type": "string"
+                  }
+                }
+              },
+              "drill": {
+                "type": "string",
+                "description": "Test shop only."
+              }
+            }
+          },
+          "free": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "method",
+                "path",
+                "description"
+              ],
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "enum": [
+                    "GET"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "venues": {
+            "type": "array",
+            "description": "Every venue the agent graded in its latest round. Changes with each round: read it fresh.",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "chain",
+                "kind"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "chain": {
+                  "type": "string",
+                  "enum": [
+                    "hedera",
+                    "base",
+                    "arbitrum",
+                    "ethereum"
+                  ]
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "saucerswap-v2-pool",
+                    "token-holding",
+                    "lending",
+                    "other"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "PaymentRequirements": {
+        "type": "object",
+        "description": "One way to pay. Check it against `GET /` (network, payTo, price.asset, price.amount) before signing.",
+        "required": [
+          "scheme",
+          "network",
+          "amount",
+          "asset",
+          "payTo",
+          "maxTimeoutSeconds",
+          "extra"
+        ],
+        "properties": {
+          "scheme": {
+            "type": "string",
+            "enum": [
+              "exact"
+            ]
+          },
+          "network": {
+            "type": "string",
+            "enum": [
+              "hedera:testnet",
+              "hedera:mainnet"
+            ]
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Exactly this much, in the asset's smallest unit."
+          },
+          "asset": {
+            "type": "string",
+            "description": "`0.0.0` for HBAR, else the token id."
+          },
+          "payTo": {
+            "type": "string",
+            "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+          },
+          "maxTimeoutSeconds": {
+            "type": "integer",
+            "description": "How long the signed transfer may wait."
+          },
+          "extra": {
+            "type": "object",
+            "properties": {
+              "paymentFlow": {
+                "type": "string",
+                "enum": [
+                  "upfront"
+                ]
+              },
+              "feePayer": {
+                "type": "string",
+                "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+                "description": "The facilitator's account. It is the transaction's payer and pays the network fee."
+              }
+            }
+          }
+        }
+      },
+      "ResourceInfo": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The address the shop sees for this call. On the live shops it names a temporary host behind the public address, over plain HTTP. Never call it and never show it: send the paid retry to the public address you called."
+          },
+          "description": {
+            "type": "string"
+          },
+          "mimeType": {
+            "type": "string"
+          }
+        }
+      },
+      "PaymentRequired": {
+        "type": "object",
+        "description": "The payment terms: the JSON inside the base64 `PAYMENT-REQUIRED` header of a 402. The examples are the captured terms of unpaid reads (6 Dec 2026), with `resource.url` shown as the public address.",
+        "required": [
+          "x402Version",
+          "resource",
+          "accepts"
+        ],
+        "properties": {
+          "x402Version": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "resource": {
+            "$ref": "#/components/schemas/ResourceInfo"
+          },
+          "accepts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaymentRequirements"
+            },
+            "minItems": 1
+          },
+          "extensions": {
+            "type": "object"
+          }
+        },
+        "examples": [
+          {
+            "x402Version": 2,
+            "error": "Payment required",
+            "resource": {
+              "url": "https://stakeout-rho.vercel.app/x402-testnet/read/hedera:token:0.0.11739876",
+              "description": "A venue's risk read: grade, four scores, evidence, the alarms of the agent's watchers that stand for the venue, and whether the agent's own money is there.",
+              "mimeType": "application/json"
+            },
+            "accepts": [
+              {
+                "scheme": "exact",
+                "network": "hedera:testnet",
+                "amount": "40000000",
+                "asset": "0.0.0",
+                "payTo": "0.0.11726336",
+                "maxTimeoutSeconds": 180,
+                "extra": {
+                  "paymentFlow": "upfront",
+                  "feePayer": "0.0.7162784"
+                }
+              }
+            ]
+          },
+          {
+            "x402Version": 2,
+            "error": "Payment required",
+            "resource": {
+              "url": "https://stakeout-rho.vercel.app/x402/read/hedera:saucerswap-v2:0.0.3964804",
+              "description": "A venue's risk read: grade, four scores, evidence, the alarms of the agent's watchers that stand for the venue, and whether the agent's own money is there.",
+              "mimeType": "application/json"
+            },
+            "accepts": [
+              {
+                "scheme": "exact",
+                "network": "hedera:mainnet",
+                "amount": "20000",
+                "asset": "0.0.456858",
+                "payTo": "0.0.10978595",
+                "maxTimeoutSeconds": 180,
+                "extra": {
+                  "paymentFlow": "upfront",
+                  "feePayer": "0.0.10571514"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "PaymentPayload": {
+        "type": "object",
+        "description": "The payment proof: the JSON inside the base64 `PAYMENT-SIGNATURE` request header.",
+        "required": [
+          "x402Version",
+          "accepted",
+          "payload"
+        ],
+        "properties": {
+          "x402Version": {
+            "type": "integer"
+          },
+          "resource": {
+            "$ref": "#/components/schemas/ResourceInfo"
+          },
+          "accepted": {
+            "$ref": "#/components/schemas/PaymentRequirements"
+          },
+          "payload": {
+            "type": "object",
+            "required": [
+              "transaction"
+            ],
+            "properties": {
+              "transaction": {
+                "type": "string",
+                "description": "Base64 of the signed Hedera transaction bytes."
+              }
+            }
+          },
+          "extensions": {
+            "type": "object"
+          }
+        }
+      },
+      "SettleResponse": {
+        "type": "object",
+        "description": "The settlement: the JSON inside the base64 `PAYMENT-RESPONSE` header of a paid 200.",
+        "required": [
+          "success",
+          "transaction",
+          "network"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "payer": {
+            "type": "string"
+          },
+          "transaction": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string",
+            "enum": [
+              "hedera:testnet",
+              "hedera:mainnet"
+            ]
+          },
+          "errorReason": {
+            "type": "string"
+          },
+          "errorMessage": {
+            "type": "string"
+          }
+        }
+      },
+      "PaymentRequiredBody": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "Payment required",
+              "payment_not_settled"
+            ],
+            "description": "\"Payment required\": no valid proof was sent; the terms are in `PAYMENT-REQUIRED` and nothing was charged. \"payment_not_settled\" (from the code, not seen live): the proof is not on the settled list; it may have been charged, so look at the payer account on HashScan before paying again."
+          }
+        }
+      },
+      "UnknownVenue": {
+        "type": "object",
+        "required": [
+          "error",
+          "venueId"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "unknown_venue"
+            ]
+          },
+          "venueId": {
+            "type": "string"
+          }
+        }
+      },
+      "UnknownProtocol": {
+        "type": "object",
+        "required": [
+          "error",
+          "protocol"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "unknown_protocol"
+            ]
+          },
+          "protocol": {
+            "type": "string"
+          }
+        }
+      },
+      "CheckBadRequest": {
+        "type": "object",
+        "description": "`expected` is present when the body was JSON but a field was missing or of the wrong type.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "bad_request"
+            ]
+          },
+          "expected": {
+            "type": "object",
+            "required": [
+              "venueId",
+              "amountUsd"
+            ],
+            "properties": {
+              "venueId": {
+                "type": "string"
+              },
+              "amountUsd": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "ScanError": {
+        "type": "object",
+        "required": [
+          "error",
+          "why"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "bad_request",
+              "unknown_token",
+              "mirror_unavailable",
+              "scan_unavailable"
+            ]
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      },
+      "XrayError": {
+        "type": "object",
+        "description": "X-ray errors carry a message only, no code word.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "TooManyRequests": {
+        "type": "object",
+        "required": [
+          "error",
+          "retryAfterSeconds"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "too_many_requests"
+            ]
+          },
+          "retryAfterSeconds": {
+            "type": "integer",
+            "description": "Always 60, not the time left."
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "description": "Any other error. Seen in the code, not live: 503 alarms_unavailable, check_unavailable, mirror_unavailable or scan_unavailable (nothing charged, retry later); 413 request_refused (a body over 16 KB); 404 not_found (no such path or method); 500 internal_error (on a paid retry it may have been charged: look at the payer account on HashScan before paying again).",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          },
+          "venueId": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "expected": {
+            "type": "object"
+          },
+          "retryAfterSeconds": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "parameters": {
+      "PaymentSignature": {
+        "name": "PAYMENT-SIGNATURE",
+        "in": "header",
+        "required": false,
+        "description": "The payment proof for the paid retry: base64 of the JSON proof (schema PaymentPayload), as a standard x402 version 2 client builds it. Leave it out on the first call to get the terms. One proof buys one answer. The shop also reads the version 1 name `X-PAYMENT`. A proof that is not valid gets a fresh 402 and costs nothing.",
+        "schema": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "contentMediaType": "application/json",
+          "contentSchema": {
+            "$ref": "#/components/schemas/PaymentPayload"
+          }
+        }
+      },
+      "VenueId": {
+        "name": "venueId",
+        "in": "path",
+        "required": true,
+        "description": "One id from `venues[].id` in `GET /`. Send it as is: the colons need no encoding.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+:[a-z0-9-]+:[^/?#]+$"
+        },
+        "examples": {
+          "testShopPool": {
+            "summary": "Test shop: SaucerSwap V2 HBAR/CRVN 0.30% (listed 6 Dec 2026)",
+            "value": "hedera:saucerswap-v2:0.0.11746080"
+          },
+          "testShopToken": {
+            "summary": "Test shop: TAVO held, traded on SaucerSwap V2 against USDC (listed 6 Dec 2026)",
+            "value": "hedera:token:0.0.11739876"
+          },
+          "mainnetShopPool": {
+            "summary": "Mainnet shop: SaucerSwap V2 USDC/HBAR 0.15% (listed 6 Dec 2026)",
+            "value": "hedera:saucerswap-v2:0.0.3964804"
+          }
+        }
+      },
+      "Protocol": {
+        "name": "protocol",
+        "in": "path",
+        "required": true,
+        "description": "The middle part of a venue id outside Hedera, any case: `aave-v3` for `base:aave-v3:USDC`. None is listed today.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "examples": {
+          "aave": {
+            "summary": "Answers 404 unknown_protocol today on both shops",
+            "value": "aave-v3"
+          }
+        }
+      },
+      "TokenId": {
+        "name": "tokenId",
+        "in": "path",
+        "required": true,
+        "description": "A Hedera token id on the shop's network, any token, not only listed venues.",
+        "schema": {
+          "type": "string",
+          "pattern": "^0\\.0\\.[1-9][0-9]*$"
+        },
+        "examples": {
+          "testShopTavo": {
+            "summary": "Test shop: TAVO",
+            "value": "0.0.11739876"
+          },
+          "mainnetUsdc": {
+            "summary": "Mainnet shop: USDC",
+            "value": "0.0.456858"
+          }
+        }
+      },
+      "AccountId": {
+        "name": "accountId",
+        "in": "path",
+        "required": true,
+        "description": "A Hedera account id on the shop's network.",
+        "schema": {
+          "type": "string",
+          "pattern": "^0\\.0\\.[1-9][0-9]*$"
+        },
+        "examples": {
+          "mainnetShopAccount": {
+            "summary": "Mainnet: the shop's own account, one SaucerSwap V2 position",
+            "value": "0.0.10978595"
+          },
+          "testShopAccount": {
+            "summary": "Testnet: the shop's own account, no position",
+            "value": "0.0.11726336"
+          }
+        }
+      }
+    },
+    "headers": {
+      "PaymentRequired": {
+        "description": "Base64 of the JSON payment terms (schema PaymentRequired). Sent on every 402 that asks for payment; not on 402 payment_not_settled. Decode it, check `accepts[0]` against `GET /`, pay, and retry the same request.",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "contentMediaType": "application/json",
+          "contentSchema": {
+            "$ref": "#/components/schemas/PaymentRequired"
+          }
+        },
+        "examples": {
+          "testShopRead": {
+            "summary": "Test shop terms for a read, 6 Dec 2026, with resource.url shown as the public address",
+            "value": "eyJ4NDAyVmVyc2lvbiI6MiwiZXJyb3IiOiJQYXltZW50IHJlcXVpcmVkIiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zdGFrZW91dC1yaG8udmVyY2VsLmFwcC94NDAyLXRlc3RuZXQvcmVhZC9oZWRlcmE6dG9rZW46MC4wLjExNzM5ODc2IiwiZGVzY3JpcHRpb24iOiJBIHZlbnVlJ3MgcmlzayByZWFkOiBncmFkZSwgZm91ciBzY29yZXMsIGV2aWRlbmNlLCB0aGUgYWxhcm1zIG9mIHRoZSBhZ2VudCdzIHdhdGNoZXJzIHRoYXQgc3RhbmQgZm9yIHRoZSB2ZW51ZSwgYW5kIHdoZXRoZXIgdGhlIGFnZW50J3Mgb3duIG1vbmV5IGlzIHRoZXJlLiIsIm1pbWVUeXBlIjoiYXBwbGljYXRpb24vanNvbiJ9LCJhY2NlcHRzIjpbeyJzY2hlbWUiOiJleGFjdCIsIm5ldHdvcmsiOiJoZWRlcmE6dGVzdG5ldCIsImFtb3VudCI6IjQwMDAwMDAwIiwiYXNzZXQiOiIwLjAuMCIsInBheVRvIjoiMC4wLjExNzI2MzM2IiwibWF4VGltZW91dFNlY29uZHMiOjE4MCwiZXh0cmEiOnsicGF5bWVudEZsb3ciOiJ1cGZyb250IiwiZmVlUGF5ZXIiOiIwLjAuNzE2Mjc4NCJ9fV19"
+          },
+          "mainnetShopRead": {
+            "summary": "Mainnet shop terms for a read, 6 Dec 2026, with resource.url shown as the public address",
+            "value": "eyJ4NDAyVmVyc2lvbiI6MiwiZXJyb3IiOiJQYXltZW50IHJlcXVpcmVkIiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cHM6Ly9zdGFrZW91dC1yaG8udmVyY2VsLmFwcC94NDAyL3JlYWQvaGVkZXJhOnNhdWNlcnN3YXAtdjI6MC4wLjM5NjQ4MDQiLCJkZXNjcmlwdGlvbiI6IkEgdmVudWUncyByaXNrIHJlYWQ6IGdyYWRlLCBmb3VyIHNjb3JlcywgZXZpZGVuY2UsIHRoZSBhbGFybXMgb2YgdGhlIGFnZW50J3Mgd2F0Y2hlcnMgdGhhdCBzdGFuZCBmb3IgdGhlIHZlbnVlLCBhbmQgd2hldGhlciB0aGUgYWdlbnQncyBvd24gbW9uZXkgaXMgdGhlcmUuIiwibWltZVR5cGUiOiJhcHBsaWNhdGlvbi9qc29uIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImhlZGVyYTptYWlubmV0IiwiYW1vdW50IjoiMjAwMDAiLCJhc3NldCI6IjAuMC40NTY4NTgiLCJwYXlUbyI6IjAuMC4xMDk3ODU5NSIsIm1heFRpbWVvdXRTZWNvbmRzIjoxODAsImV4dHJhIjp7InBheW1lbnRGbG93IjoidXBmcm9udCIsImZlZVBheWVyIjoiMC4wLjEwNTcxNTE0In19XX0="
+          }
+        }
+      },
+      "PaymentResponse": {
+        "description": "Base64 of the JSON settlement (schema SettleResponse). On a paid 200. The body carries the same payment in `payment`.",
+        "schema": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "contentMediaType": "application/json",
+          "contentSchema": {
+            "$ref": "#/components/schemas/SettleResponse"
+          }
+        },
+        "examples": {
+          "testShopScan": {
+            "summary": "From the paid token scan on the test shop, 6 Dec 2026 07:27Z",
+            "value": "eyJzdWNjZXNzIjp0cnVlLCJwYXllciI6IjAuMC4xMTcxODUyMiIsInRyYW5zYWN0aW9uIjoiMC4wLjcxNjI3ODRAMTc5NjU0MjAzMi42MjIyODAxNTIiLCJuZXR3b3JrIjoiaGVkZXJhOnRlc3RuZXQifQ=="
+          }
+        }
+      }
+    },
+    "responses": {
+      "PaymentRequired": {
+        "description": "Payment required. Nothing was charged. Pay the terms in `PAYMENT-REQUIRED` and send the same request again with `PAYMENT-SIGNATURE`.",
+        "headers": {
+          "PAYMENT-REQUIRED": {
+            "$ref": "#/components/headers/PaymentRequired"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PaymentRequiredBody"
+            },
+            "examples": {
+              "unpaid": {
+                "summary": "Both shops, unpaid call, 6 Dec 2026",
+                "value": {
+                  "error": "Payment required"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Error": {
+        "description": "Another error. See the Error schema for the codes and which may have charged.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    }
+  }
+}
