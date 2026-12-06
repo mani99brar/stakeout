@@ -1,0 +1,96 @@
+{
+  "ok": true,
+  "command": "list",
+  "shop": "https://stakeout-rho.vercel.app/x402-testnet",
+  "network": "hedera:testnet",
+  "request": {
+    "method": "GET",
+    "path": "/"
+  },
+  "answer": {
+    "name": "Stakeout shop",
+    "about": "Risk reads from an agent that puts its own money into venues it grades. Each read says whether its money is in that venue now.",
+    "x402Version": 2,
+    "network": "hedera:testnet",
+    "payTo": "0.0.11726336",
+    "paymentFlow": "upfront",
+    "price": {
+      "asset": "0.0.0",
+      "token": "HBAR",
+      "amount": "40000000",
+      "decimals": 8,
+      "display": "0.4 HBAR"
+    },
+    "paid": [
+      {
+        "method": "GET",
+        "path": "/read/:venueId",
+        "price": "0.4 HBAR",
+        "description": "A venue's risk read: grade, four scores, evidence, the alarms of the agent's watchers that stand for the venue, and whether the agent's own money is there."
+      },
+      {
+        "method": "POST",
+        "path": "/check",
+        "price": "0.4 HBAR",
+        "description": "A second opinion on another agent's move: send the venue and the dollar amount as { venueId, amountUsd }, get go (answer yes) or no-go (answer no) with the venue's grade and the reasons. While an alarm stands for the venue the answer is no.",
+        "body": {
+          "venueId": "string",
+          "amountUsd": "number"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/read/external/:protocol",
+        "price": "0.4 HBAR",
+        "description": "Risk reads for one protocol on a chain other than Hedera."
+      },
+      {
+        "method": "GET",
+        "path": "/scan/token/:tokenId",
+        "price": "0.4 HBAR",
+        "description": "A Hedera token's key scan: who holds its admin, supply, wipe, freeze, pause, KYC and fee-schedule keys, the fees it charges, and which keys or supply changed in the last 7 days, with plain findings."
+      }
+    ],
+    "fields": {
+      "alarms": {
+        "holds": "Every signal of the agent's watchers that is not routine, names this venue and still stands, the latest first: watcher, severity, reportedAt (the agent's round that reported it), standsUntil, summary and evidence as the watcher wrote them, with its id and its own time (at). An empty list when none stands.",
+        "standsFor": "From reportedAt for as long as the agent's own wait after an alarm before money goes back in (reenterAfterHours of its active judgement). A later report by the same watcher is a new alarm and stands from its own round.",
+        "leftOut": "Routine signals, and network-wide signals, which name no venue.",
+        "check": "While one stands the pre-deposit check says no, and its reasons name each with its time and summary; its evidence carries their records."
+      },
+      "drill": "Present only when the venue's grade and scores are stated for a labelled rehearsal on this test network, not earned on its record: the rehearsal's note. The check says so among its reasons."
+    },
+    "free": [
+      {
+        "method": "GET",
+        "path": "/xray/:accountId",
+        "description": "An account's SaucerSwap positions and who can freeze, wipe or mint the tokens in them."
+      },
+      {
+        "method": "GET",
+        "path": "/",
+        "description": "This document."
+      }
+    ],
+    "venues": [
+      {
+        "id": "hedera:token:0.0.11739876",
+        "name": "TAVO held, traded on SaucerSwap V2 against USDC",
+        "chain": "hedera",
+        "kind": "token-holding"
+      },
+      {
+        "id": "hedera:saucerswap-v2:0.0.11746080",
+        "name": "SaucerSwap V2 HBAR/CRVN 0.30%",
+        "chain": "hedera",
+        "kind": "saucerswap-v2-pool"
+      },
+      {
+        "id": "hedera:saucerswap-v2:0.0.9283328",
+        "name": "SaucerSwap V2 USDC/HBAR 0.30%",
+        "chain": "hedera",
+        "kind": "saucerswap-v2-pool"
+      }
+    ]
+  }
+}

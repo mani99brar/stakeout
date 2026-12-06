@@ -1,0 +1,237 @@
+{
+  "ok": true,
+  "command": "read",
+  "shop": "https://stakeout-rho.vercel.app/x402-testnet",
+  "network": "hedera:testnet",
+  "request": {
+    "method": "GET",
+    "path": "/read/hedera:saucerswap-v2:0.0.9283328"
+  },
+  "paid": {
+    "amount": "40000000",
+    "display": "0.4 HBAR",
+    "asset": "0.0.0",
+    "token": "HBAR",
+    "to": "0.0.11726336",
+    "from": "0.0.11718522",
+    "transaction": "0.0.7162784@1796546630.756998744",
+    "explorer": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796546630-756998744"
+  },
+  "answer": {
+    "kind": "venue-read",
+    "venueId": "hedera:saucerswap-v2:0.0.9283328",
+    "venue": {
+      "id": "hedera:saucerswap-v2:0.0.9283328",
+      "chain": "hedera",
+      "network": "testnet",
+      "kind": "saucerswap-v2-pool",
+      "name": "SaucerSwap V2 USDC/HBAR 0.30%",
+      "contract": "0.0.9283328",
+      "tokens": [
+        "0.0.5449",
+        "0.0.15058"
+      ],
+      "exposure": "moving"
+    },
+    "gradedAt": "2026-12-06T08:41:06.037Z",
+    "servedAt": "2026-12-06T08:43:58.437Z",
+    "grade": "D",
+    "scores": {
+      "security": 0,
+      "price": 66,
+      "profit": 53,
+      "sentiment": 100
+    },
+    "summary": "Grade D: do not put money in SaucerSwap V2 USDC/HBAR 0.30%. The pool holds about $1k: it is all but empty, and nothing of size can trade in it at a fair price. Weighted it scores 33.8 of 100, but a blocking finding overrides the weighting.",
+    "evidence": [
+      {
+        "key": "depth",
+        "finding": "The pool holds about $1k: it is all but empty, and nothing of size can trade in it at a fair price.",
+        "concern": "blocking",
+        "evidence": [
+          {
+            "what": "The pool account's reserves on the mirror node",
+            "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.9283328/tokens"
+          },
+          {
+            "what": "Daily liquidity and volume from the exchange's API",
+            "url": "https://test-api.saucerswap.finance/v2/pools/conversionRates/91?from=1793664000&to=1796601600&interval=DAY"
+          }
+        ]
+      },
+      {
+        "key": "token-admin-keys",
+        "finding": "USDC (0.0.5449) keys: admin (can rotate the other keys or delete the token): one ED25519 key (5214e944…). It has no wipe, freeze, pause, KYC, supply, fee-schedule key, and a key missing at creation can never be added.",
+        "concern": "high",
+        "evidence": [
+          {
+            "what": "USDC (0.0.5449) on the explorer",
+            "url": "https://hashscan.io/testnet/token/0.0.5449"
+          },
+          {
+            "what": "Mirror-node record of USDC's keys",
+            "url": "https://testnet.mirrornode.hedera.com/api/v1/tokens/0.0.5449"
+          }
+        ]
+      },
+      {
+        "key": "peg",
+        "finding": "USDC (0.0.5449) is meant to be a dollar and shows $0.0345 by the exchange's own pool price, 96.6% off. No outside reference price confirms it, so this is unconfirmed.",
+        "concern": "high",
+        "evidence": [
+          {
+            "what": "USDC price from the exchange's own pool price",
+            "url": "https://test-api.saucerswap.finance/tokens/"
+          }
+        ]
+      },
+      {
+        "key": "token-admin-keys",
+        "finding": "WHBAR (0.0.15058) keys: supply (can mint and burn): contract 0.0.15057, whose code cannot be changed. It has no admin, wipe, freeze, pause, KYC, fee-schedule key, and a key missing at creation can never be added.",
+        "concern": "low",
+        "evidence": [
+          {
+            "what": "WHBAR (0.0.15058) on the explorer",
+            "url": "https://hashscan.io/testnet/token/0.0.15058"
+          },
+          {
+            "what": "Mirror-node record of WHBAR's keys",
+            "url": "https://testnet.mirrornode.hedera.com/api/v1/tokens/0.0.15058"
+          },
+          {
+            "what": "Contract 0.0.15057 on the explorer",
+            "url": "https://hashscan.io/testnet/contract/0.0.15057"
+          }
+        ]
+      },
+      {
+        "key": "contract-control",
+        "finding": "The pool contract 0.0.9283328 is not a proxy and its bytecode shows no upgrade function. No pause function was found in its bytecode. Its Hedera admin key is the contract itself, so no outside key can change the entity. The factory's owner is account 0.0.3923, held by one ED25519 key (5214e944…); in this design the owner sets the protocol's share of fees, not who may withdraw. These points come from a scan of the deployed bytecode and the mirror node, not from verified source.",
+        "concern": "low",
+        "evidence": [
+          {
+            "what": "Contract 0.0.9283328 on the explorer",
+            "url": "https://hashscan.io/testnet/contract/0.0.9283328"
+          },
+          {
+            "what": "Factory 0.0.1197038 on the explorer",
+            "url": "https://hashscan.io/testnet/contract/0.0.1197038"
+          },
+          {
+            "what": "The factory owner's account 0.0.3923",
+            "url": "https://hashscan.io/testnet/account/0.0.3923"
+          }
+        ]
+      },
+      {
+        "key": "network",
+        "finding": "The status page shows no open incident for this network. The network itself has an exploit on record: $600k on 2023-03-10 (Improper Access Control). A network-wide stop locks every venue at once and cannot be exited during it.",
+        "concern": "low",
+        "evidence": [
+          {
+            "what": "Hedera status page",
+            "url": "https://status.hedera.com"
+          },
+          {
+            "what": "DefiLlama hacks list",
+            "url": "https://defillama.com/hacks"
+          }
+        ]
+      },
+      {
+        "key": "peg",
+        "finding": "Price: moving. USDC is a dollar token (62% of the venue); WHBAR moved 5.3% a day over the last 30 days (38% of the venue). Weighted, the venue's dollar value moves about 2.0% a day. This is price risk, not security risk.",
+        "concern": "low",
+        "evidence": [
+          {
+            "what": "WHBAR daily prices from the exchange's API",
+            "url": "https://test-api.saucerswap.finance/tokens/prices/0.0.15058?from=1793664000&to=1796601600&interval=DAY"
+          }
+        ]
+      },
+      {
+        "key": "pause-state",
+        "finding": "Nothing is frozen or paused now: no token is paused or deleted, and the pool's account is not frozen for either token.",
+        "concern": "none",
+        "evidence": [
+          {
+            "what": "The pool account's token balances and freeze status",
+            "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.9283328/tokens"
+          }
+        ]
+      },
+      {
+        "key": "oracle",
+        "finding": "The pool prices from its own trades and trusts no outside price feed.",
+        "concern": "none",
+        "evidence": [
+          {
+            "what": "Pool contract 0.0.9283328",
+            "url": "https://hashscan.io/testnet/contract/0.0.9283328"
+          }
+        ]
+      },
+      {
+        "key": "history",
+        "finding": "No exploit is recorded against this venue or its tokens in DefiLlama's hacks list. The list is not complete, so this is absence of a record, not proof.",
+        "concern": "none",
+        "evidence": [
+          {
+            "what": "DefiLlama hacks list",
+            "url": "https://defillama.com/hacks"
+          }
+        ]
+      },
+      {
+        "key": "activity",
+        "finding": "Flows: Liquidity here averaged 12.0% more over the last 7 finished days than over the 7 before, after taking out what the price of WHBAR alone did to the dollar figure.",
+        "concern": "none",
+        "evidence": [
+          {
+            "what": "Daily liquidity from the exchange's API",
+            "url": "https://test-api.saucerswap.finance/v2/pools/conversionRates/91?from=1793664000&to=1796601600&interval=DAY"
+          }
+        ]
+      },
+      {
+        "key": "activity",
+        "finding": "Fee income (estimate): read from the pool's own fee counters over the 30 whole days that ended at 00:00 UTC on 2026-12-06. A $1,000 position within ±10% of today's price that stayed in range all that time would have been paid about $13.10, which is 15.9% a year. By the exchange's own figures traders did $263 of volume in the last 30 finished days at the 0.30% tier. It leaves out impermanent loss, time out of range, rewards and network fees.",
+        "concern": "none",
+        "evidence": [
+          {
+            "what": "The pool's fee counter on the mirror node, as it stood at the end of the period",
+            "url": "https://testnet.mirrornode.hedera.com/api/v1/contracts/0.0.9283328/state?slot=0x1&timestamp=lte:1796515200.000000000"
+          },
+          {
+            "what": "Daily volume from the exchange's API",
+            "url": "https://test-api.saucerswap.finance/v2/pools/conversionRates/91?from=1793664000&to=1796601600&interval=DAY"
+          },
+          {
+            "what": "The pool contract (fee tier, active liquidity, protocol fee share)",
+            "url": "https://hashscan.io/testnet/contract/0.0.9283328"
+          }
+        ]
+      },
+      {
+        "key": "history",
+        "finding": "Talk: no negative item names this venue or its tokens in the last 30 days. Sources read: cointelegraph-hacks, defillama-hacks, hedera-blog, hedera-status, rekt-news. Talk moves the sentiment score only; it never justifies entering.",
+        "concern": "none",
+        "evidence": [
+          {
+            "what": "DefiLlama hacks list",
+            "url": "https://defillama.com/hacks"
+          }
+        ]
+      }
+    ],
+    "alarms": [],
+    "hasStake": false,
+    "stakeNote": "I have no money there; this is a read, not a stake.",
+    "payment": {
+      "transaction": "0.0.7162784@1796546630.756998744",
+      "payer": "0.0.11718522",
+      "network": "hedera:testnet",
+      "url": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796546630-756998744"
+    }
+  }
+}

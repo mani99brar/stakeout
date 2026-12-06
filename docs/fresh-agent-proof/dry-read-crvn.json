@@ -1,0 +1,48 @@
+{
+  "ok": true,
+  "command": "read",
+  "dryRun": true,
+  "signed": false,
+  "shop": "https://stakeout-rho.vercel.app/x402-testnet",
+  "network": "hedera:testnet",
+  "request": {
+    "method": "GET",
+    "path": "/read/hedera:saucerswap-v2:0.0.11746080"
+  },
+  "wouldPay": {
+    "amount": "40000000",
+    "display": "0.4 HBAR",
+    "asset": "0.0.0",
+    "token": "HBAR",
+    "to": "0.0.11726336",
+    "feePayer": "0.0.7162784",
+    "max": "40000000"
+  },
+  "terms": {
+    "x402Version": 2,
+    "error": "Payment required",
+    "accepts": [
+      {
+        "scheme": "exact",
+        "network": "hedera:testnet",
+        "amount": "40000000",
+        "asset": "0.0.0",
+        "payTo": "0.0.11726336",
+        "maxTimeoutSeconds": 180,
+        "extra": {
+          "paymentFlow": "upfront",
+          "feePayer": "0.0.7162784"
+        }
+      }
+    ],
+    "resource": {
+      "description": "A venue's risk read: grade, four scores, evidence, the alarms of the agent's watchers that stand for the venue, and whether the agent's own money is there.",
+      "mimeType": "application/json"
+    }
+  },
+  "account": {
+    "id": "0.0.11718522",
+    "checked": true,
+    "problems": []
+  }
+}
