@@ -1,0 +1,157 @@
+{
+  "network": "Arbitrum Sepolia",
+  "chainId": 421614,
+  "explorer": "https://sepolia.arbiscan.io",
+  "holdSeconds": 86400,
+  "owner": "0x6b770E462CddAC36D4b84EC3c259ce036928A4d2",
+  "agent": "0xBF6b9291db17bb3Ba785f3c4573838132BCa2B88",
+  "broadcaster": "0xF281B7517DC48E669aD5CdA71a1442226f9B323E",
+  "recovery": "0x6bE4AEC811E00D84ee0ede4D524E70476587a230",
+  "agentRole": "0x1b84478901cf5fe1da2b216983fcfb9c22043313adf4b053a6740f6dea414229",
+  "steps": {
+    "fundAgent": {
+      "tx": "0xe135ea6d41e4690f02c3447c44e54d02d06f0b948883a84fca33f794f5e8ee89",
+      "block": 335420419,
+      "at": "2026-12-06T06:17:44.000Z",
+      "status": "success",
+      "gasUsed": 21000,
+      "note": "The owner sent test ETH to the agent for its transaction fees."
+    },
+    "fundBroadcaster": {
+      "tx": "0x00fa630c5de164ddbe2e5a8fa130d7f81cd976f46aa4bf7905f08b12d52b26ec",
+      "block": 335420428,
+      "at": "2026-12-06T06:17:48.000Z",
+      "status": "success",
+      "gasUsed": 21000,
+      "note": "The owner sent test ETH to the broadcaster for its transaction fees."
+    },
+    "mint": {
+      "tx": "0x2d1be658146bbe118fdf1c266fdb1645f8099f017f6ba25ac317d305b1bd97fd",
+      "block": 335420465,
+      "at": "2026-12-06T06:18:07.000Z",
+      "status": "success",
+      "gasUsed": 16152497,
+      "note": "Governed account 0x098A081Cd305419CC5E87B2d213F4182FEe60b44 minted by the official factory, hold 86400 seconds."
+    },
+    "book": {
+      "tx": "0x1c0a2f570d54480878713110dd328289ff878041b3cfa6132357facad0f7026f",
+      "block": 335420489,
+      "at": "2026-12-06T06:18:17.000Z",
+      "status": "success",
+      "gasUsed": 925447,
+      "note": "Leash book 0xe7d22fbfbe0040823173e2c52ce82b06c9d05b88 deployed with the tier 1 leash."
+    },
+    "guard": {
+      "tx": "0x66c92804bc74529630dc2a95edd704f3be9fdc8fef200113bf313422ecfdd0b1",
+      "block": 335420501,
+      "at": "2026-12-06T06:18:22.000Z",
+      "status": "success",
+      "gasUsed": 3032897,
+      "txId": "1",
+      "inner": "COMPLETED",
+      "note": "Allowlist set: cut, raise and handover, on the leash book only."
+    },
+    "roles": {
+      "tx": "0x3716ad618b6bdcecf33fb782f9015f2036feec8ee17103b89b09578eeb051202",
+      "block": 335420514,
+      "at": "2026-12-06T06:18:26.000Z",
+      "status": "success",
+      "gasUsed": 4871115,
+      "txId": "2",
+      "inner": "COMPLETED",
+      "note": "Roles set: the agent may sign a cut and request a raise or a handover."
+    },
+    "raiseRequested": {
+      "tx": "0x30dc5644c5038308e61ef1c3385b5788545bc42b69f12a81af9731fa043cfe53",
+      "block": 335420523,
+      "at": "2026-12-06T06:18:29.000Z",
+      "status": "success",
+      "gasUsed": 551778,
+      "txId": "3",
+      "inner": "PENDING",
+      "note": "The agent asked for tier 2 ($1,000). The request went on hold."
+    },
+    "raiseCancelled": {
+      "tx": "0x3df67469857bb802bbefea5b0d4d3f182ded4350dc91da68e6db922441db94ca",
+      "block": 335420530,
+      "at": "2026-12-06T06:18:32.000Z",
+      "status": "success",
+      "gasUsed": 138007,
+      "txId": "3",
+      "inner": "CANCELLED",
+      "note": "The owner cancelled the request for tier 2 while it was on hold."
+    },
+    "handoverRequested": {
+      "tx": "0x72db3c14ce7be97f3fce854df28a461e000e0fc4f70c7121bd837bad2de980a6",
+      "block": 335420538,
+      "at": "2026-12-06T06:18:35.000Z",
+      "status": "success",
+      "gasUsed": 393752,
+      "txId": "4",
+      "inner": "PENDING",
+      "note": "The agent proposed a new judgement version. The proposal went on hold."
+    },
+    "handoverApproved": {
+      "tx": "0x6f681eb9df292a778b431bb531183aee24e495a08d3c47ab8c30ea051a45bc43",
+      "block": 335420546,
+      "at": "2026-12-06T06:18:39.000Z",
+      "status": "success",
+      "gasUsed": 192306,
+      "txId": "4",
+      "inner": "COMPLETED",
+      "note": "The owner signed an early approval; the broadcaster submitted it and the handover ran."
+    },
+    "cut": {
+      "tx": "0x12549929fa6edaa6a7bdf293cf4cf62f5ee36b13f8374937f86ec1e02e7e4451",
+      "block": 335420560,
+      "at": "2026-12-06T06:18:43.000Z",
+      "status": "success",
+      "gasUsed": 587276,
+      "txId": "5",
+      "inner": "COMPLETED",
+      "note": "The agent cut its own leash: every cap halved, at once, with no hold."
+    },
+    "cutThatRaises": {
+      "tx": "0xd52a0aeb0f33b7f7e11fe3b1173df2fe8b4e04f65a06c49d0d1b56d44157321d",
+      "block": 335420572,
+      "at": "2026-12-06T06:18:46.000Z",
+      "status": "success",
+      "gasUsed": 573447,
+      "txId": "6",
+      "inner": "FAILED",
+      "note": "The agent signed a cut that asks for tier 2. The leash book refused it and the account recorded the call as failed."
+    },
+    "rejectedTarget": {
+      "tx": "0x3a01762846fdb3130974c1df604c6e8e8f2ea5e60ed9da576fdf92cbb7109173",
+      "block": 335420582,
+      "at": "2026-12-06T06:18:49.000Z",
+      "status": "reverted",
+      "gasUsed": 60404,
+      "error": "TargetNotWhitelisted",
+      "note": "The agent asked the account to send a raise to an address that is not on the allowlist (its own wallet). The account rejected the call."
+    },
+    "raiseOnHold": {
+      "tx": "0x3acbb1526d8efef7ab1bdc41d3a465658c7a2283210e8745d2ad18cd2b12f8e5",
+      "block": 335420591,
+      "at": "2026-12-06T06:18:52.000Z",
+      "status": "success",
+      "gasUsed": 551754,
+      "txId": "7",
+      "inner": "PENDING",
+      "note": "The agent asked for tier 1 ($500) back. The request is on hold."
+    },
+    "rejectedSelfApprove": {
+      "tx": "0x56c253043d1db0725967072e07ec708c704b3f179be89fdbfd009a8e9261c8a4",
+      "block": 335420599,
+      "at": "2026-12-06T06:18:55.000Z",
+      "status": "reverted",
+      "gasUsed": 95899,
+      "error": "NoPermission",
+      "note": "The agent tried to approve its own held request. The account rejected the call."
+    }
+  },
+  "factory": "0xd0B7fb73518a6F02A06213c909EcB9F410C48Da8",
+  "account": "0x098A081Cd305419CC5E87B2d213F4182FEe60b44",
+  "accountBlock": 335420465,
+  "book": "0xe7d22fbfbe0040823173e2c52ce82b06c9d05b88"
+}
