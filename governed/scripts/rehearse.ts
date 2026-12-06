@@ -1,6 +1,6 @@
 // A full rehearsal of the first run on a local copy of Arbitrum Sepolia, with keys made for this run only.
 //
-//   anvil --fork-url https://sepolia-rollup.arbitrum.io/rpc --port 4640 --hardfork cancun
+//   anvil --fork-url https://sepolia-rollup.arbitrum.io/rpc --port 4640 --hardfork cancun --gas-limit 200000000
 //   npx tsx scripts/rehearse.ts [--rpc http://127.0.0.1:4640] [--out record.json]
 //
 // It mints through the official factory as it stands on the network, so it proves the same calls the real

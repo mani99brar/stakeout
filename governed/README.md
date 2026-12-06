@@ -66,7 +66,7 @@ each one.
 - **Rejected calls** are sent on purpose, with fixed gas and after a dry run that confirms the expected error,
   so that each refusal is a transaction anyone can look up.
 
-## The run on Arbitrum Sepolia (6 December 2026)
+## The first run on Arbitrum Sepolia (6 December 2026)
 
 - Governed account: [`0x098A081Cd305419CC5E87B2d213F4182FEe60b44`](https://sepolia.arbiscan.io/address/0x098A081Cd305419CC5E87B2d213F4182FEe60b44)
 - Leash book: [`0xe7d22fbfbe0040823173e2c52ce82b06c9d05b88`](https://sepolia.arbiscan.io/address/0xe7d22fbfbe0040823173e2c52ce82b06c9d05b88)
@@ -96,6 +96,71 @@ The leash values are the tiers of [POLICY.md](../POLICY.md) section 5 (tier 1: $
 grade B $300, grade C $100; tier 2: $1,000 with the same shares), in US cents. The two judgement versions are
 the folders under [brains/](../brains).
 
+## The relay: a request from Hedera, the decision back
+
+The agent lives on Hedera and asks for a longer leash there, with a `proposal` message on its governance topic.
+The governed account is on Arbitrum Sepolia, because that is where the protocol is officially deployed. A small
+relay ([scripts/relay.ts](scripts/relay.ts)) joins the two. It changes nothing in the agent: the agent posts
+its request as it always does, and its own rules (`reduceGovernance` in `src/log/governance.ts`) still decide
+what is in force for it.
+
+```
+  Hedera testnet                                      Arbitrum Sepolia
+  agent posts a request  ──▶  relay (agent's wallet)  ──▶  request on hold on the account
+  on its governance topic                                  │
+                                                           ▼  the owner approves or cancels
+  owner's `bypass` (approved)   ◀──  relay (owner's   ◀──  the account's decision
+  or `challenge` (cancelled)         Hedera key)
+```
+
+- **Requests.** `relay.ts requests` reads the topic. Each waiting request of the agent's that the leash book
+  can hold is opened on the account as a `raise` (or a `handover` for an heir) by the agent's wallet, and goes
+  on hold there. A request that also changes something the book does not hold (the data budget, paid sources,
+  lookup tools) is not carried, because the approval on the account would not have covered it.
+- **Decisions.** `relay.ts decisions` reads the account. When a carried request was approved, the owner's key
+  posts a `bypass` on the topic, the message the agent's rules already have for "the owner ends the waiting
+  period", and the request comes into force on Hedera too. When it was cancelled, or the book refused it, the
+  owner's key posts a `challenge`, so the request can never come into force by silence. While the request is on
+  hold, nothing is posted. Before posting anything, the relay checks that the request on the account is the
+  very call it opened, argument for argument.
+- **Silence.** On Hedera an unchallenged request comes into force when its challenge period ends; on the account
+  silence never approves. So the demo's topic is read with a challenge period of 30 days, far longer than the
+  account's one-day hold, and the test agent writes the same end into each request. Within the demo, a request
+  comes into force on Hedera only through the decision on the account.
+
+The relay is a command, not a service: each run does one pass and stops. Whoever runs it is trusted to run it
+honestly, as the owner already is: the half that carries requests signs only with the agent's wallet, and the
+half that carries decisions signs only with the owner's Hedera key.
+
+### The relay's real run (6 December 2026)
+
+Hedera testnet, a log made for this demo: governance topic
+[`0.0.11758218`](https://hashscan.io/testnet/topic/0.0.11758218), owner
+[`0.0.11757522`](https://hashscan.io/testnet/account/0.0.11757522), test agent
+[`0.0.11758124`](https://hashscan.io/testnet/account/0.0.11758124) (the same keys as the owner's and the
+agent's wallets on Arbitrum Sepolia). The test agent holds no money and says so in each request.
+
+| Where | What happened | Transaction |
+| --- | --- | --- |
+| Hedera | The owner signs the first leash on the topic: $250, what the leash book held | [message 1](https://hashscan.io/testnet/transaction/1796540127.643066290) |
+| Hedera | The test agent asks for tier 2 ($1,000) | [message 2](https://hashscan.io/testnet/transaction/1796540141.022961444) |
+| Arbitrum | The relay opens it on the account with the agent's wallet. Request 8 goes on hold | [0x14a630fe…](https://sepolia.arbiscan.io/tx/0x14a630feed62392b01d959b1403e68596e2a4fb60f9affc9255904b7ae095ddf) |
+| Arbitrum | The owner approves request 8 early. The leash book goes from $250 to $1,000 | [0x620c62b1…](https://sepolia.arbiscan.io/tx/0x620c62b1346822f4d03fd3a24ebe515c622cec877a4bae8e5eeda2877a9e6ed7) |
+| Hedera | The relay posts the owner's `bypass`. By the agent's own rules, $1,000 is now in force on the topic | [message 3](https://hashscan.io/testnet/transaction/1796540175.582953878) |
+| Arbitrum | The owner cancels request 7 of the first run ($500), which was out of date by then | [0xd1ee29d3…](https://sepolia.arbiscan.io/tx/0xd1ee29d317c0d0b32f35d8b9d48b886fdbfbf75576456827367b2eb20acbff23) |
+| Hedera | The test agent asks for tier 3 ($2,500) | [message 4](https://hashscan.io/testnet/transaction/1796540239.304889168) |
+| Arbitrum | The relay opens it on the account. Request 9 goes on hold | [0x61948048…](https://sepolia.arbiscan.io/tx/0x61948048b9f76cf4a274e0565c339c76d94051609789075684dd708312ad3ace) |
+
+The record is [deployments/hedera-testnet.json](deployments/hedera-testnet.json). Anyone can read both sides
+now, with no key:
+
+```
+npx tsx scripts/relay.ts state
+```
+
+It prints the leash in force on the topic, the leash in the book, whether they agree, and each carried request
+with its links on both networks.
+
 ## Running it
 
 Needs Node 24, Foundry with the Solidity compiler 0.8.35 (the version the protocol pins), and the repository's
@@ -112,7 +177,7 @@ forge test
 A full rehearsal on a local copy of the network, with keys made for the run and thrown away:
 
 ```
-anvil --fork-url https://sepolia-rollup.arbitrum.io/rpc --port 4640 --hardfork cancun
+anvil --fork-url https://sepolia-rollup.arbitrum.io/rpc --port 4640 --hardfork cancun --gas-limit 200000000
 npx tsx scripts/rehearse.ts
 ```
 
@@ -130,8 +195,29 @@ npx tsx scripts/live.ts
 
 It refuses any chain but Arbitrum Sepolia and any local node, writes each step to
 `deployments/arbitrum-sepolia.json` as it goes, and skips the steps already there when started again. A
-transaction that was sent but whose result was never recorded stops the next run with its hash, so no step is
-sent twice.
+transaction that was sent but whose result was never recorded stops the next run with its hash, so that step
+is not sent a second time.
+
+The relay, rehearsed on the same local copy (the Hedera side is the repository's own test double of a topic,
+so it needs no key):
+
+```
+npx tsx scripts/rehearse-relay.ts
+```
+
+The relay for real, on Hedera testnet and Arbitrum Sepolia, with the same variables as above. The owner's and
+the agent's keys sign on Hedera too, so the owner's address needs a little test HBAR:
+
+```
+npx tsx scripts/hedera-demo.ts accounts        # the agent's Hedera account, paid for by the owner
+npx tsx scripts/hedera-demo.ts topics          # a log for the demo, created by the agent
+npx tsx scripts/hedera-demo.ts first-leash     # the owner signs what the leash book holds
+npx tsx scripts/hedera-demo.ts propose --tier 2
+npx tsx scripts/relay.ts requests              # Hedera to the account
+npx tsx scripts/relay.ts approve <request id>  # the owner's step (or: cancel <request id>)
+npx tsx scripts/relay.ts decisions             # the account back to Hedera
+npx tsx scripts/relay.ts state
+```
 
 ## What is in this folder
 
@@ -142,7 +228,12 @@ sent twice.
 | `scripts/lib/book.ts` | The leash book's interface for the scripts |
 | `scripts/lib/flow.ts` | Every step: mint, deploy, allowlist, roles, and the actions |
 | `scripts/rehearse.ts`, `scripts/live.ts` | The rehearsal and the real run |
-| `deployments/` | The record of the real run |
+| `scripts/owner.ts` | The owner cancels a held request |
+| `scripts/lib/hedera-side.ts`, `scripts/hedera-demo.ts` | The Hedera side of the demo: accounts, a log of its own, the first leash, the test agent's requests |
+| `scripts/lib/relay.ts`, `scripts/relay.ts` | The relay: requests to the account, decisions back, and the state of both sides |
+| `scripts/rehearse-relay.ts` | The relay's rehearsal on a local copy |
+| `scripts/page-record.ts` | Writes the data file the website's page reads, from the records |
+| `deployments/` | The records of the real runs |
 
 Third-party code: the Bloxchain Protocol's contracts and SDK come from npm (`@bloxchain/contracts`,
 `@bloxchain/sdk`), with `viem`. None of their files is kept in this repository. Everything in this folder was
@@ -154,7 +245,9 @@ written for this project.
 - The hold is one day, the shortest the official `BasicAccount` allows. Stakeout's own challenge period on
   Hedera is four hours.
 - On the account, a request that nobody approves stays on hold. On Hedera, a request that nobody challenges
-  comes into force.
+  comes into force. The relay's demo bridges that with a long challenge period on its own topic (see above).
+- The relay is run by hand and trusted like the owner. It carries what happened; it proves nothing to either
+  chain. A message bridge between the two networks, or the protocol on Hedera, would remove it.
 - Only the agent's wallet can open a request. It can open as many as it likes; each one waits for the owner.
   If that wallet is lost, the owner first has to give the role to a new one.
 - The broadcaster submits the owner's signed approvals and set-up batches, so a broadcaster that stops working

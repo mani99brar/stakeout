@@ -149,6 +149,16 @@
       "gasUsed": 95899,
       "error": "NoPermission",
       "note": "The agent tried to approve its own held request. The account rejected the call."
+    },
+    "cancelled-7": {
+      "tx": "0xd1ee29d317c0d0b32f35d8b9d48b886fdbfbf75576456827367b2eb20acbff23",
+      "block": 335427335,
+      "at": "2026-12-06T06:56:55.000Z",
+      "status": "success",
+      "gasUsed": 138007,
+      "txId": "7",
+      "inner": "CANCELLED",
+      "note": "The owner cancelled the first run's request for $500: the leash had since been raised to $1,000 by a request that came from the Hedera topic, so this one was out of date."
     }
   },
   "factory": "0xd0B7fb73518a6F02A06213c909EcB9F410C48Da8",
