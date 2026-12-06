@@ -10,7 +10,10 @@ run into it, it says so.
 An agent that may tighten its own spending limits at once, and may only ask for looser ones or for its
 successor to take over. The governed account holds that rule: the agent's role can sign a `cut` and can
 request a `raise` or a `handover`; the owner cancels, approves after the hold, or approves early by signature;
-every other call is rejected. Fifteen transactions on Arbitrum Sepolia show each branch.
+every other call is rejected. The first run's fifteen transactions on Arbitrum Sepolia show each branch. The
+same day we added a relay that carries the agent's request from a Hedera test topic to the account and the
+decision back, and a court gate: a contract of ours that holds one narrow role on the account, lets an
+unchallenged request pass when its hold ends, and cancels a request a Kleros test court ruled against.
 
 ## What worked well
 
@@ -36,9 +39,10 @@ every other call is rejected. Fifteen transactions on Arbitrum Sepolia show each
 
 1. **The one-day minimum hold of `BasicAccount`.** The core only asks for a hold above zero; the one-day floor
    is in `account/BasicAccount.sol`. On a test network, in a weekend, that means the "approve after the hold"
-   branch cannot be shown as a real transaction, only the cancel and the signed early approval. An official
-   account with a short minimum on test networks (or a factory parameter that test networks accept) would let
-   builders show the whole flow.
+   branch cannot be shown as a real transaction, only the cancel and the signed early approval. It hit our
+   court gate hardest: its main path, "nobody challenged, so the request passes when the hold ends", could only
+   be rehearsed on a local copy with the clock moved. An official account with a short minimum on test
+   networks (or a factory parameter that test networks accept) would let builders show the whole flow.
 2. **A role-gated read is hard on a public page.** `getTransaction`, `getPendingTransactions`,
    `getFunctionSchema`, `getActiveRolePermissions` and the other views answer only a caller that holds a role
    (`NoPermission(0x0)` otherwise). All of that state is public anyway through events and storage. Our website
@@ -55,9 +59,11 @@ every other call is rejected. Fifteen transactions on Arbitrum Sepolia show each
    lives on another chain, so to open a request it has to send a transaction itself and hold gas on the
    account's network. A `SIGN_META_REQUEST` action would let a gasless or cross-chain agent ask.
 5. **Silence means no.** A held request that nobody approves stays on hold for ever. Our own rule is the
-   opposite: a request comes into force unless someone challenges it. To get that, a contract of ours has to
-   hold the approving role and let anyone trigger the approval after the hold. A registered option "runs by
-   itself after the hold unless cancelled" would cover the optimistic pattern without a helper contract.
+   opposite: a request comes into force unless someone challenges it. To get that, a contract of ours (the
+   court gate) holds the approving role and lets anyone trigger the approval after the hold. It worked with no
+   change to the account, because a role can be held by a contract, and that is a real strength. A registered
+   option "runs by itself after the hold unless cancelled" would cover the optimistic pattern without a helper
+   contract.
 6. **A mined transaction is not a successful one.** When the inner call fails, the outer transaction still
    succeeds and the record says `FAILED`. The README says so and `waitForTransactionAndAssertInner` exists,
    which is good. Two things follow that are worth a warning in the quick start: explorers show a green tick
@@ -73,7 +79,9 @@ every other call is rejected. Fifteen transactions on Arbitrum Sepolia show each
 8. **Grants on the built-in entry points cannot be taken back.** Their schemas have `isGrantRevocable: false`,
    so a role that was once granted `executeWithTimeLock` keeps it; only removing the wallet from the role undoes
    it. That is a sound default for the three system roles. For a custom role it makes trial and error
-   permanent, and it deserves a line in the role guide.
+   permanent, and it deserves a line in the role guide. We met it for real with the court gate's role: its
+   grants on `approveTimeLockExecution` and `cancelTimeLockExecution` stay on the account for good, and the
+   owner's undo is to take the gate's wallet out of the role.
 
 ## Small things in the SDK (2.0.2)
 
@@ -93,8 +101,13 @@ every other call is rejected. Fifteen transactions on Arbitrum Sepolia show each
 
 ## What we would build next with it
 
-- The agent's request arriving from its own chain: today a relay we run carries it. A trust-minimised message
-  bridge between the two networks, or the protocol on Hedera, would remove the relay.
-- A court as the reviewer: a small contract of ours holds the reviewing role, lets an unchallenged request pass
-  when its hold ends, and cancels a request the court ruled against. The account made that possible without
-  any change to it, because a role can be held by a contract.
+- The agent's request arriving from its own chain without us: today a relay we run carries it. A
+  trust-minimised message bridge between the two networks, or the protocol on Hedera, would remove the relay.
+- A court gate that binds the agent. Ours shows the idea and has gaps we list in
+  [governed/README.md](governed/README.md#limits): in the demo the agent's own wallet holds the court
+  contract's agent-side seat and its bond, the hold is the whole window for challenges, and the gate approves
+  even when the court cannot take a case. The next version gives that seat to a wallet the agent does not
+  control, refuses to approve while a challenge is impossible, and opens a fresh window after each ruling.
+- A per-target grant would help that gate: today a grant names a function, so the gate's role would also
+  cover any other target the owner later lists for the same function (read in the source; our account lists
+  one target).

@@ -341,11 +341,14 @@ for this project.
 - Only the agent's wallet can open a request. It can open as many as it likes. If that wallet is lost, the
   owner first has to give the role to a new one.
 - The court gate is a demo of the idea, with gaps a real one must close:
-  - The bond at the court is the agent's side's. Nobody can file a case while less than one case of bond is
-    free, and a request nobody can challenge passes after its hold. The agent's side could let the bond run
-    out, withdraw it with a day's notice, or file a weak case about its own request to occupy the court. A real
-    gate should refuse to approve while the court cannot take a case, and open a fresh window for challenges
-    after each ruling. Anyone can post bond for the agent's side, and the owner can cancel.
+  - **The court does not yet bind the agent.** In this demo the agent's own wallet holds the court contract's
+    agent-side seat and posts its bond. Nobody can file a case while less than one case of bond is free, and a
+    request nobody can challenge passes after its hold. So the agent's side could let the bond run out,
+    withdraw it with a day's notice, or file a weak case about its own request to occupy the court (it gets
+    its own bond and deposit back and pays only the court's fee). What still stops such a request is the
+    owner's cancel; anyone can also post bond for the agent's side. A real gate needs that seat held by a
+    wallet the agent does not control, must refuse to approve while the court cannot take a case, and must
+    open a fresh window for challenges after each ruling.
   - The hold is the whole window for challenges. Once a request has passed, a later ruling changes nothing.
     After a ruling that does not stop a request, or a court that refuses to rule, the request passes as soon as
     its hold has ended.

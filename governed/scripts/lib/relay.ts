@@ -468,7 +468,7 @@ export async function decisionsPass(ctx: Ctx, log: GovernanceSource, owner: Publ
 
     if (view.status === 'PENDING') {
       const release = new Date(Number(view.releaseTime) * 1000).toISOString();
-      say(`${c.proposalId}: on hold on the account (request ${c.account.txId}, the owner may approve after ${release} or sign an early approval); ${p.state} on the topic${p.state === 'waiting' ? ` until ${p.challengeEndsAt}` : ''}. Nothing published.`);
+      say(`${c.proposalId}: on hold on the account (request ${c.account.txId}; its hold ends ${release}, and until then the owner may cancel it or sign an early approval); ${p.state} on the topic${p.state === 'waiting' ? ` until ${p.challengeEndsAt}` : ''}. Nothing published.`);
       continue;
     }
     if (!TERMINAL.includes(view.status)) {

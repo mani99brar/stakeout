@@ -27,8 +27,14 @@ The website, as published at https://stakeout-rho.vercel.app, is in [site/](site
 [governed/](governed/README.md) puts the leash and the heir handover behind a governed account of the
 [Bloxchain Protocol](https://www.npmjs.com/package/@bloxchain/contracts): the protocol's official `BasicAccount`
 on Arbitrum Sepolia. The agent's wallet may cut its leash at once. It may only ask for a raise or for a
-handover; the request waits on hold, and the owner cancels it, approves it, or approves it early by signature.
-Every other call is rejected on-chain. Run on 6 December 2026 with test wallets; the live agent is unchanged.
+handover; the request waits on hold, where the owner can cancel it or approve it early by signature. Every
+other call is rejected on-chain. Run on 6 December 2026 with test wallets; the live agent is unchanged.
+
+Two more parts were added the same day. A relay carries a request from a Hedera test topic to the account and
+the decision back. A court gate, a small contract with one narrow role on the account, lets a held request
+pass when its hold ends unless somebody challenges it in Kleros's test court, and cancels it when the court
+rules to stop it. The owner still outranks the court, and the demo's gate has limits that
+[governed/README.md](governed/README.md#limits) lists.
 
 - Governed account [`0x098A081Cd305419CC5E87B2d213F4182FEe60b44`](https://sepolia.arbiscan.io/address/0x098A081Cd305419CC5E87B2d213F4182FEe60b44),
   leash book [`0xe7d22fbfbe0040823173e2c52ce82b06c9d05b88`](https://sepolia.arbiscan.io/address/0xe7d22fbfbe0040823173e2c52ce82b06c9d05b88).
@@ -37,6 +43,11 @@ Every other call is rejected on-chain. Run on 6 December 2026 with test wallets;
   and [the agent approving its own request](https://sepolia.arbiscan.io/tx/0x56c253043d1db0725967072e07ec708c704b3f179be89fdbfd009a8e9261c8a4).
 - Held for review: [a raise the owner cancelled](https://sepolia.arbiscan.io/tx/0x3df67469857bb802bbefea5b0d4d3f182ded4350dc91da68e6db922441db94ca)
   and [an heir the owner approved early](https://sepolia.arbiscan.io/tx/0x6f681eb9df292a778b431bb531183aee24e495a08d3c47ab8c30ea051a45bc43).
+- From Hedera: [the agent's request on its test topic](https://hashscan.io/testnet/transaction/1796540141.022961444),
+  [the same request on hold on the account](https://sepolia.arbiscan.io/tx/0x14a630feed62392b01d959b1403e68596e2a4fb60f9affc9255904b7ae095ddf),
+  and [the decision back on the topic](https://hashscan.io/testnet/transaction/1796540175.582953878).
+- In court: [a challenged request](https://v2-testnet.kleros.builders/#/cases/248/overview), and
+  [a settle the court gate refused while the case ran](https://sepolia.arbiscan.io/tx/0x0dc0f6eb940fbfe9fa3b3114c917745a8ada87b76a992f4cc8c921dae3cb9053).
 
 Set-up, architecture and every transaction: [governed/README.md](governed/README.md). What building on the
 protocol was like: [FEEDBACK.md](FEEDBACK.md).

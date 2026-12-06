@@ -109,15 +109,18 @@ if (existsSync(relayFile)) {
     const decision = { words: c.decision.status === 'COMPLETED' ? 'the approval' : c.decision.status === 'CANCELLED' ? 'the cancel' : 'the refused call', link: c.decision.url };
     const told = c.published && c.published.type !== 'none' ? { words: 'the decision on Hedera', link: c.published.url, at: iso(c.published.consensusAt), message: c.published.sequenceNumber } : null;
     const refs = [decision, onAccount, onHedera, ...(told ? [{ words: told.words, link: told.link }] : [])];
+    // Who decided: the court gate, when the deciding transaction is its recorded settle; else the owner.
+    const byGate = run.steps[`gateSettle${number}`]?.tx === c.decision.tx;
     if (c.decision.status === 'COMPLETED') {
-      entries.push({ at: c.decision.at, where: 'Arbitrum Sepolia', note: `Request ${number} was approved; the leash book went from ${usd(inBook)} to ${usd(total)}.`, link: c.decision.url });
+      const early = Date.parse(c.decision.at) < Date.parse(c.account.at) + run.holdSeconds * 1000;
+      const who = byGate ? 'Nobody stopped it: when its hold ended, the court gate approved it' : `The owner approved it${early ? ' early' : ''}`;
+      entries.push({ at: c.decision.at, where: 'Arbitrum Sepolia', note: `Request ${number} was approved by ${byGate ? 'the court gate after its hold' : 'the owner'}; the leash book went from ${usd(inBook)} to ${usd(total)}.`, link: c.decision.url });
       if (told) entries.push({ at: told.at, where: 'Hedera testnet', note: `The relay posted the decision on the topic (message ${told.message}). By the topic's own rules, ${usd(total)} is now in force there too.`, link: told.link });
       // Dated by the approval, the moment the leash changed, so the leash's history reads in order.
-      story.push({ at: c.decision.at, group: 'held', text: `${opening} It was approved, and the leash rose from ${usd(inBook)} to ${usd(total)}. The relay then told the topic.`, refs, leash: `A request from Hedera raised it to ${usd(total)}.` });
+      story.push({ at: c.decision.at, group: 'held', text: `${opening} ${who}, and the leash rose from ${usd(inBook)} to ${usd(total)}. The relay then told the topic.`, refs, leash: `A request from Hedera raised it to ${usd(total)}.` });
       inBook = total;
     } else {
-      const byGate = run.steps[`gateSettle${number}`]?.tx === c.decision.tx;
-      const how = c.decision.status === 'CANCELLED' ? (byGate ? 'was stopped by the court, and the court gate cancelled it' : 'was cancelled') : 'was approved, but the leash book refused it';
+      const how = c.decision.status === 'CANCELLED' ? (byGate ? 'was stopped by the court, and the court gate cancelled it' : 'was cancelled by the owner') : 'was approved, but the leash book refused it';
       entries.push({ at: c.decision.at, where: 'Arbitrum Sepolia', note: `Request ${number} ${how}; the leash stayed at ${usd(inBook)}.`, link: c.decision.url });
       if (told) entries.push({ at: told.at, where: 'Hedera testnet', note: `The relay posted that on the topic (message ${told.message}), so the request cannot come into force there by silence.`, link: told.link });
       story.push({ at: c.decision.at, group: 'held', text: `${opening} It ${how}. The relay then told the topic.`, refs, leash: `The agent asked for ${usd(total)}; that request ${how}.` });
