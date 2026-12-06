@@ -111,7 +111,7 @@ if (existsSync(relayFile)) {
         group: 'held',
         text: `${opening} Its state is read live at the top of this page.`,
         refs: [onAccount, onHedera],
-        leash: `The agent asked for ${usd(total)}; that request went on hold.`,
+        leash: `Request ${number} asked for ${usd(total)}; it went on hold.`,
         live: true,
       });
       continue;
@@ -131,13 +131,13 @@ if (existsSync(relayFile)) {
       entries.push({ at: c.decision.at, where: 'Arbitrum Sepolia', note: `Request ${number} was approved by ${byGate ? 'the court gate after its hold' : 'the owner'}; the leash book went from ${usd(inBook)} to ${usd(total)}.`, link: c.decision.url });
       if (told) entries.push({ at: told.at, where: 'Hedera testnet', note: `The relay posted the decision on the topic (message ${told.message}). By the topic's own rules, ${usd(total)} is now in force there too.`, link: told.link });
       // Dated by the approval, the moment the leash changed, so the leash's history reads in order.
-      story.push({ at: c.decision.at, group: 'held', text: `${opening} ${who}, and the leash rose from ${usd(inBook)} to ${usd(total)}. The relay then told the topic.`, refs, leash: `A request from Hedera raised it to ${usd(total)}.` });
+      story.push({ at: c.decision.at, group: 'held', text: `${opening} ${who}, and the leash rose from ${usd(inBook)} to ${usd(total)}. The relay then told the topic.`, refs, leash: `Request ${number}, from Hedera, raised it to ${usd(total)}.` });
       inBook = total;
     } else {
       const how = c.decision.status === 'CANCELLED' ? (byGate ? 'was stopped by the court, and the court gate cancelled it' : 'was cancelled by the owner') : 'was approved, but the leash book refused it';
       entries.push({ at: c.decision.at, where: 'Arbitrum Sepolia', note: `Request ${number} ${how}; the leash stayed at ${usd(inBook)}.`, link: c.decision.url });
       if (told) entries.push({ at: told.at, where: 'Hedera testnet', note: `The relay posted that on the topic (message ${told.message}), so the request cannot come into force there by silence.`, link: told.link });
-      story.push({ at: c.decision.at, group: 'held', text: `${opening} It ${how}. The relay then told the topic.`, refs, leash: `The agent asked for ${usd(total)}; that request ${how}.` });
+      story.push({ at: c.decision.at, group: 'held', text: `${opening} It ${how}. The relay then told the topic.`, refs, leash: `Request ${number} asked for ${usd(total)}; it ${how}.` });
     }
   }
 
