@@ -3,7 +3,7 @@
 // time. Every field is a button that opens the drawer (drawer.js) for its detail. No sentence is printed here
 // except the states "not started yet" and "could not be read".
 import { pageHref } from '../shared/pages.js';
-import { currentTrial, trialNow } from '../shared/data/heir.js';
+import { trialNow } from '../shared/data/heir.js';
 import { esc, usd, shortAgo, clock, WORD_TONE, laneOf, ENTRY_NAME, index, shortTitle, trialSpan, casesText } from './util.js';
 import { ribbonWindow } from './ribbon.js';
 
@@ -102,17 +102,25 @@ function strip(d) {
 }
 
 // ------------------------------------------------------------------ the heir on trial
-// One wide field under the strip, only while a trial of a new version is open or ended within the last day. While its
-// run is under way: the time left and a thin bar from its start to its end (main.js moves both on with the clock).
-// Otherwise: where it stands, in a few words. It opens the trial's sheet (drawer.js).
+// One wide field under the strip, only while the newest trial of a new version is active: its run under way, its
+// comparison still due, or its handover proposed and not yet decided or carried out (trialNow's `open`). Once it is
+// over (no handover, rejected, or the new version took the seat) the field is gone; the record's rows still open
+// that trial's sheet. While its run is under way: the time left and a thin bar from its start to its end (main.js
+// moves both on with the clock). Otherwise: where it stands, in a few words. It opens the trial's sheet (drawer.js).
 
-/** The trial field's HTML, or '' when the record holds no trial worth showing now. */
-export function trialField(d, nowMs = Date.now()) {
-  const H = d && d.heir;
-  if (!ok(H)) return '';
-  const t = currentTrial(H.trials, nowMs);
-  if (!t) return '';
+/** The newest trial on the record when it is active at `nowMs`, with where it stands; else null. */
+function activeTrial(H, nowMs) {
+  const t = ok(H) && H.trials[0];
+  if (!t) return null;
   const s = trialNow(t, nowMs);
+  return s.open ? { t, s } : null;
+}
+
+/** The trial field's HTML, or '' when no trial is active. */
+export function trialField(d, nowMs = Date.now()) {
+  const a = activeTrial(d && d.heir, nowMs);
+  if (!a) return '';
+  const { t, s } = a;
   const cases = casesText(t, s);
   let value;
   let pic = '';
@@ -134,11 +142,11 @@ export function trialField(d, nowMs = Date.now()) {
   </section>`;
 }
 
-/** What the trial field shows, as a key: when it changes with the clock alone, main.js draws the page again. */
+/** Where the newest trial stands, as a key: when it changes with the clock alone (a run ends, a comparison falls
+ *  due and passes), main.js draws the page again, so the field comes or goes. */
 export function trialSig(d, nowMs = Date.now()) {
   const H = d && d.heir;
-  if (!ok(H)) return '';
-  const t = currentTrial(H.trials, nowMs);
+  const t = ok(H) && H.trials[0];
   return t ? `${t.key}:${trialNow(t, nowMs).state}` : '';
 }
 
