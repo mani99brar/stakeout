@@ -1,0 +1,342 @@
+/* Agent, the control room: the console (the watch lamp and six instruments), the shared parts of every field, and the
+   drawer. Every colour, face and size comes from the shared tokens; nothing is under 17px. Gauges move only when the
+   record changes, and under reduced motion nothing moves at all. */
+
+.cr { padding-bottom: var(--space-8); }
+.cr-wrap { width: 100%; max-width: 1440px; margin-inline: auto; padding-inline: clamp(16px, 4vw, 64px); box-sizing: border-box; }
+.cr-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.cr ::selection { background: color-mix(in srgb, var(--mark) 28%, var(--bg)); color: var(--ink); }
+.cr button { font: inherit; color: inherit; }
+.cr [hidden] { display: none !important; }
+.cr :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.cr-q { color: var(--ink-2); font-weight: 400; }
+.cr-ok { color: var(--ok); }
+.cr-warn { color: var(--warn); }
+.cr-alarm { color: var(--alarm); }
+.cr-unread { color: var(--alarm); font-family: var(--font-text); font-weight: 400; font-size: var(--step-0); letter-spacing: 0; }
+.cr-state { margin: 0; color: var(--ink-2); }
+html { scrollbar-color: color-mix(in srgb, var(--ink-2) 55%, transparent) transparent; }
+
+/* Skeletons while a part is read: a calm grey bar, still under reduced motion. */
+.cr-skel { display: inline-block; width: 5.5em; max-width: 100%; height: 0.7em; vertical-align: middle; background: color-mix(in srgb, var(--ink) 10%, transparent); animation: cr-breathe 1.6s var(--ease-in-out) infinite alternate; }
+@keyframes cr-breathe { to { opacity: 0.45; } }
+
+/* ------------------------------------------------------------ the top row: which data, and the switch */
+.cr-top {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-6);
+  padding-top: var(--space-4); padding-bottom: var(--space-4); min-height: 76px; flex-wrap: wrap;
+}
+.cr-top .so-notice { max-width: none; margin: 0; color: var(--ink-2); font-size: var(--step--1); }
+.cr-top__end { display: flex; align-items: center; gap: var(--space-5); margin-left: auto; flex-wrap: wrap; }
+.cr-top__switch { max-width: 100%; }
+.cr-health { margin: 0 auto var(--space-4); color: var(--warn); font-size: var(--step--1); }
+
+/* A quiet text control: reading size, ink-2, underlined. 44px to touch. */
+.cr-quiet {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0; border: 0; background: none; cursor: pointer;
+  font-family: var(--font-text); font-size: var(--step--1); color: var(--ink-2);
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--ink-2) 45%, transparent);
+  text-decoration-thickness: 1px; text-underline-offset: 0.28em;
+  transition: color var(--dur-1) var(--ease-out);
+}
+
+/* ------------------------------------------------------------ the words' marks, the grades' swatches, the chevron */
+.cr-word { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-title); font-weight: 700; letter-spacing: 0.01em; white-space: nowrap; }
+.cr-sq { display: inline-block; width: 12px; height: 12px; flex: none; background: var(--ink-2); }
+.cr-sq[data-word="stay"] { background: var(--ok); }
+.cr-sq[data-word="partial"] { background: var(--warn); }
+.cr-sq[data-word="leave"] { background: var(--alarm); }
+.cr-sq[data-word="enter"] { background: var(--grade-b); }
+.cr-grade { display: inline-flex; align-items: center; font-family: var(--font-title); font-weight: 700; }
+.cr-sw { display: inline-block; width: 14px; height: 14px; margin-right: 8px; flex: none; background: var(--ink-2); }
+.cr-sw[data-grade="A"] { background: var(--grade-a); }
+.cr-sw[data-grade="B"] { background: var(--grade-b); }
+.cr-sw[data-grade="C"] { background: var(--grade-c); }
+.cr-sw[data-grade="D"] { background: var(--grade-d); }
+.cr-chev { width: 16px; height: 16px; flex: none; color: var(--ink-2); transition: transform var(--dur-2) var(--ease-out), color var(--dur-1) var(--ease-out); }
+
+/* "Last wrote": a square that breathes while the agent writes; still and grey once a test run has ended. */
+.cr-beat { position: relative; display: inline-block; width: 12px; height: 12px; flex: none; background: var(--ok); }
+.cr-beat::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--ok); animation: cr-ring 2.8s var(--ease-out) infinite; }
+.cr-beat[data-ended="yes"] { background: var(--ink-2); }
+.cr-beat[data-ended="yes"]::after { display: none; }
+@keyframes cr-ring { 0% { transform: scale(1); opacity: 0.7; } 70%, 100% { transform: scale(2.4); opacity: 0; } }
+
+/* ------------------------------------------------------------ the console */
+.cr-console {
+  display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 1px;
+  background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+}
+.cr-facepanel {
+  display: grid; align-content: start; justify-items: start; gap: var(--space-4);
+  padding: var(--space-5) var(--space-5) var(--space-5); background: var(--bg);
+}
+.cr-title { margin: 0; font-size: var(--step-3); line-height: 1.05; }
+.cr-face {
+  display: block; width: 100%; max-width: 220px; aspect-ratio: 1; padding: 18px; border: 0; background: var(--bg-2);
+  border-radius: var(--radius); cursor: pointer;
+  transition: background-color var(--dur-2) var(--ease-out);
+}
+.cr-face:focus-visible { outline-offset: 3px; }
+.cr-face .cr-pet { display: block; width: 100%; height: 100%; overflow: visible; }
+.cr-readouts { display: grid; gap: 0; width: 100%; margin: 0; }
+.cr-ro { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: var(--space-3); padding: 8px 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+.cr-ro:last-child { border-bottom: 0; }
+.cr-ro dt { color: var(--ink-2); font-size: var(--step--1); }
+.cr-ro dd { margin: 0; min-width: 0; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0 8px; justify-self: end; text-align: right; font-family: var(--font-title); font-weight: 700; font-size: var(--step-0); font-variant-numeric: tabular-nums; }
+
+/* The watch lamp, drawn from the mark's parts (face.js). Grey while reading or unread, coral once awake. */
+.cr-pet__frame rect { fill: var(--ink); }
+.cr-pet__lid { fill: var(--ink); transition: transform var(--dur-3) var(--ease-in-out); }
+.cr-pet__eye { transform-box: fill-box; transform-origin: 50% 50%; transition: transform var(--dur-2) var(--ease-out); }
+.cr-pet__eye > * { transition: fill var(--dur-2) var(--ease-out); }
+.cr-pet__eye--agent > * { fill: var(--ink-2); }
+.cr-pet__eye--heir > * { fill: color-mix(in srgb, var(--ink-2) 50%, transparent); }
+.cr-pet[data-mood="awake"] .cr-pet__eye--agent > *, .cr-pet[data-mood="asleep"] .cr-pet__eye--agent > * { fill: var(--mark); }
+.cr-pet[data-heir="yes"] .cr-pet__eye--heir > * { fill: var(--mark); }
+.cr-pet[data-mood="awake"] .cr-pet__eye--agent { animation: cr-blink 7s var(--ease-in-out) 1.2s infinite; }
+.cr-pet[data-mood="asleep"] .cr-pet__eye, .cr-pet[data-mood="waiting"] .cr-pet__eye { transform: scaleY(0.18); }
+.cr-pet[data-mood="unread"] .cr-pet__eye { transform-origin: 50% 100%; transform: scaleY(0.5); }
+.cr-pet[data-guarded="yes"] .cr-pet__lid { transform: translateY(3px); }
+@keyframes cr-blink { 0%, 93%, 100% { transform: scaleY(1); } 95.5% { transform: scaleY(0.12); } }
+
+/* The six instruments: one plain surface, parted by hairlines. Each is a button that opens its drawer. */
+.cr-insts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: minmax(300px, auto); gap: 1px; background: var(--line); }
+.cr-inst {
+  position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0;
+  margin: 0; padding: 18px 20px 18px; border: 0; background: var(--bg-2); text-align: left; cursor: pointer;
+  transition: background-color var(--dur-2) var(--ease-out);
+}
+.cr-inst:focus-visible { outline-offset: -3px; }
+.cr-inst__label { display: block; padding-right: 24px; font-size: var(--step--1); color: var(--ink-2); line-height: 1.3; }
+.cr-inst::after {
+  content: ""; position: absolute; top: 22px; right: 20px; width: 9px; height: 9px;
+  border-top: 2px solid var(--ink-2); border-right: 2px solid var(--ink-2); transform: rotate(45deg);
+  transition: transform var(--dur-2) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+}
+.cr-inst__value {
+  display: flex; align-items: center; gap: 10px; min-height: 38px; flex-wrap: wrap; row-gap: 0;
+  font-family: var(--font-title); font-weight: 700; font-size: 28px; line-height: 1.15; letter-spacing: var(--title-tracking);
+  font-variant-numeric: tabular-nums; color: var(--ink);
+}
+.cr-inst__value .cr-q { font-family: var(--font-text); font-size: var(--step-0); letter-spacing: 0; }
+.cr-inst__value .cr-word { font-size: 28px; }
+.cr-inst__value .cr-sq { width: 16px; height: 16px; }
+.cr-inst__sub { display: block; font-size: var(--step--1); color: var(--ink-2); line-height: 1.35; min-height: 1.35em; }
+.cr-inst__g { display: block; margin-top: auto; width: 100%; overflow: hidden; }
+.cr-inst__g svg { display: block; max-width: 100%; overflow: visible; }
+.cr-inst__x { display: block; margin-top: auto; }
+.cr-inst--dial .cr-inst__g { height: 150px; }
+.cr-inst--stop .cr-inst__g { height: 104px; }
+.cr-inst--beat .cr-inst__g { height: 96px; }
+.cr-inst--switch .cr-inst__g { height: 96px; }
+
+/* The drawn parts. Their text is 17px, in the reading face; their colours follow the theme. */
+.cr-inst svg text { font-family: var(--font-text); font-size: 17px; fill: var(--ink-2); }
+.cr-inst svg .g-lab--mono { font-family: var(--font-data); }
+.cr-inst svg .g-lab--alarm { fill: var(--alarm); }
+.cr-inst svg .g-lab--ink { fill: var(--ink); font-weight: 600; }
+.g-track { fill: none; stroke: color-mix(in srgb, var(--ink) 12%, transparent); stroke-width: 14; }
+.g-fill { fill: none; stroke: var(--accent); stroke-width: 14; transition: stroke-dasharray calc(var(--dur-3) * 2) var(--ease-out); }
+svg[data-over="yes"] .g-fill { stroke: var(--alarm); }
+.g-cap { stroke: var(--ink-2); stroke-width: 2; }
+.g-needle { transition: transform calc(var(--dur-3) * 2) var(--ease-out), opacity var(--dur-2) var(--ease-out); }
+.g-needle line { stroke: var(--ink); stroke-width: 3; stroke-linecap: square; }
+.g-needle circle { fill: var(--ink); }
+.is-still .g-fill, .is-still .g-needle { transition: none; }
+.g-axis { stroke: color-mix(in srgb, var(--ink) 22%, transparent); stroke-width: 2; }
+.g-room { fill: color-mix(in srgb, var(--ok) 30%, transparent); }
+.g-stopline { stroke: var(--alarm); stroke-width: 3; }
+.g-start { stroke: var(--ink-2); stroke-width: 2; stroke-dasharray: 4 3; }
+.g-mark path { fill: var(--ink); }
+.g-mark line { stroke: var(--ink); stroke-width: 2; }
+.is-settling .g-mark > * { animation: cr-drop var(--dur-3) var(--ease-out) both; }
+@keyframes cr-drop { from { transform: translateY(-8px); opacity: 0; } }
+.g-hour { stroke: var(--line); stroke-width: 2; }
+.g-spike { fill: none; stroke: var(--ink-2); stroke-width: 2; stroke-linejoin: miter; }
+.g-spike--new { stroke: var(--accent); stroke-width: 2.5; }
+
+/* Its newest call: the four words as lamps, the newest lit, each with its count on this record. */
+.cr-lamps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.cr-lamp {
+  display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 40px;
+  padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); font-size: var(--step--1);
+}
+.cr-lamp i { width: 12px; height: 12px; background: color-mix(in srgb, var(--ink-2) 40%, transparent); }
+.cr-lamp__w { font-family: var(--font-title); font-weight: 700; color: var(--ink-2); white-space: nowrap; overflow-wrap: normal; }
+.cr-lamp__n { font-family: var(--font-data); font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.cr-lamp[data-lit="yes"] { border-color: var(--ink); }
+.cr-lamp[data-lit="yes"] .cr-lamp__w, .cr-lamp[data-lit="yes"] .cr-lamp__n { color: var(--ink); }
+.cr-lamp[data-word="stay"][data-lit="yes"] i { background: var(--ok); }
+.cr-lamp[data-word="partial"][data-lit="yes"] i { background: var(--warn); }
+.cr-lamp[data-word="leave"][data-lit="yes"] i { background: var(--alarm); }
+.cr-lamp[data-word="enter"][data-lit="yes"] i { background: var(--grade-b); }
+
+/* Who decided: one bar per model the log names, and the plain rules; the count is printed at the end. */
+.cr-bars { display: grid; grid-template-columns: max-content minmax(40px, 1fr) max-content; align-items: center; gap: 8px 12px; font-size: var(--step--1); }
+.cr-bar { display: contents; }
+.cr-bar__name { color: var(--ink); font-family: var(--font-data); font-size: max(17px, calc(var(--step--1) * 0.94)); white-space: nowrap; }
+.cr-bar[data-rule="yes"] .cr-bar__name { font-family: var(--font-text); color: var(--ink-2); }
+.cr-bar__track { display: block; height: 10px; background: color-mix(in srgb, var(--ink) 12%, transparent); position: relative; }
+.cr-bar__track > i { position: absolute; inset: 0 auto 0 0; background: var(--ink); }
+.cr-bar[data-rule="yes"] .cr-bar__track > i { background: var(--ink-2); }
+.cr-bar__n { font-family: var(--font-title); font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+
+/* The exit-only switch: a lever under a hinged guard, "off" at one end and "on" at the other. On, the lever sits at
+   "on" in the warning colour. The same drawing is the instrument and the big switch in its bay. */
+.cr-switch { display: block; width: 240px; height: 96px; max-width: 100%; }
+.cr-bigswitch { display: block; width: 100%; height: auto; }
+.sw-plate { fill: var(--bg); stroke: var(--line); stroke-width: 2; }
+.sw-slot { fill: color-mix(in srgb, var(--ink) 14%, transparent); }
+.sw-lever rect { fill: var(--ink); }
+.sw-lever { transition: transform var(--dur-3) var(--ease-in-out); }
+.sw-guard path { fill: color-mix(in srgb, var(--ink) 4%, transparent); stroke: var(--ink-2); stroke-width: 2; stroke-dasharray: 5 4; }
+.sw-guard line { stroke: var(--ink-2); stroke-width: 4; }
+.cr-inst svg .sw-txt, .sw-txt { font-family: var(--font-data); font-size: 17px; fill: var(--ink-2); }
+svg[data-pos="off"] .sw-txt--off, [data-pos="off"] .sw-txt--off { fill: var(--ink); font-weight: 700; }
+svg[data-pos="on"] .sw-txt--on, [data-pos="on"] .sw-txt--on { fill: var(--warn); font-weight: 700; }
+svg[data-pos="on"] .sw-lever, [data-pos="on"] .sw-lever { transform: translateX(60px); }
+svg[data-pos="on"] .sw-lever rect, [data-pos="on"] .sw-lever rect { fill: var(--warn); }
+svg[data-pos="unknown"] .sw-lever, [data-pos="unknown"] .sw-lever { transform: translateX(30px); opacity: 0.35; }
+
+/* Hover, only where a pointer can hover. */
+@media (hover: hover) {
+  .cr-quiet:hover { color: var(--ink); text-decoration-color: currentColor; }
+  .cr-inst:hover { background: color-mix(in srgb, var(--ink) 5%, var(--bg-2)); }
+  .cr-inst:hover::after { transform: translateX(3px) rotate(45deg); border-color: var(--ink); }
+  .cr-face:hover { background: color-mix(in srgb, var(--ink) 6%, var(--bg-2)); }
+}
+.cr-inst:active, .cr-face:active { transform: scale(0.99); transition: transform var(--dur-1) var(--ease-out); }
+
+/* ------------------------------------------------------------ the console on narrower screens */
+/* Three instruments a row need about 300px each: below 1320px the lamp becomes a band over two columns. */
+@media (max-width: 1319px) {
+  .cr-console { grid-template-columns: minmax(0, 1fr); }
+  .cr-facepanel {
+    grid-template-columns: 168px minmax(0, 1fr); grid-template-areas: "face title" "face ro";
+    align-items: start; column-gap: var(--space-6); row-gap: var(--space-3);
+  }
+  .cr-title { grid-area: title; align-self: end; }
+  .cr-face { grid-area: face; max-width: none; }
+  .cr-readouts { grid-area: ro; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); column-gap: var(--space-5); }
+  .cr-readouts .cr-ro { grid-template-columns: minmax(0, 1fr); gap: 2px; border-bottom: 0; border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); padding-top: 10px; }
+  .cr-readouts .cr-ro dd { justify-self: start; justify-content: flex-start; text-align: left; }
+  .cr-insts { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(280px, auto); }
+}
+@media (max-width: 760px) {
+  .cr-facepanel { grid-template-columns: 104px minmax(0, 1fr); grid-template-areas: "title title" "face ro"; padding: var(--space-4); column-gap: var(--space-4); }
+  .cr-title { font-size: var(--step-2); }
+  .cr-face { padding: 12px; align-self: start; }
+  .cr-readouts { grid-template-columns: minmax(0, 1fr); }
+  .cr-readouts .cr-ro { padding: 6px 0; border-top: 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+  .cr-readouts .cr-ro:last-child { border-bottom: 0; }
+  .cr-insts { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; }
+  .cr-inst { padding: 16px 16px 18px; min-height: 0; }
+  .cr-inst::after { right: 16px; }
+  .cr-inst__x { margin-top: var(--space-2); }
+  .cr-inst__g { margin-top: var(--space-2); }
+}
+/* A narrow instrument stacks its four lamps. */
+.cr-inst { container: inst / inline-size; }
+@container inst (max-width: 280px) {
+  .cr-lamps { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ------------------------------------------------------------ buttons and the drawer */
+.cr-btn {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; min-height: 44px; padding: 0 16px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); cursor: pointer;
+  font-family: var(--font-text); font-size: var(--step--1); color: var(--ink);
+  transition: border-color var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
+}
+.cr-btn:active { transform: scale(0.98); }
+.cr-btn--solid { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.cr-drawer .cr-btn--solid { color: var(--accent-ink); }
+
+.cr-drawer {
+  position: fixed; inset: 0 0 0 auto; margin: 0; padding: 0; width: min(620px, 100vw); max-width: 100vw; height: 100dvh; max-height: 100dvh;
+  border: 0; border-left: 1px solid var(--line); background: var(--bg); color: var(--ink); box-shadow: var(--shadow);
+  display: flex; flex-direction: column; overflow: hidden; box-sizing: border-box;
+  transform: translateX(0); opacity: 1;
+  transition: transform var(--dur-3) var(--ease-out), opacity var(--dur-2) var(--ease-out), overlay var(--dur-3) allow-discrete, display var(--dur-3) allow-discrete;
+}
+.cr-drawer:not([open]) { display: none; transform: translateX(40px); opacity: 0; }
+@starting-style { .cr-drawer[open] { transform: translateX(40px); opacity: 0; } }
+.cr-drawer::backdrop { background: color-mix(in srgb, var(--ink) 28%, transparent); transition: background-color var(--dur-3) var(--ease-out), overlay var(--dur-3) allow-discrete, display var(--dur-3) allow-discrete; }
+@starting-style { .cr-drawer[open]::backdrop { background: transparent; } }
+.cr-drawer__head { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4) var(--space-6); border-bottom: 1px solid var(--line); }
+.cr-drawer__title { flex: 1; min-width: 0; margin: 0; font-size: var(--step-2); line-height: 1.15; overflow-wrap: anywhere; }
+.cr-drawer__title:focus { outline: none; }
+.cr-drawer__title:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.cr-drawer__body {
+  flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-5) var(--space-6) var(--space-7);
+  font-size: var(--step-0); line-height: var(--lh-body); scrollbar-color: color-mix(in srgb, var(--ink-2) 55%, transparent) transparent;
+}
+.cr-drawer__body > * + * { margin-top: var(--space-4); }
+.cr-drawer__body :where(p, li, dd, figcaption, blockquote) { overflow-wrap: anywhere; }
+:where(.cr-drawer__body) p { margin: 0; max-width: 62ch; }
+.cr-drawer__body h3, .cr-drawer__body h4 { margin: 0; font-size: var(--step-1); line-height: 1.2; }
+.cr-drawer__body h4 { font-size: var(--step-0); }
+.cr-dbig { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; font-family: var(--font-title); font-weight: 700; font-size: var(--step-3); line-height: 1.12; letter-spacing: var(--title-tracking); }
+.cr-dbig .cr-sq { width: 18px; height: 18px; }
+.cr-dbig .cr-sw { width: 22px; height: 22px; }
+.cr-dlead { font-size: var(--step-1); line-height: 1.45; }
+.cr-dquiet { color: var(--ink-2); }
+.cr-dnote { padding: 12px 16px; background: color-mix(in srgb, var(--warn) 13%, var(--bg)); border-radius: var(--radius); color: var(--ink); }
+.cr-dsec { padding-top: var(--space-4); border-top: 1px solid var(--line); }
+.cr-dsec > * + * { margin-top: var(--space-3); }
+.cr-dl { margin: 0; display: grid; }
+.cr-dl__row { display: grid; grid-template-columns: minmax(130px, 36%) minmax(0, 1fr); gap: var(--space-4); padding: 10px 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.cr-dl dt { color: var(--ink-2); }
+.cr-dl dd { margin: 0; min-width: 0; }
+.cr-dl dd > p + p { margin-top: var(--space-2); }
+.cr-dl--words dt { color: var(--ink); font-weight: 600; }
+.cr-dl--words dfn { font-style: normal; }
+.cr-ul { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; }
+.cr-ul li { min-width: 0; }
+.cr-ul li::marker { color: var(--ink-2); }
+.cr-ul--tight { gap: 4px; }
+.cr-ul dfn { font-style: normal; font-weight: 600; }
+.cr-quote { margin: 0; }
+.cr-quote blockquote { margin: 0; padding: 14px 18px; background: var(--bg-2); border-radius: var(--radius); }
+.cr-quote figcaption { margin-top: var(--space-2); color: var(--ink-2); }
+.cr-dgo, .cr-dhere {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--bg); cursor: pointer; font-family: var(--font-text); font-size: var(--step--1); color: var(--ink); text-decoration: none;
+}
+.cr-dlinks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+/* An id or a source standing on its own is a tap target: at least 44px tall. */
+li > .cr-out:only-child { display: inline-flex; align-items: center; min-height: 44px; }
+.cr-ro dd > .so-id, .cr-dlinks > .so-id, .cr-dl__row dd > .so-id { display: inline-flex; align-items: center; min-height: 44px; }
+.cr-dnav { display: flex; justify-content: space-between; gap: var(--space-3); }
+.cr-dpair, .cr-dpos { padding: 12px 16px; background: var(--bg-2); border-radius: var(--radius); }
+.cr-dpair > * + *, .cr-dpos > * + * { margin-top: var(--space-2); }
+.cr-steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); }
+.cr-steps > li { padding: 12px 16px; background: var(--bg); }
+.cr-steps > li > * + * { margin-top: 6px; }
+.cr-steps__t { color: var(--ink-2); font-family: var(--font-data); font-size: max(17px, var(--step--1)); }
+.cr-steps__title { font-weight: 600; }
+.cr-marks { list-style: none; padding: 0; }
+.cr-marks li { display: flex; align-items: center; gap: 12px; }
+@media (hover: hover) {
+  .cr-btn:hover, .cr-dgo:hover, .cr-dhere:hover { border-color: var(--ink); }
+}
+@media (max-width: 760px) {
+  .cr-drawer {
+    inset: auto 0 0 0; width: 100%; max-width: 100%; height: auto; max-height: 90dvh;
+    border-left: 0; border-top: 1px solid var(--line); border-radius: var(--radius) var(--radius) 0 0;
+  }
+  .cr-drawer:not([open]) { transform: translateY(48px); }
+  @starting-style { .cr-drawer[open] { transform: translateY(48px); opacity: 0; } }
+  .cr-drawer__head { padding: var(--space-3) var(--space-4); }
+  .cr-drawer__body { padding: var(--space-4) var(--space-4) var(--space-6); }
+  .cr-dl__row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+
+/* ------------------------------------------------------------ reduced motion: complete and still */
+@media (prefers-reduced-motion: reduce) {
+  .cr-skel, .cr-beat::after, .cr-pet__eye, .is-settling .g-mark > * { animation: none !important; }
+  .cr-drawer, .cr-drawer::backdrop, .g-fill, .g-needle, .sw-lever, .cr-pet__lid, .cr-pet__eye, .cr-inst, .cr-chev { transition: none !important; }
+  @starting-style { .cr-drawer[open] { transform: none; } }
+  .cr-inst:active, .cr-face:active { transform: none; }
+}

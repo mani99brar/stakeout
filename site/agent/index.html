@@ -11,389 +11,148 @@
   <link rel="icon" type="image/svg+xml" href="../shared/mark.svg">
   <script type="module" src="../shared/shell.js"></script>
   <title>stakeout · Agent</title>
-  <meta name="description" content="Eight questions about the Stakeout agent, each answered from its public record: what it may do with its money, what it never does, who can stop it, the court that watches it, everything it has done, and how it was tested.">
-  <link rel="stylesheet" href="agent.css">
-  <script type="module" src="agent.js"></script>
+  <meta name="description" content="The Stakeout agent read off its instruments, live from its public record on Hedera: how much of its leash it uses, how far it is from its loss stop, who holds the switch, the court behind it, everything it has done and how it was tested.">
+  <link rel="stylesheet" href="console.css">
+  <link rel="stylesheet" href="bays.css">
+  <script type="module" src="main.js"></script>
 </head>
 <body>
   <header data-site-bar></header>
 
-  <main class="ac" id="top">
-    <!-- The first screen: the eight questions, each with its short answer. -->
-    <section class="ac-top" aria-labelledby="ac-title">
-      <div class="ac-top__intro">
-        <h1 id="ac-title">Eight questions about the agent</h1>
-        <p class="ac-lede">Each answer comes first, in a sentence or two, then the public record that backs it. Pick the question you came with.</p>
+  <main class="cr" id="main">
+    <!-- Which record this is, and the network switch. -->
+    <div class="cr-top cr-wrap">
+      <p data-data-notice></p>
+      <div class="cr-top__end">
+        <button type="button" class="cr-quiet" data-retry hidden>Read the record again</button>
+        <div class="cr-top__switch" data-network-switch></div>
       </div>
-      <div class="ac-top__set">
-        <p data-data-notice></p>
-        <div data-network-switch></div>
-        <p class="ac-health" data-slot="health" hidden></p>
+    </div>
+    <p class="cr-health cr-wrap" data-health hidden></p>
+
+    <!-- The console: the lamp and six instruments. Each opens its drawer. -->
+    <div class="cr-wrap">
+    <section class="cr-console" id="top" aria-labelledby="cr-title" data-place="top">
+      <div class="cr-facepanel">
+        <h1 id="cr-title" class="cr-title">The Stakeout agent</h1>
+        <button type="button" class="cr-face" data-open="face" data-k="face" data-face aria-label="What its lamp shows"></button>
+        <dl class="cr-readouts" data-slot="readouts"></dl>
+      </div>
+      <div class="cr-insts">
+        <button type="button" class="cr-inst cr-inst--dial" data-open="placed" data-k="i-placed">
+          <span class="cr-inst__label">Leash used</span>
+          <span class="cr-inst__value" data-v></span>
+          <span class="cr-inst__g" data-g></span>
+          <span class="cr-inst__sub" data-s></span>
+        </button>
+        <button type="button" class="cr-inst cr-inst--stop" data-open="stopgauge" data-k="i-stop">
+          <span class="cr-inst__label">Before the loss stop</span>
+          <span class="cr-inst__value" data-v></span>
+          <span class="cr-inst__g" data-g></span>
+          <span class="cr-inst__sub" data-s></span>
+        </button>
+        <button type="button" class="cr-inst cr-inst--call" data-open="call" data-k="i-call">
+          <span class="cr-inst__label">Its newest call</span>
+          <span class="cr-inst__value" data-v></span>
+          <span class="cr-inst__sub" data-s></span>
+          <span class="cr-inst__x" data-x></span>
+        </button>
+        <button type="button" class="cr-inst cr-inst--beat" data-open="heartbeat" data-k="i-beat">
+          <span class="cr-inst__label">Last wrote to its log</span>
+          <span class="cr-inst__value" data-v></span>
+          <span class="cr-inst__g" data-g></span>
+          <span class="cr-inst__sub" data-s></span>
+        </button>
+        <button type="button" class="cr-inst cr-inst--decide" data-open="deciders" data-k="i-decide">
+          <span class="cr-inst__label">Who decided its calls</span>
+          <span class="cr-inst__value" data-v></span>
+          <span class="cr-inst__x" data-x></span>
+          <span class="cr-inst__sub" data-s></span>
+        </button>
+        <button type="button" class="cr-inst cr-inst--switch" data-open="switch" data-k="i-switch">
+          <span class="cr-inst__label">Exit-only switch</span>
+          <span class="cr-inst__value" data-v></span>
+          <span class="cr-inst__g" data-g></span>
+          <span class="cr-inst__sub" data-s></span>
+          <span class="cr-inst__sub" data-x></span>
+        </button>
       </div>
     </section>
+    </div>
 
-    <nav class="ac-index" aria-label="The eight questions">
-      <ol class="ac-index__list">
-        <li><a class="ac-ix" href="#who"><span class="ac-ix__q">Who is it, and where is its record?</span><span class="ac-ix__a" data-slot="ix-who">Reading its public record…</span></a></li>
-        <li><a class="ac-ix" href="#money"><span class="ac-ix__q">What can it do with the money?</span><span class="ac-ix__a" data-slot="ix-money">Reading its public record…</span></a></li>
-        <li><a class="ac-ix" href="#never"><span class="ac-ix__q">What can it never do?</span><span class="ac-ix__a">Move money before saying so in public, or act outside the limits its owner signed.</span></a></li>
-        <li><a class="ac-ix" href="#leave"><span class="ac-ix__q">What makes it leave?</span><span class="ac-ix__a">Fixed rules that need no model, its owner’s order, or its own judgement when a public record shows a threat to the money.</span></a></li>
-        <li><a class="ac-ix" href="#stop"><span class="ac-ix__q">Who can stop it, and how fast?</span><span class="ac-ix__a">Its owner, with one public order. The agent works in rounds, one every five minutes, and carries the order out at the next one.</span></a></li>
-        <li><a class="ac-ix" href="#court"><span class="ac-ix__q">What happens if it lies?</span><span class="ac-ix__a">Anyone can take it to a Kleros court. A ruling against it costs the money it put up as a bond, and a step down in the money it may manage.</span></a></li>
-        <li><a class="ac-ix" href="#history"><span class="ac-ix__q">What has it done so far?</span><span class="ac-ix__a" data-slot="ix-history">Reading its public record…</span></a></li>
-        <li><a class="ac-ix" href="#trials"><span class="ac-ix__q">How was it tested, and what did the tests not show?</span><span class="ac-ix__a" data-slot="ix-trials"></span></a></li>
-      </ol>
-    </nav>
+    <!-- The bays, in the order a newcomer asks: who it is, what it may do, how that grows, what it never does,
+         what makes it pull out, who stops it, what if it lies, who could replace it, what it did, how it was tested.
+         Each answers one of the page's addresses; their fields fill from the record and open the drawer. -->
+    <section class="cr-bay cr-wrap" id="who" aria-labelledby="who-h" data-place="who">
+      <h2 id="who-h" class="cr-bay__h">Who it is</h2>
+      <div class="cr-bay__body" data-slot="who"></div>
+    </section>
 
-    <!-- Phones and tablets: the question you are in, pinned at the bottom; a tap opens the eight to jump to. -->
-    <nav class="ac-jump" aria-label="Jump to a question" data-jump>
-      <button type="button" class="ac-jump__btn" aria-haspopup="dialog" aria-controls="ac-sheet" aria-expanded="false">
-        <span class="ac-jump__n" data-jump-n>1 of 8</span>
-        <span class="ac-jump__q" data-jump-q>Who is it?</span>
-        <span class="ac-jump__more"><span class="ac-jump__all">All questions</span></span>
-      </button>
-    </nav>
-    <dialog class="ac-sheet" id="ac-sheet" aria-labelledby="ac-sheet-title">
-      <div class="ac-sheet__head">
-        <h2 id="ac-sheet-title">The eight questions</h2>
-        <button type="button" class="ac-sheet__close" data-sheet-close>Close</button>
+    <section class="cr-bay cr-wrap" id="money" aria-labelledby="money-h" data-place="money">
+      <h2 id="money-h" class="cr-bay__h">What it may do with the money</h2>
+      <div class="cr-bay__body" data-slot="money"></div>
+    </section>
+
+    <section class="cr-bay cr-wrap" id="ladder" aria-labelledby="ladder-h" data-place="ladder">
+      <h2 id="ladder-h" class="cr-bay__h">How its leash grows</h2>
+      <div class="cr-bay__body" data-slot="ladder"></div>
+    </section>
+
+    <section class="cr-bay cr-wrap" id="never" aria-labelledby="never-h" data-place="never">
+      <h2 id="never-h" class="cr-bay__h">Locked for good</h2>
+      <div class="cr-bay__body" data-slot="never"></div>
+    </section>
+
+    <section class="cr-bay cr-wrap" id="leave" aria-labelledby="leave-h" data-place="leave">
+      <h2 id="leave-h" class="cr-bay__h">What makes it pull money out</h2>
+      <div class="cr-bay__body" data-slot="leave"></div>
+    </section>
+
+    <section class="cr-bay cr-wrap" id="stop" aria-labelledby="stop-h" data-place="stop">
+      <h2 id="stop-h" class="cr-bay__h">The switch its owner holds</h2>
+      <div class="cr-bay__body" data-slot="stop"></div>
+    </section>
+
+    <section class="cr-bay cr-wrap" id="court" aria-labelledby="court-h" data-place="court">
+      <h2 id="court-h" class="cr-bay__h">The second key: a court</h2>
+      <div class="cr-bay__body" data-slot="court"></div>
+    </section>
+
+    <section class="cr-bay cr-wrap" id="heir" aria-labelledby="heir-h" data-place="heir">
+      <h2 id="heir-h" class="cr-bay__h">The version that could replace it</h2>
+      <div class="cr-bay__body" data-slot="heir"></div>
+    </section>
+
+    <section class="cr-bay cr-wrap" id="history" aria-labelledby="history-h" data-place="history">
+      <div class="cr-bay__head">
+        <h2 id="history-h" class="cr-bay__h">Everything it has done</h2>
+        <div class="cr-bay__switch" data-network-switch></div>
       </div>
-      <ol class="ac-sheet__list">
-        <li><a href="#who"><span class="ac-sheet__n">1</span><span>Who is it, and where is its record?</span></a></li>
-        <li><a href="#money"><span class="ac-sheet__n">2</span><span>What can it do with the money?</span></a></li>
-        <li><a href="#never"><span class="ac-sheet__n">3</span><span>What can it never do?</span></a></li>
-        <li><a href="#leave"><span class="ac-sheet__n">4</span><span>What makes it leave?</span></a></li>
-        <li><a href="#stop"><span class="ac-sheet__n">5</span><span>Who can stop it, and how fast?</span></a></li>
-        <li><a href="#court"><span class="ac-sheet__n">6</span><span>What happens if it lies?</span></a></li>
-        <li><a href="#history"><span class="ac-sheet__n">7</span><span>What has it done so far?</span></a></li>
-        <li><a href="#trials"><span class="ac-sheet__n">8</span><span>How was it tested, and what did the tests not show?</span></a></li>
-      </ol>
-      <a class="ac-sheet__top" href="#top">Back to the top of the page</a>
+      <div class="cr-bay__body" data-slot="history"></div>
+    </section>
+
+    <!-- The last part is at least a screen tall, so a link to #trials can bring it to the top. -->
+    <div class="cr-end">
+    <section class="cr-bay cr-wrap" id="trials" aria-labelledby="trials-h" data-place="trials">
+      <h2 id="trials-h" class="cr-bay__h">How it was tested</h2>
+      <div class="cr-bay__body" data-slot="trials"></div>
+    </section>
+
+    <nav class="cr-next cr-wrap" aria-label="Where next" data-slot="next"></nav>
+    </div>
+
+    <!-- The drawer: one native dialog for every detail. From the right on a wide screen, from the bottom on a phone.
+         Esc or Close closes it and the focus goes back to what opened it. -->
+    <dialog class="cr-drawer" data-drawer aria-labelledby="cr-drawer-title">
+      <div class="cr-drawer__head">
+        <button type="button" class="cr-btn cr-drawer__back" data-drawer-back hidden>Back</button>
+        <h2 class="cr-drawer__title" id="cr-drawer-title" data-drawer-title tabindex="-1"></h2>
+        <button type="button" class="cr-btn" data-drawer-close>Close</button>
+      </div>
+      <div class="cr-drawer__body" data-drawer-body></div>
     </dialog>
 
-    <!-- 1 -->
-    <section class="ac-q" id="who" aria-labelledby="who-q" data-short="Who is it?">
-      <div class="ac-q__head">
-        <h2 id="who-q">Who is it, and where is its record?</h2>
-        <div class="ac-q__answer">
-          <p class="ac-answer" data-slot="who-answer">Reading its public record…</p>
-        </div>
-      </div>
-      <div class="ac-grid">
-        <article class="ac-card s7" data-fold="card-who-1">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">Three public logs</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-who-1-body" data-fold-for="card-who-1">Three public logs</button></h3>
-          <div class="ac-fold__body" id="card-who-1-body">
-          <p>Each one is a <span data-term="topic"></span>.</p>
-          <ul class="ac-rows">
-            <li><p><span data-term="calls topic">The calls topic</span>.</p><p class="ac-where" data-slot="topic-calls"></p></li>
-            <li><p><span data-term="books">Its books</span>. Only the agent can write to the topic that holds them.</p><p class="ac-where" data-slot="topic-books"></p></li>
-            <li><p><span data-term="governance topic">The governance topic</span>. The arbitrator is a neutral third party, explained under <a href="#stop">Who can stop it</a>.</p><p class="ac-where" data-slot="topic-governance"></p></li>
-          </ul>
-          </div>
-        </article>
-        <article class="ac-card s5" id="policy" data-fold="card-who-2">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">The written policy it follows</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-who-2-body" data-fold-for="card-who-2">The written policy it follows</button></h3>
-          <div class="ac-fold__body" id="card-who-2-body">
-          <p>Its rules are written in one document, its policy. Before the agent may put any money in, the owner puts the policy’s fingerprint on the governance topic: a short code worked out from the text (a sha256 hash), so anyone can check that the text is the same.</p>
-          <div class="ac-slot" data-slot="policy"></div>
-          <p>While that fingerprint is missing or differs from the text the agent runs under, nothing goes in, and taking money out still runs. Any edit to the text changes its fingerprint.</p>
-          </div>
-        </article>
-      </div>
-    </section>
-
-    <!-- 2 -->
-    <section class="ac-q" id="money" aria-labelledby="money-q" data-short="What can it do with money?">
-      <div class="ac-q__head">
-        <h2 id="money-q">What can it do with the money?</h2>
-        <div class="ac-q__answer">
-          <p class="ac-answer"><span data-slot="money-answer">Reading its public record…</span> For each place its money can sit, a model picks one of four words, and fixed code makes the move.</p>
-          <p class="ac-proof" data-slot="money-proof"></p>
-        </div>
-      </div>
-      <div class="ac-grid">
-        <article class="ac-card s7" data-fold="card-money-1">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">The limits in force</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-money-1-body" data-fold-for="card-money-1">The limits in force</button></h3>
-          <div class="ac-fold__body" id="card-money-1-body">
-          <p>One sentence for each limit. Together they are its <span data-term="leash"></span>.</p>
-          <div class="ac-slot" data-slot="leash"></div>
-          </div>
-        </article>
-        <article class="ac-card s5" data-fold="card-money-2">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">Where it may put money</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-money-2-body" data-fold-for="card-money-2">Where it may put money</button></h3>
-          <div class="ac-fold__body" id="card-money-2-body">
-          <p>Each place listed here is a <span data-term="venue"></span>.</p>
-          <p>Each venue has a <span data-term="grade"></span>.</p>
-          <div class="ac-slot" data-slot="venues"></div>
-          </div>
-        </article>
-        <article class="ac-card s6" data-fold="card-money-3">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">Four words for each venue</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-money-3-body" data-fold-for="card-money-3">Four words for each venue</button></h3>
-          <div class="ac-fold__body" id="card-money-3-body">
-          <p>For each venue the model answers with one of four words. That answer is its call, and the call goes on the public log before any money moves.</p>
-          <ul class="ac-rows ac-rows--words">
-            <li><p><span data-term="STAY"></span>.</p></li>
-            <li><p><span data-term="PARTIAL"></span>.</p></li>
-            <li><p><span data-term="LEAVE"></span>.</p></li>
-            <li><p><span data-term="RE-ENTER"></span>.</p></li>
-          </ul>
-          </div>
-        </article>
-        <article class="ac-card s6" data-fold="card-money-4">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">Models decide, code moves</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-money-4-body" data-fold-for="card-money-4">Models decide, code moves</button></h3>
-          <div class="ac-fold__body" id="card-money-4-body">
-          <p>The model only gives the word. Fixed code then sizes the move inside the limits and sends it. The model never sees a key and cannot name an amount or a destination, and money only ever comes back to the agent’s own account.</p>
-          <p>The model works in two steps. First a <span data-term="quick check"></span>. Then <span data-term="deep review">the deep review</span>. The deep review may look things up first, read-only, and every lookup is published with its call.</p>
-          <div class="ac-slot" data-slot="models"></div>
-          </div>
-        </article>
-      </div>
-    </section>
-
-    <!-- 3 -->
-    <section class="ac-q" id="never" aria-labelledby="never-q" data-short="What can it never do?">
-      <div class="ac-q__head">
-        <h2 id="never-q">What can it never do?</h2>
-        <div class="ac-q__answer">
-          <p class="ac-answer">It never moves money before saying so on the public log, and never acts outside its limits. The model cannot touch the money at all: it picks a word, and code does the rest.</p>
-          <p class="ac-proof">From its written policy, section 7. Its fingerprint is under <a href="#policy">Who is it</a>.</p>
-        </div>
-      </div>
-      <div class="ac-grid">
-        <article class="ac-card s7" data-fold="card-never-1">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">What it never does</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-never-1-body" data-fold-for="card-never-1">What it never does</button></h3>
-          <div class="ac-fold__body" id="card-never-1-body">
-          <ul class="ac-list">
-            <li>Move money before its call is on the public log. If the log is slow, an exit that is already due goes ahead, and the agent reports the late call itself.</li>
-            <li>Act outside the leash in force.</li>
-            <li>Put money in on a fixed rule. Only the model’s RE-ENTER puts money in.</li>
-            <li>Cite a fact without a public record, or call an exit made for price an exit made for safety.</li>
-            <li>Count a payment from the team’s own wallets as earnings, or leave a cost out of its books.</li>
-            <li>Leave its own thinking out of its costs. Each model call is booked as a cost at list price, marked as an estimate, though the owner’s plan pays for it.</li>
-            <li>Claim to stop what it cannot: a drain that completes in one transaction, a freeze that lands first, a network lockout, or a fall in a token’s price.</li>
-          </ul>
-          </div>
-        </article>
-        <article class="ac-card s5" data-fold="card-never-2">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">Words before money, in this run</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-never-2-body" data-fold-for="card-never-2">Words before money, in this run</button></h3>
-          <div class="ac-fold__body" id="card-never-2-body">
-          <p>Each move should come seconds after its call reached the log. Here each move sits beside its call, with both times, so you can check.</p>
-          <div class="ac-slot" data-slot="pairs"></div>
-          </div>
-        </article>
-      </div>
-    </section>
-
-    <!-- 4 -->
-    <section class="ac-q" id="leave" aria-labelledby="leave-q" data-short="What makes it leave?">
-      <div class="ac-q__head">
-        <h2 id="leave-q">What makes it leave?</h2>
-        <div class="ac-q__answer">
-          <p class="ac-answer">Fixed rules take money out whatever the model says, and the model leaves by itself when a public record shows something that can take or lock the money. Taking money out always runs, even when putting money in is blocked.</p>
-          <p class="ac-proof">From its written policy, sections 2 and 5, and the product’s rules for each round.</p>
-        </div>
-      </div>
-      <div class="ac-grid">
-        <article class="ac-card s6 ac-tall" data-fold="card-leave-1">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">Rules that need no model</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-leave-1-body" data-fold-for="card-leave-1">Rules that need no model</button></h3>
-          <div class="ac-fold__body" id="card-leave-1-body">
-          <p>They are checked first in every round. When one fires, the model is not asked, and the call names the rule.</p>
-          <ul class="ac-list">
-            <li><span data-term="loss stop">The loss stop</span>. <span data-slot="lossstop"></span></li>
-            <li>The price leaves a pool position’s range: it pulls out.</li>
-            <li>The leash no longer lists a venue, gives its grade nothing, or the venue’s safety score falls under the leash’s floor: it leaves. A grade slipped: the part above the lower grade’s cap comes out.</li>
-            <li>More is placed than a cap allows: the part above comes out, lowest grade first.</li>
-            <li>The owner orders <span data-term="exit-only"></span>.</li>
-          </ul>
-          </div>
-        </article>
-        <article class="ac-card s6" data-fold="card-leave-2">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">Records that make it leave</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-leave-2-body" data-fold-for="card-leave-2">Records that make it leave</button></h3>
-          <div class="ac-fold__body" id="card-leave-2-body">
-          <p>It says LEAVE when a public record shows something that can take or lock the money:</p>
-          <ul class="ac-list">
-            <li>a key used to freeze, wipe or mint a token it holds;</li>
-            <li>a contract upgraded or paused;</li>
-            <li>a drain under way in the venue or its tokens;</li>
-            <li>a dollar token trading more than 2% off its dollar.</li>
-          </ul>
-          <p>A finding like this also makes the venue’s grade D at once. When the model judges that a venue should only hold less, it says PARTIAL instead, and code sets the share.</p>
-          </div>
-        </article>
-        <article class="ac-card s6" data-fold="card-leave-3">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">Taking money out always runs</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-leave-3-body" data-fold-for="card-leave-3">Taking money out always runs</button></h3>
-          <div class="ac-fold__body" id="card-leave-3-body">
-          <ul class="ac-list">
-            <li>While the policy’s fingerprint on the log is missing or differs, nothing goes in, but every exit still runs.</li>
-            <li>While the agent cannot tell whether one of its sends went through, nothing goes in and nothing is sold, but it still leaves its positions.</li>
-            <li>A slow log never causes an exit by itself.</li>
-          </ul>
-          </div>
-        </article>
-        <article class="ac-card s12" data-fold="card-leave-4">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">Its exits in this run</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-leave-4-body" data-fold-for="card-leave-4">Its exits in this run</button></h3>
-          <div class="ac-fold__body" id="card-leave-4-body">
-          <div class="ac-slot" data-slot="exits"></div>
-          </div>
-        </article>
-      </div>
-    </section>
-
-    <!-- 5 -->
-    <section class="ac-q" id="stop" aria-labelledby="stop-q" data-short="Who can stop it?">
-      <div class="ac-q__head">
-        <h2 id="stop-q">Who can stop it, and how fast?</h2>
-        <div class="ac-q__answer">
-          <p class="ac-answer">Its owner, with one public order. At its next round, within five minutes, the agent takes its money out of every venue and puts nothing in until the owner allows it again.</p>
-          <p class="ac-proof"><span data-slot="trial-stop"></span> The order works because the agent’s own code reads it from the log, so the agent has to be running.</p>
-        </div>
-      </div>
-      <div class="ac-grid">
-        <article class="ac-card s7" data-fold="card-stop-1">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">Its owner</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-stop-1-body" data-fold-for="card-stop-1">Its owner</button></h3>
-          <div class="ac-fold__body" id="card-stop-1-body">
-          <p><span data-term="owner">The owner</span>.</p>
-          <ul class="ac-list">
-            <li>Signs the first leash, and can shorten it at any time: a shorter leash counts at once.</li>
-            <li>Orders exit-only whenever he wants; it holds until he allows the agent to put money in again.</li>
-            <li>Can let a request for a bigger leash through before its four hours end, even while an objection waits for a ruling. Every such early end is a labelled public message.</li>
-            <li>Puts the policy’s fingerprint on the log; without it nothing goes in.</li>
-            <li>Stopping the agent’s program takes no money out: placements stay where they are. The exit-only order is what takes it out.</li>
-          </ul>
-          </div>
-        </article>
-        <article class="ac-card s5" data-fold="card-stop-2">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">His orders on this record</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-stop-2-body" data-fold-for="card-stop-2">His orders on this record</button></h3>
-          <div class="ac-fold__body" id="card-stop-2-body">
-          <div class="ac-slot" data-slot="orders"></div>
-          </div>
-        </article>
-        <article class="ac-card s6" data-fold="card-stop-3">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">Anyone at all</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-stop-3-body" data-fold-for="card-stop-3">Anyone at all</button></h3>
-          <div class="ac-fold__body" id="card-stop-3-body">
-          <ul class="ac-list">
-            <li>Can read every call before its money moves, and lay each receipt beside its call.</li>
-            <li>Can object when the agent asks for a bigger leash, during the <span data-term="challenge period"></span>.</li>
-            <li>Can take a broken promise to a Kleros court, as the next question explains.</li>
-            <li>Cannot change its limits: nothing a stranger posts can change the leash.</li>
-          </ul>
-          </div>
-        </article>
-        <article class="ac-card s6" data-fold="card-stop-4">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">The arbitrator</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-stop-4-body" data-fold-for="card-stop-4">The arbitrator</button></h3>
-          <div class="ac-fold__body" id="card-stop-4-body">
-          <p>The arbitrator is the neutral third party. In the design it is a Kleros court, and its rulings reach the agent through one named account.</p>
-          <ul class="ac-list">
-            <li>Rules on a request someone objected to: upheld, the request comes into force; not upheld, it is rejected.</li>
-            <li>Carries a court’s ruling to the governance topic. Only a ruling that this account paid for counts.</li>
-          </ul>
-          <p data-slot="arbitrator-seat">Reading its public record…</p>
-          </div>
-        </article>
-      </div>
-    </section>
-
-    <!-- 6 -->
-    <section class="ac-q" id="court" aria-labelledby="court-q" data-short="What if it lies?">
-      <div class="ac-q__head">
-        <h2 id="court-q">What happens if it lies?</h2>
-        <div class="ac-q__answer">
-          <p class="ac-answer">Anyone can take it to a Kleros court, an online court whose jurors settle a question from public records. If they rule that it broke its promise, it loses its bond and drops one step in how much money it may manage.</p>
-          <p class="ac-proof"><span>The court part has not run on a live network yet.</span> <span data-slot="court-line"></span></p>
-        </div>
-      </div>
-      <div class="ac-grid">
-        <article class="ac-card s7" data-fold="card-court-1">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">How a case runs</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-court-1-body" data-fold-for="card-court-1">How a case runs</button></h3>
-          <div class="ac-fold__body" id="card-court-1-body">
-          <ol class="ac-steps">
-            <li>The agent asks in public for a bigger leash, with a promise anyone can check, such as: for 24 hours after this comes into force, my loss stop will not fire.</li>
-            <li>For four hours anyone may object, and the arbitrator then rules. If nobody objects, the request comes into force. The agent never acts on a request that is not in force.</li>
-            <li>Once the request is in force, someone who says its promise was broken can file a case with the court. They pay the court’s fee and a deposit; the agent’s side has already posted a bond in a small court contract.</li>
-            <li>Jurors drawn by the court read the public records and answer Kept, Broke, or Refuse to arbitrate. In the two weeks before 2 Dec 2026, cases in this court took 55 to 86 minutes.</li>
-            <li>The arbitrator’s account carries the ruling to the governance topic. Only a ruling that account paid for counts, so nobody else can bring one in.</li>
-            <li>The agent’s own code reads the ruling from the log and acts on it.</li>
-          </ol>
-          </div>
-        </article>
-        <article class="ac-card s5" data-fold="card-court-2">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">What a ruling costs it</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-court-2-body" data-fold-for="card-court-2">What a ruling costs it</button></h3>
-          <div class="ac-fold__body" id="card-court-2-body">
-          <ul class="ac-list">
-            <li>Broke: the bond goes to the challenger, and its leash drops one <span data-term="tier"></span>. On the lowest step it goes exit-only until the owner allows it again, which he does only after a public write-up.</li>
-            <li>Kept: the challenger’s deposit goes to the agent’s side.</li>
-            <li>Refuse to arbitrate: nothing moves, and the court’s fee is spent.</li>
-            <li>By the product’s defaults the bond is 0.002 ETH and the deposit 0.0005 ETH; the court’s fee was 0.00081 ETH when read on 4 Dec 2026. All of it is on a test network whose ETH is free.</li>
-          </ul>
-          </div>
-        </article>
-        <article class="ac-card s5" data-fold="card-court-3">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">What can be taken to it</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-court-3-body" data-fold-for="card-court-3">What can be taken to it</button></h3>
-          <div class="ac-fold__body" id="card-court-3-body">
-          <p>The policy names five questions a juror can settle from public records:</p>
-          <ul class="ac-list">
-            <li>Words before money: did its money move with no call on the log before it?</li>
-            <li>Words match money: did what it held contradict the call standing there?</li>
-            <li>True and linked: is a fact it cited false, or missing its public record?</li>
-            <li>Inside the leash: did it act outside the leash in force, or break a promise it made?</li>
-            <li>Clean books: did its books leave out a cost or count the team’s payment as earnings, did an account linked to it trade against its calls, or did its judgement change other than in public?</li>
-          </ul>
-          <p>As built, the court contract takes one of them: whether the agent kept the promise in a request for a bigger leash.</p>
-          </div>
-        </article>
-        <article class="ac-card s7" data-fold="card-court-4">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">What runs today, and what does not yet</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-court-4-body" data-fold-for="card-court-4">What runs today, and what does not yet</button></h3>
-          <div class="ac-fold__body" id="card-court-4-body">
-          <ul class="ac-list">
-            <li>Runs today: every call, move, book and limit goes on the public log, and the agent’s own code carries out the owner’s orders.<span data-slot="runs-exitonly"></span></li>
-            <li>The leash is kept by the agent’s own code, not by a contract: the money sits in the agent’s own account under one key.</li>
-            <li>Built, and tried only on a copy: the court contract, its bond, a filing and all three rulings, against a local copy of the court’s test network with the real court contracts. No case has been sent to a live network.</li>
-            <li>Not run live yet: a ruling that cuts the leash, a request for a bigger leash, and a drop of one step.</li>
-            <li>Next: a vault contract that holds the money, lets the agent use only the venues the leash allows, and takes the owner’s orders and the court’s rulings directly.</li>
-          </ul>
-          </div>
-        </article>
-        <article class="ac-card s12" data-slot-card="requests" hidden data-fold="card-court-5">
-          <h3 class="ac-fold__h"><span class="ac-fold__plain">Requests and rulings on this record</span><button type="button" class="ac-fold__btn ac-card__btn" aria-expanded="false" aria-controls="card-court-5-body" data-fold-for="card-court-5">Requests and rulings on this record</button></h3>
-          <div class="ac-fold__body" id="card-court-5-body">
-          <div class="ac-slot" data-slot="requests"></div>
-          </div>
-        </article>
-      </div>
-    </section>
-
-    <!-- 7 -->
-    <section class="ac-q" id="history" aria-labelledby="history-q" data-short="What has it done?">
-      <div class="ac-q__head">
-        <h2 id="history-q">What has it done so far?</h2>
-        <div class="ac-q__answer">
-          <p class="ac-answer"><span data-slot="history-answer">Reading its public record…</span></p>
-          <p class="ac-proof" data-slot="history-proof">Every step is below, oldest first, with a link to its record. Times are UTC, as the network recorded them.</p>
-        </div>
-      </div>
-      <div class="ac-set">
-        <p data-data-notice></p>
-        <div data-network-switch></div>
-      </div>
-      <div class="ac-slot" data-slot="history"></div>
-    </section>
-
-    <!-- 8 -->
-    <section class="ac-q" id="trials" aria-labelledby="trials-q" data-short="How was it tested?">
-      <div class="ac-q__head">
-        <h2 id="trials-q">How was it tested, and what did the tests not show?</h2>
-        <div class="ac-q__answer">
-          <p class="ac-answer" data-slot="trials-answer"></p>
-          <p class="ac-proof">Each trial gives its result first, then what it shows and what it does not.</p>
-        </div>
-      </div>
-      <div class="ac-slot ac-trials" data-slot="trials"></div>
-    </section>
-
-    <section class="ac-next" aria-label="Where next">
-      <a class="ac-next__link" data-page-link="live"><span class="ac-next__q">What does it hold right now?</span><span class="ac-next__a">Its money, its places and its newest calls, read from Hedera as you look, on the Live page.</span></a>
-      <a class="ac-next__link" data-page-link="how"><span class="ac-next__q">How does it work, start to finish?</span><span class="ac-next__a">The whole idea told as a story you scroll, with invented examples, in How it works.</span></a>
-    </section>
+    <p class="cr-sr" role="status" aria-live="polite" data-announce></p>
   </main>
 </body>
 </html>
