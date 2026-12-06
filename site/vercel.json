@@ -1,0 +1,10 @@
+{
+  "rewrites": [
+    { "source": "/x402-testnet", "destination": "https://gif-aquatic-sells-francis.trycloudflare.com/" },
+    { "source": "/x402-testnet/", "destination": "https://gif-aquatic-sells-francis.trycloudflare.com/" },
+    { "source": "/x402-testnet/:path*", "destination": "https://gif-aquatic-sells-francis.trycloudflare.com/:path*" },
+    { "source": "/x402", "destination": "https://pound-arrangement-applicants-recruitment.trycloudflare.com/" },
+    { "source": "/x402/", "destination": "https://pound-arrangement-applicants-recruitment.trycloudflare.com/" },
+    { "source": "/x402/:path*", "destination": "https://pound-arrangement-applicants-recruitment.trycloudflare.com/:path*" }
+  ]
+}

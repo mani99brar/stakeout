@@ -1,0 +1,302 @@
+/* Stakeout shared theme: the two site themes and the base rules every page uses.
+   Copied from the story page's tokens (version 2) and its Signal theme; nothing here is new except which theme is
+   the default. Themes: data-theme="signal" (white, the default) and data-theme="second-watch" (dark) on <html>.
+   Signal sits on :where(:root), which weighs nothing, so a missing or unknown data-theme shows Signal.
+   Every value is plain (a hex, a number, or CSS text with no var()), so scripts can read it.
+   The logo never changes: --mark is coral #FF4B32 in both themes. */
+
+/* ------------------------------------------------------------ type, space, motion (the same in both themes) */
+:root {
+  /* The wordmark's face, the same in every theme. The theme's own faces are --font-title, --font-text, --font-data. */
+  --font-mark: 'Space Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+
+  /* Type scale. Body is 18px; nothing on a page goes under 17px. */
+  --step--1: 17px;
+  --step-0: 18px;
+  --step-1: 21px;
+  --step-2: 26px;
+  --step-3: clamp(30px, 1.6vw + 22px, 40px);
+  --step-4: clamp(36px, 2.6vw + 24px, 60px);
+  --step-5: clamp(42px, 4.2vw + 24px, 88px);
+  --lh-body: 1.6;
+  --lh-snug: 1.35;
+  --lh-title: 1.08;
+  --measure: 66ch;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 72px;
+  --space-9: 112px;
+
+  /* Motion. Durations collapse under prefers-reduced-motion (below). */
+  --dur-1: 120ms;   /* press, hover */
+  --dur-2: 180ms;   /* popovers, menus */
+  --dur-3: 300ms;   /* larger UI changes; UI stays at or under this */
+  --dur-4: 900ms;   /* story and explanatory motion only */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);       /* entering, leaving, most UI */
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);   /* moving or morphing on screen */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0ms;
+    --dur-2: 0ms;
+    --dur-3: 0ms;
+    --dur-4: 0ms;
+  }
+}
+
+/* ------------------------------------------------------------ signal: white ground, black ink, coral only where the logo is */
+:where(:root),
+[data-theme="signal"] {
+  color-scheme: light;
+  --bg: #FFFFFF;
+  --bg-2: #F2F3F4;
+  --ink: #141414;
+  --ink-2: #5E6064;
+  --line: #BFC0C2;
+  --accent: #141414;
+  --accent-ink: #FFFFFF;
+  --accent-text: #141414;
+  --mark: #FF4B32;
+  --wordmark: #17191C;
+  --focus: #FF4B32;
+  --grade-a: #0A7A4B;
+  --grade-a-ink: #FFFFFF;
+  --grade-b: #1F5FBF;
+  --grade-b-ink: #FFFFFF;
+  --grade-c: #F2B21B;
+  --grade-c-ink: #1A1300;
+  --grade-d: #B0182F;
+  --grade-d-ink: #FFFFFF;
+  --ok: #0A7046;
+  --warn: #8A5A00;
+  --alarm: #B0182F;
+  --radius: 0px;
+  --shadow: 0 1px 2px #14141414, 0 10px 28px #1414140f;
+  --scene-bg: #F2F3F4;
+  --scene-fog: #F2F3F4;
+  --scene-key: #FFFFFF;
+  --scene-fill: #E4E6E8;
+  --scene-rim: #FFFFFF;
+  --scene-key-intensity: 2.1;
+  --scene-fill-intensity: 0.45;
+  --scene-rim-intensity: 0.5;
+  --scene-env-intensity: 0.4;
+  --scene-exposure: 1;
+  --mat-mark: #FF4B32;
+  --mat-ground: #EBECED;
+  --mat-metalness: 0;
+  --mat-roughness: 0.42;
+  --glow: #FF4B32;
+  --font-title: 'Hanken Grotesk', 'Helvetica Neue', Arial, ui-sans-serif, sans-serif;
+  --font-text: 'Public Sans', 'Helvetica Neue', Arial, ui-sans-serif, sans-serif;
+  --font-data: 'Reddit Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --title-weight: 700;
+  --title-tracking: -0.03em;
+  --title-case: none;
+  --title-lh: 1.04;
+  --title-scale: 1;
+  --text-weight: 400;
+  --data-tracking: 0em;
+  --data-scale: 1.06;
+  --line-width: 2px;
+  --cell-radius: 0;
+  --cell-gap: 0.34;
+  --texture: none;
+  --texture-size: auto;
+  --texture-opacity: 0;
+}
+
+/* ------------------------------------------------------------ second-watch: the dark theme, coral on charcoal */
+[data-theme="second-watch"] {
+  color-scheme: dark;
+  --bg: #17191C;
+  --bg-2: #1F2226;
+  --ink: #D9DDE1;
+  --ink-2: #929DA7;
+  --line: #31363C;
+  --accent: #FF4B32;
+  --accent-ink: #17191C;
+  --accent-text: #FF6A55;
+  --mark: #FF4B32;
+  --wordmark: #D9DDE1;
+  --focus: #FF6A55;
+  --grade-a: #5FCF9C;
+  --grade-a-ink: #0F1A14;
+  --grade-b: #8DB3E2;
+  --grade-b-ink: #111822;
+  --grade-c: #EDB54A;
+  --grade-c-ink: #1E1606;
+  --grade-d: #F26A7E;
+  --grade-d-ink: #1C0B0E;
+  --ok: #5FCF9C;
+  --warn: #EDB54A;
+  --alarm: #F7788A;
+  --radius: 6px;
+  --shadow: 0 1px 2px #00000066, 0 12px 32px #00000059;
+  --scene-bg: #17191C;
+  --scene-fog: #17191C;
+  --scene-key: #FFE6D2;
+  --scene-fill: #8FA3B8;
+  --scene-rim: #FF4B32;
+  --scene-key-intensity: 3.2;
+  --scene-fill-intensity: 0.55;
+  --scene-rim-intensity: 2.4;
+  --scene-env-intensity: 0.3;
+  --scene-exposure: 1;
+  --mat-mark: #FF4B32;
+  --mat-ground: #1E2125;
+  --mat-metalness: 0.12;
+  --mat-roughness: 0.52;
+  --glow: #FF4B32;
+  --font-title: 'Space Grotesk', 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-text: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-data: 'Space Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --title-weight: 700;
+  --title-tracking: -0.025em;
+  --title-case: none;
+  --title-lh: 1.08;
+  --title-scale: 1;
+  --text-weight: 400;
+  --data-tracking: 0em;
+  --data-scale: 1;
+  --line-width: 1px;
+  --cell-radius: 0.16;
+  --cell-gap: 0.14;
+  --texture: none;
+  --texture-size: auto;
+  --texture-opacity: 0;
+}
+
+/* ------------------------------------------------------------ base rules (they read the theme's type, shape and surface tokens) */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scrollbar-color: var(--line) var(--bg);
+}
+
+/* A themed island ([data-theme] on any element) carries its own ground, ink and text face. */
+[data-theme],
+:where(:root) {
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-weight: var(--text-weight);
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-text);
+  font-weight: var(--text-weight);
+  font-size: var(--step-0);
+  line-height: var(--lh-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  caret-color: var(--accent-text);
+}
+
+/* The page texture: a quiet layer behind everything, from --texture (none in the house themes).
+   It paints over the root's ground, so a page should not give <body> its own background. */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--texture);
+  background-size: var(--texture-size);
+  opacity: var(--texture-opacity);
+}
+
+/* Titles: the theme's title face and feel. .so-title gives any element the same voice. */
+h1, h2, h3, h4, .so-title {
+  font-family: var(--font-title);
+  font-weight: var(--title-weight);
+  line-height: var(--title-lh);
+  letter-spacing: var(--title-tracking);
+  text-transform: var(--title-case);
+  text-wrap: balance;
+}
+/* Sizes are multiplied by --title-scale and never go under 17px. */
+h1 { font-size: max(17px, calc(var(--step-5) * var(--title-scale))); }
+h2 { font-size: max(17px, calc(var(--step-3) * var(--title-scale))); }
+h3 { font-size: max(17px, calc(var(--step-2) * var(--title-scale))); }
+h4 { font-size: max(17px, calc(var(--step-1) * var(--title-scale))); }
+
+p, li { text-wrap: pretty; }
+small { font-size: var(--step--1); }
+
+a {
+  color: var(--accent-text);
+  text-decoration-thickness: var(--line-width);
+  text-underline-offset: 0.22em;
+}
+a:hover { text-decoration-thickness: calc(var(--line-width) + 1px); }
+
+code, kbd, samp, pre {
+  font-family: var(--font-data);
+  font-size: max(17px, calc(var(--step--1) * var(--data-scale)));
+  letter-spacing: var(--data-tracking);
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+/* The wordmark: always lowercase Space Mono Bold, -0.04em, in --wordmark. Never themed. */
+.so-wordmark {
+  font-family: var(--font-mark);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  text-transform: lowercase;
+  color: var(--wordmark);
+}
+
+/* Data: figures, ids, log lines. The theme's data face, even numerals, scaled by --data-scale, never under 17px. */
+.so-data {
+  font-family: var(--font-data);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--data-tracking);
+  font-size: max(17px, calc(var(--step--1) * var(--data-scale)));
+}
+
+/* The 16 by 16 cell grid. Put 256 empty <i> in a .so-board (row by row); give a cell .on to light it in --mark,
+   or set --cell on it to any colour. --cell-gap and --cell-radius are shares of one cell's side. */
+.so-board {
+  display: grid;
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+  aspect-ratio: 1;
+  --cell-off: color-mix(in srgb, var(--line) 72%, var(--bg));
+}
+.so-board > i {
+  position: relative;
+  display: block;
+  aspect-ratio: 1;
+}
+.so-board > i::before {
+  content: '';
+  position: absolute;
+  inset: calc(50% * var(--cell-gap) / (1 + var(--cell-gap)));
+  border-radius: calc(var(--cell-radius) * 100%);
+  background: var(--cell, var(--cell-off));
+}
+.so-board > i.on { --cell: var(--mark); }

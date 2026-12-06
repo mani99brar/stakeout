@@ -1,0 +1,494 @@
+/* Home: the mark is the map.
+   The 3D mark of How it works stands in the middle; each page is tied to its parts by a leader line; what the page
+   is says itself in one plain sentence on the left; the agent's state runs along the bottom.
+   Colours, type, space and motion come from the shared theme tokens; the shared top bar is not restyled here.
+   Phones: the mark's still picture, the sentence and the four pages as full-width rows on the first screen, then
+   the longer words and the agent's state. From 640px: the sentence beside the mark, the pages in two columns (on a
+   short screen the pages come before the longer words). Under 1180px every page row carries a key of the mark.
+   From 1180px: the map, filling the first screen without scrolling. */
+
+:root {
+  --pad-x: clamp(20px, 4.4vw, 64px);
+  /* The plate around the mark's 16 by 16 frame, as shares of the frame's side: room for the soft shadow on the left
+     and for the camera's gentle turn. The same numbers as STILL.margins in js/mark.js. */
+  --plate-t: 0.02;
+  --plate-r: 0.03;
+  --plate-b: 0.04;
+  --plate-l: 0.34;
+  --F: clamp(128px, 38vw, 190px);
+}
+
+body {
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  overflow-x: clip;
+}
+::selection { background: color-mix(in srgb, var(--mark) 28%, var(--bg)); color: var(--ink); }
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------ phone first: one column */
+.home {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+.stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-5) var(--pad-x) var(--space-7);
+}
+.mark { order: 0; }
+.intro { order: 1; }
+.pages { order: 2; }
+.leaders { display: none; }
+
+/* ------------------------------------------------------------ the sentence */
+.intro { position: relative; z-index: 3; }
+.intro__title {
+  margin: 0;
+  max-width: 22ch;
+  font-size: clamp(26px, 1.2vw + 21px, 30px);
+  line-height: 1.12;
+  color: var(--ink);
+}
+.intro__lead,
+.intro__words {
+  margin: var(--space-4) 0 0;
+  max-width: 44ch;
+  font-size: var(--step-0);
+  line-height: 1.55;
+  color: var(--ink);
+}
+.intro__words b { font-family: var(--font-data); font-weight: 700; letter-spacing: 0.02em; }
+/* Wide screens show the four words only where the left column has room for them above the Agent label (js/map.js). */
+[data-fit="tight"] .intro__words,
+[data-fit="grow"] .intro__words { display: none; }
+
+/* ------------------------------------------------------------ the mark: its frame, the plate for the shadow */
+.mark {
+  position: relative;
+  z-index: 0;
+  width: var(--F);
+  height: var(--F);
+  flex: none;
+}
+.mark__plate {
+  position: absolute;
+  left: calc(var(--plate-l) * -100%);
+  top: calc(var(--plate-t) * -100%);
+  width: calc((1 + var(--plate-l) + var(--plate-r)) * 100%);
+  height: calc((1 + var(--plate-t) + var(--plate-b)) * 100%);
+  pointer-events: none;
+  /* the shadow fades out to the left instead of stopping at the plate's edge */
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22%);
+  mask-image: linear-gradient(to right, transparent 0, #000 22%);
+}
+.mark__still,
+.mark__live {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.mark__still { display: none; }
+[data-theme="signal"] .mark__still[data-still="signal"],
+[data-theme="second-watch"] .mark__still[data-still="second-watch"] { display: block; }
+.mark__live { opacity: 0; transition: opacity var(--dur-3) var(--ease-out); }
+.mark:not([data-mode="live"]) .mark__live { visibility: hidden; }
+.mark[data-mode="live"] .mark__live { opacity: 1; }
+/* once the 3D frame is in, the still picture goes (it would show at the edges while the mark turns) */
+.mark[data-poster="gone"] .mark__still { display: none !important; }
+
+/* The parts as links: invisible shapes laid over the mark's faces by js/map.js. */
+.hits {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  width: 16px;
+  height: 16px;
+  overflow: visible;
+  transform-origin: 0 0;
+  visibility: hidden;
+}
+.hit { fill: transparent; cursor: pointer; outline: none; }
+
+/* ------------------------------------------------------------ the four pages */
+.pages { position: relative; z-index: 3; }
+.pages ul { list-style: none; margin: 0; padding: 0; }
+.pg a {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4) 0 var(--space-4);
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  text-decoration: none;
+  border-radius: 1px;
+}
+.pg:last-child a { border-bottom: 1px solid var(--line); }
+.pg__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  align-self: flex-start;
+  font-family: var(--font-title);
+  font-weight: var(--title-weight);
+  letter-spacing: var(--title-tracking);
+  font-size: clamp(24px, 0.7vw + 17px, 28px);
+  line-height: 1.15;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.16em;
+}
+.pg__line { margin-top: 6px; font-size: var(--step--1); line-height: 1.45; max-width: 42ch; }
+.arrow {
+  width: 0.6em;
+  height: 0.6em;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  transition: transform var(--dur-1) var(--ease-out);
+}
+/* Pointing lights a page; on a screen that cannot hover the same look only shows while a finger is down, so it
+   never sticks after a tap (see "phones and tablets" below). */
+@media (hover: hover) and (pointer: fine), (min-width: 1180px) {
+  .pg a:hover .pg__name,
+  .pg.is-on .pg__name { text-decoration-line: underline; }
+  .pg a:hover .arrow,
+  .pg.is-on .arrow { transform: translateX(4px); }
+}
+.pg a:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+/* The row's key of the mark: shown below 1180px only. */
+.pg__key { display: none; }
+
+/* ------------------------------------------------------------ the agent right now */
+.strip {
+  padding: var(--space-5) var(--pad-x) var(--space-6);
+  background: var(--bg-2);
+}
+.strip__head { display: flex; flex-direction: column; gap: var(--space-2); }
+.strip__links { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-6); order: 2; }
+.strip__out { display: contents; }
+.strip__out[hidden] { display: none; }
+.strip__go,
+.strip__outlink {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-weight: 600;
+  font-size: var(--step-0);
+  color: var(--accent-text);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+.strip__outlink .arrow { transform: rotate(-45deg); }
+@media (hover: hover) and (pointer: fine), (min-width: 1180px) {
+  .strip__go:hover .arrow { transform: translateX(4px); }
+}
+.strip__go:focus-visible,
+.strip__outlink:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 1px; }
+.strip__facts { display: grid; gap: var(--space-3); margin-top: var(--space-3); }
+.fact { margin: 0; font-size: var(--step-0); line-height: 1.5; color: var(--ink); max-width: 46ch; }
+.fact[hidden] { display: none; }
+.fact__word { font-family: var(--font-data); font-weight: 700; letter-spacing: 0.02em; }
+.fact time { font-variant-numeric: tabular-nums; }
+.fact a:not(.so-id) { color: var(--accent-text); }
+.fact a:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 1px; }
+[data-state="loading"] .fact { color: var(--ink-2); }
+
+/* ------------------------------------------------------------ from 640px: the sentence beside the mark */
+@media (min-width: 640px) and (max-width: 1179px) {
+  :root { --F: clamp(190px, 24vw, 260px); }
+  .stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--F);
+    column-gap: calc(var(--F) * 0.45);
+    row-gap: 0;
+    align-items: center;
+    padding-top: var(--space-7);
+  }
+  /* the sentence and the lead beside the mark (about its height), the pages, then the four words, as on a phone */
+  .intro { display: contents; }
+  .intro__title { grid-column: 1; grid-row: 1; align-self: end; }
+  .intro__lead { grid-column: 1; grid-row: 2; align-self: start; }
+  .mark { grid-column: 2; grid-row: 1 / 3; }
+  .pages { grid-column: 1 / -1; grid-row: 3; margin-top: var(--space-7); }
+  .intro__words { grid-column: 1 / -1; grid-row: 4; margin-top: var(--space-7); max-width: 62ch; }
+  .pages ul { display: grid; grid-template-columns: 1fr 1fr; column-gap: var(--space-6); }
+  .pg:nth-last-child(-n+2) a { border-bottom: 1px solid var(--line); }
+  .strip__head { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-6); }
+  .strip__facts { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-6); }
+}
+
+/* ------------------------------------------------------------ phones and tablets (under 1180px): made for the hand
+   Each page is one big row, the whole row the target, with a key of the mark that shows which parts stand for that
+   page (what the leader lines show on wide screens). A finger on a row gives the pointed-at look while it is down;
+   nothing waits for hover. On a touch screen the mark is a picture: its parts are too small to tap and the rows
+   carry the same links. */
+@media (max-width: 1179px) {
+  :root { --key: 40px; }
+  .pg a {
+    display: grid;
+    grid-template-columns: var(--key) minmax(0, 1fr);
+    column-gap: var(--space-4);
+    align-items: start;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--dur-1) var(--ease-out);
+  }
+  .pg__key {
+    display: block;
+    grid-row: 1 / span 2;
+    width: var(--key);
+    height: var(--key);
+    margin-top: 2px;
+    shape-rendering: crispEdges;
+  }
+  .pg__key path { fill-rule: evenodd; }
+  .pg__key .pg__part { fill: var(--mark); }
+  .pg__key .pg__rest { fill: color-mix(in srgb, var(--ink) 18%, var(--bg)); }
+  .pg__name, .pg__line { grid-column: 2; }
+  .pg__name { justify-self: start; }
+  .pg a:active .pg__name { text-decoration-line: underline; }
+  .pg a:active .arrow,
+  .strip__go:active .arrow { transform: translateX(4px); }
+  .strip__go, .strip__outlink { -webkit-tap-highlight-color: transparent; }
+
+  /* The strip says what it is: its heading shows (wide screens keep it for screen readers only). */
+  .strip > h2.sr {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0 0 var(--space-2);
+    overflow: visible;
+    clip: auto;
+    white-space: normal;
+    font-size: var(--step-1);
+    line-height: var(--lh-title);
+  }
+  /* Links in the sentences that leave the site carry the slanted arrow of the outside links. The arrow is the
+     padding of an inline box holding a word joiner, so it never wraps to a line of its own. */
+  .fact a[target="_blank"]::after {
+    content: "\2060";
+    padding-right: 0.78em;
+    background-color: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 9.5 9 3M4.5 2.75H9.25V7.5' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") right 0 center / 0.6em 0.6em no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 9.5 9 3M4.5 2.75H9.25V7.5' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") right 0 center / 0.6em 0.6em no-repeat;
+  }
+}
+@media (max-width: 1179px) and (hover: none), (max-width: 1179px) and (pointer: coarse) {
+  .hits { display: none; }
+  /* links inside the sentences: a larger area to hit (about 31px on a 29px line, so links on neighbouring lines
+     overlap by 2px at most) with the lines where they were */
+  .fact { line-height: 1.6; }
+  .fact a { padding: 5px 3px; margin: -5px -3px; }
+}
+
+/* A phone on its side (or any short screen under 1180px): the sentence beside a smaller mark, then the four pages
+   at once, then the longer words, so the first screen still says what this is and where to go. */
+@media (min-width: 640px) and (max-width: 1179px) and (max-height: 540px) {
+  :root { --F: clamp(96px, 26svh, 160px); }
+  .stage { row-gap: 0; padding-top: var(--space-4); }
+  .intro { display: contents; }
+  .intro__title { grid-column: 1; grid-row: 1; align-self: center; max-width: none; }
+  .mark { grid-column: 2; grid-row: 1; }
+  .pages { grid-row: 2; margin-top: var(--space-4); }
+  .pg a { padding-block: var(--space-3); }
+  .intro__lead { grid-column: 1 / -1; grid-row: 3; margin-top: var(--space-7); max-width: 62ch; }
+  .intro__words { grid-column: 1 / -1; grid-row: 4; margin-top: var(--space-4); }
+}
+
+/* ------------------------------------------------------------ phones (under 640px): a quick look first
+   The first screen holds the mark, the one sentence and the four pages as full-width rows; what the agent does, in
+   more words, follows them, then its state right now.
+   The mark, the gaps and the rows' padding follow the screen's height (svh: the height with the browser's bars
+   showing, so nothing changes while the page scrolls), and the fold never falls just under the last row, where the
+   first screen would look finished. Up to 754px tall all four page names show and the fold cuts the Agent row's
+   line (the mark grows with the height to keep it there, up to 170px); from 755 to 817 the rows tighten so the
+   start of the next paragraph shows under them; from 818 the rows have room and the next paragraph still shows.
+   Measured with a three-line heading and two-line page lines (360 to 430 wide). --band-c is 1000px from 755 to 817
+   and 0 elsewhere; it and the two edges knock the other bands' sizes out of max(). */
+@media (max-width: 639px) {
+  :root {
+    --from-755: clamp(0px, (100svh - 754px) * 1000, 1000px);
+    --under-818: clamp(0px, (818px - 100svh) * 1000, 1000px);
+    --band-c: min(var(--from-755), var(--under-818));
+    --F: clamp(84px, max(80svh - 433px - var(--from-755), 100svh - 660px - (1000px - var(--band-c)), 19svh - 30px - var(--under-818)), 170px);
+    --gap-y: max(14px, clamp(14px, 2.4svh, 24px) - var(--band-c));
+    --row-y: max(10px, clamp(10px, 1.6svh, 16px) - var(--band-c));
+    --top-y: max(6px, clamp(6px, 2svh - 6px, 16px) - var(--band-c));
+  }
+  .stage { gap: 0; padding: var(--top-y) var(--pad-x) var(--space-7); }
+  .intro { display: contents; }
+  .mark { order: 0; align-self: center; }
+  .intro__title { order: 1; margin-top: var(--gap-y); }
+  .pages { order: 2; margin: var(--gap-y) calc(-1 * var(--pad-x)) 0; }
+  .intro__lead { order: 3; margin-top: var(--space-6); }
+  .intro__words { order: 4; margin-top: var(--space-4); }
+  .hits { display: none; }
+  .pg a { padding: var(--row-y) var(--pad-x); border-radius: 0; }
+  .pg a:active { background-color: color-mix(in srgb, var(--ink) 6%, var(--bg)); }
+  .pg a:focus-visible { outline-offset: -4px; }
+  .pg__line { margin-top: 4px; }
+
+  /* The agent right now: the notice, its three sentences, then the way to Live across the whole width. */
+  .strip { display: flex; flex-direction: column; padding: var(--space-6) var(--pad-x); }
+  .strip__head { display: contents; }
+  .strip__facts { order: 1; margin-top: var(--space-4); gap: var(--space-4); }
+  /* While the sentences load, their space is held, so Open Live under them does not move when they arrive: as many
+     lines as the three sentences take at this width with the test run's data (other data can differ by a line). */
+  .strip__facts { --fact-lines: 7; --fact-lh: 1.5em; }
+  [data-state="loading"] .strip__facts { min-height: calc(var(--fact-lines) * var(--fact-lh) + 2 * var(--space-4)); }
+  .strip__links { order: 2; margin-top: var(--space-3); flex-direction: column; align-items: stretch; }
+  .strip__go,
+  .strip__outlink { display: flex; min-height: 52px; }
+}
+/* the held space: the line height in use on touch, and the lines the sentences take at each width (measured) */
+@media (max-width: 639px) and (hover: none), (max-width: 639px) and (pointer: coarse) { .strip__facts { --fact-lh: 1.6em; } }
+@media (max-width: 377px) { .strip__facts { --fact-lines: 8; } }
+@media (max-width: 343px) { .strip__facts { --fact-lines: 9; } }
+@media (min-width: 463px) and (max-width: 639px) { .strip__facts { --fact-lines: 6; } }
+@media (min-width: 490px) and (max-width: 639px) { .strip__facts { --fact-lines: 5; } }
+/* second-watch sets the sentences in its own faces, which wrap at other widths */
+@media (max-width: 388px) { [data-theme="second-watch"] .strip__facts { --fact-lines: 8; } }
+@media (max-width: 352px) { [data-theme="second-watch"] .strip__facts { --fact-lines: 9; } }
+@media (min-width: 463px) and (max-width: 467px) { [data-theme="second-watch"] .strip__facts { --fact-lines: 7; } }
+@media (min-width: 490px) and (max-width: 509px) { [data-theme="second-watch"] .strip__facts { --fact-lines: 6; } }
+
+/* ------------------------------------------------------------ wide: the mark is the map */
+@media (min-width: 1180px) {
+  :root {
+    --lab-w: clamp(264px, 21vw, 312px);
+    --run: clamp(48px, 4.4vw, 68px);
+    --left-min: 360px;
+    --strip-h: 168px;
+    --vpad: clamp(16px, 3.4svh, 40px);
+    /* One module: one cell of the mark's 16 by 16 grid, as large as the height and the width both allow. */
+    --u: clamp(18px, min(calc((100svh - var(--so-bar-h) - var(--strip-h) - 2 * var(--vpad)) / 16), calc((100vw - 2 * var(--pad-x) - var(--lab-w) - 2 * var(--run) - var(--left-min)) / 16)), 40px);
+    --F: calc(16 * var(--u));
+  }
+  .home {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    min-height: calc(100svh - var(--so-bar-h));
+  }
+  .stage {
+    align-self: center;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--F) var(--lab-w);
+    /* three even rows as tall as the mark; they never grow for their content, so the right-hand labels stay evenly
+       spaced (js/map.js drops the four words, then lets the rows grow, if the left column ever needs more room) */
+    grid-template-rows: repeat(3, minmax(0, 1fr));
+    column-gap: var(--run);
+    gap: 0 var(--run);
+    min-height: var(--F);
+    width: min(100% - 2 * var(--pad-x), 1600px);
+    height: var(--F);
+    margin: var(--vpad) auto;
+    padding: 0;
+  }
+  [data-fit="grow"] .stage { height: auto; grid-template-rows: repeat(3, 1fr); }
+  .pages, .pages ul { display: contents; }
+  .intro { grid-column: 1; grid-row: 1 / 3; align-self: start; }
+  .intro__title { font-size: clamp(26px, min(2.05vw, 3.6svh), 32px); max-width: 24ch; }
+  .intro__lead, .intro__words { margin-top: clamp(12px, 2svh, 20px); line-height: 1.5; max-width: 46ch; }
+  .mark { grid-column: 2; grid-row: 1 / 4; align-self: center; }
+  .pg { position: relative; z-index: 3; }
+  .pg a { padding: 14px 0 0; border: 0; }
+  .pg:last-child a { border: 0; }
+  .pg[data-pair="live"] { grid-column: 3; grid-row: 1; align-self: start; }
+  .pg[data-pair="shop"] { grid-column: 3; grid-row: 2; align-self: center; }
+  .pg[data-pair="how"] { grid-column: 3; grid-row: 3; align-self: end; }
+  .pg[data-pair="agent"] { grid-column: 1; grid-row: 3; align-self: end; }
+  .pg__line { margin-top: 4px; }
+
+  .leaders {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+  }
+  /* The leader lines: thin, quiet, and darker for the pair in use. */
+  .leaders .ld {
+    fill: none;
+    stroke: var(--ink-2);
+    stroke-width: 1.25;
+    stroke-linejoin: round;
+    transition: stroke var(--dur-2) var(--ease-out);
+  }
+  .leaders .dot {
+    fill: var(--bg);
+    stroke: var(--ink);
+    stroke-width: 1.5;
+    transition: fill var(--dur-2) var(--ease-out);
+  }
+  .leaders g { transition: opacity var(--dur-2) var(--ease-out); }
+  [data-active] .leaders g:not(.is-on) { opacity: 0.28; }
+  .leaders g.is-on .ld { stroke: var(--ink); stroke-width: 2; }
+  .leaders g.is-on .dot { fill: var(--ink); }
+
+  /* The one moment of motion on arrival: each line runs out from its parts and comes to rest over its label. */
+  .leaders.is-drawing .ld {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: so-draw var(--dur-4) var(--ease-out) forwards;
+    animation-delay: calc(var(--i) * 90ms);
+  }
+  .leaders.is-drawing .ld--tap { stroke-dasharray: none; stroke-dashoffset: 0; opacity: 0; animation: so-fade var(--dur-2) var(--ease-out) forwards; animation-delay: calc(var(--i) * 90ms); }
+  .leaders.is-drawing .dot {
+    opacity: 0;
+    animation: so-fade var(--dur-2) var(--ease-out) forwards;
+    animation-delay: calc(var(--i) * 90ms);
+  }
+
+  /* The strip: the notice and the link on the first row, the three facts under it, side by side. */
+  .strip { padding: 16px var(--pad-x) 20px; }
+  .strip__head { flex-direction: row; align-items: center; justify-content: space-between; gap: var(--space-6); }
+  .strip__head .so-notice { max-width: none; }
+  .strip__links { order: 0; flex: none; }
+  .strip__facts {
+    margin-top: 6px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: clamp(28px, 3.4vw, 64px);
+  }
+  .fact { max-width: none; }
+}
+
+/* ------------------------------------------------------------ arrival of the labels (only when the script runs) */
+@media (min-width: 1180px) {
+  .js:not(.is-ready) .pg { opacity: 0; transform: translateY(6px); }
+  .js .pg {
+    transition: opacity var(--dur-3) var(--ease-out), transform var(--dur-3) var(--ease-out);
+    transition-delay: calc(120ms + var(--i) * 70ms);
+  }
+  .js.is-settled .pg { transition-delay: 0ms; }
+}
+
+@keyframes so-draw { to { stroke-dashoffset: 0; } }
+@keyframes so-fade { to { opacity: 1; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .js .pg { transition: none; }
+  .leaders.is-drawing .ld,
+  .leaders.is-drawing .dot { animation: none; stroke-dashoffset: 0; opacity: 1; }
+  .arrow, .mark__live { transition: none; }
+}

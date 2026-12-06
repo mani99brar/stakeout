@@ -1,0 +1,541 @@
+/* Live, design B: "The strip and the drawer". A strip of fields, the pools as rows, the ribbon of the day, and one
+   drawer for every detail. Every colour, face and size comes from the shared tokens; nothing is under 17px. */
+
+.lb { padding-bottom: var(--space-8); }
+.lb-wrap { width: 100%; max-width: 1440px; margin-inline: auto; padding-inline: clamp(16px, 4vw, 64px); }
+.lb-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.lb ::selection { background: color-mix(in srgb, var(--mark) 28%, var(--bg)); color: var(--ink); }
+.lb button { font: inherit; color: inherit; }
+.lb [hidden] { display: none !important; }
+.lb-q { color: var(--ink-2); font-weight: 400; }
+
+/* ------------------------------------------------------------ the top row: which data, the words, the switch */
+.lb-top {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-6);
+  padding-top: var(--space-4); min-height: 76px; flex-wrap: wrap;
+}
+.lb-top .so-notice { max-width: none; color: var(--ink-2); font-size: var(--step--1); }
+.lb-top__end { display: flex; align-items: center; gap: var(--space-5); margin-left: auto; }
+.lb-top__switch { max-width: 100%; }
+
+/* A quiet text control: reading size, ink-2, underlined on hover. 44px to touch. */
+.lb-quiet {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0; border: 0; background: none; cursor: pointer;
+  font-family: var(--font-text); font-size: var(--step--1); color: var(--ink-2);
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--ink-2) 45%, transparent);
+  text-decoration-thickness: 1px; text-underline-offset: 0.28em;
+  transition: color var(--dur-1) var(--ease-out), text-decoration-color var(--dur-1) var(--ease-out);
+}
+.lb-quiet:hover { color: var(--ink); text-decoration-color: currentColor; }
+.lb :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ------------------------------------------------------------ fields (strip and leash) */
+.lb-f {
+  position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+  margin: 0; padding: 16px 20px 18px; border: 0; background: var(--bg-2); text-align: left; cursor: pointer;
+  min-width: 0; transition: background-color var(--dur-2) var(--ease-out);
+}
+.lb-f:hover { background: color-mix(in srgb, var(--ink) 5%, var(--bg-2)); }
+.lb-f:focus-visible { outline-offset: -3px; }
+.lb-f__label { display: block; padding-right: 24px; font-family: var(--font-text); font-size: var(--step--1); color: var(--ink-2); line-height: 1.3; }
+.lb-chev { width: 16px; height: 16px; flex: none; color: var(--ink-2); transition: transform var(--dur-2) var(--ease-out), color var(--dur-1) var(--ease-out); }
+.lb-f > .lb-chev { position: absolute; top: 19px; right: 18px; }
+.lb-f:hover .lb-chev, .lb-row:hover .lb-chev, .lb-li:hover .lb-chev { transform: translateX(3px); color: var(--ink); }
+.lb-f__value {
+  display: flex; align-items: center; gap: 10px; min-height: 38px; flex-wrap: wrap; row-gap: 0; white-space: nowrap;
+  font-family: var(--font-title); font-weight: 700; font-size: 28px; line-height: 1.1; letter-spacing: var(--title-tracking);
+  font-variant-numeric: tabular-nums; color: var(--ink);
+}
+.lb-f__value .lb-q { font-family: var(--font-text); font-size: var(--step-0); letter-spacing: 0; }
+.lb-f__value:empty { display: none; }
+.lb-f__pic { display: block; margin-top: auto; padding-top: 4px; }
+.lb-f__sub { display: block; font-family: var(--font-text); font-size: var(--step--1); color: var(--ink-2); line-height: 1.3; overflow-wrap: anywhere; }
+.lb-f[data-tone="warn"] .lb-f__value { color: var(--warn); }
+
+/* The strip: one plain surface, the fields parted by hairlines. */
+.lb-strip {
+  display: grid; grid-template-columns: 1.1fr 1fr 1.1fr 0.95fr 1.5fr 1.1fr; gap: 1px;
+  background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+}
+
+/* The pulse of "last heard": a calm ring while the agent is writing; still when its run has ended. */
+.lb-pulse { position: relative; width: 12px; height: 12px; flex: none; border-radius: 50%; background: var(--ok); }
+.lb-pulse::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--ok); animation: lb-ring 2.8s var(--ease-out) infinite; }
+.lb-pulse[data-ended="yes"] { background: var(--ink-2); }
+.lb-pulse[data-ended="yes"]::after, .lb-pulse[data-ended="wait"]::after { display: none; }
+.lb-pulse[data-ended="wait"] { background: none; border: 2px solid var(--ink-2); }
+@keyframes lb-ring { 0% { transform: scale(1); opacity: 0.7; } 70%, 100% { transform: scale(2.6); opacity: 0; } }
+
+/* The words' marks and the grades' swatches: small squares beside a printed word, never a chip. */
+.lb-word { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-title); font-weight: 700; letter-spacing: 0.01em; }
+.lb-sq { display: inline-block; width: 12px; height: 12px; flex: none; background: var(--ink-2); }
+.lb-sq[data-word="stay"] { background: var(--ok); }
+.lb-sq[data-word="partial"] { background: var(--warn); }
+.lb-sq[data-word="leave"] { background: var(--alarm); }
+.lb-sq[data-word="enter"] { background: var(--grade-b); }
+.lb-sw { display: inline-block; width: 14px; height: 14px; margin-right: 8px; flex: none; background: var(--ink-2); }
+.lb-sw[data-grade="A"] { background: var(--grade-a); }
+.lb-sw[data-grade="B"] { background: var(--grade-b); }
+.lb-sw[data-grade="C"] { background: var(--grade-c); }
+.lb-sw[data-grade="D"] { background: var(--grade-d); }
+
+/* Gauges and the book's two bars: the value is always printed beside them. */
+.lb-gauge { display: block; height: 8px; width: 100%; background: color-mix(in srgb, var(--ink) 12%, transparent); position: relative; overflow: hidden; }
+.lb-gauge > i { position: absolute; inset: 0 auto 0 0; background: var(--ink); }
+.lb-gauge--big { height: 12px; margin: var(--space-2) 0 var(--space-4); }
+.lb-bars { display: grid; gap: 8px; padding-top: 2px; }
+.lb-bars__row { display: grid; grid-template-columns: 58px 1fr auto; align-items: center; gap: 12px; font-size: var(--step--1); }
+.lb-bars__name { color: var(--ink-2); }
+.lb-bars__track { display: block; height: 14px; position: relative; }
+.lb-bars__track > i { position: absolute; inset: 0 auto 0 0; background: var(--ink); min-width: 2px; }
+.lb-bars__row--hold .lb-bars__track > i { background: color-mix(in srgb, var(--ink-2) 55%, transparent); }
+.lb-bars__v { font-family: var(--font-title); font-weight: 700; font-size: var(--step-1); font-variant-numeric: tabular-nums; min-width: 4.2ch; text-align: right; }
+.lb-bars__row--hold .lb-bars__v { color: var(--ink-2); }
+
+/* The range of a pool position: the band is the range, the line the price now. */
+.lb-range { position: relative; display: block; width: 100%; height: 18px; }
+.lb-range::before { content: ""; position: absolute; left: 0; right: 0; top: 8px; height: 2px; background: color-mix(in srgb, var(--ink) 18%, transparent); }
+.lb-range__band { position: absolute; top: 3px; height: 12px; background: color-mix(in srgb, var(--ok) 35%, transparent); }
+.lb-range__now { position: absolute; top: 0; width: 3px; height: 18px; margin-left: -1px; background: var(--ink); }
+.lb-range[data-in="no"] .lb-range__now { background: var(--alarm); }
+
+/* Skeletons while reading. */
+.lb-skel { display: inline-block; width: 5.5em; height: 0.7em; background: color-mix(in srgb, var(--ink) 10%, transparent); animation: lb-breathe 1.6s var(--ease-in-out) infinite alternate; }
+@keyframes lb-breathe { to { opacity: 0.45; } }
+
+/* ------------------------------------------------------------ section heads */
+.lb-head { display: flex; align-items: center; gap: var(--space-4); min-height: 44px; margin-bottom: var(--space-2); }
+.lb-head h2 { margin: 0; font-family: var(--font-title); font-weight: 700; font-size: var(--step-1); letter-spacing: var(--title-tracking); line-height: 1.2; }
+.lb-head__q { font-size: var(--step--1); color: var(--ink-2); }
+.lb-head__end { margin-left: auto; align-self: center; }
+
+/* ------------------------------------------------------------ the pools and the leash, side by side */
+.lb-mid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--space-5); margin-top: var(--space-5); align-items: stretch; }
+.lb-pools, .lb-leash { display: flex; flex-direction: column; min-width: 0; }
+.lb-thead, .lb-row { display: grid; grid-template-columns: minmax(120px, 1fr) 96px minmax(210px, 1.45fr) minmax(170px, 1.15fr) 16px; gap: var(--space-5); align-items: baseline; }
+.lb-row { align-items: center; }
+.lb-thead { min-height: 44px; padding: 0 20px 6px; font-size: var(--step--1); color: var(--ink-2); }
+.lb-thead h2 { margin: 0 0 0 -20px; font-family: var(--font-title); font-weight: 700; font-size: var(--step-1); letter-spacing: var(--title-tracking); line-height: 1.2; color: var(--ink); }
+.lb-thead--leash { display: block; padding-left: 20px; }
+.lb-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; flex: 1; align-content: stretch; }
+.lb-rows > li { display: flex; background: var(--bg-2); }
+.lb-row {
+  width: 100%; min-height: 56px; margin: 0; padding: 8px 20px; border: 0; background: var(--bg-2); text-align: left; cursor: pointer;
+  transition: background-color var(--dur-2) var(--ease-out);
+}
+.lb-row:hover { background: color-mix(in srgb, var(--ink) 5%, var(--bg-2)); }
+.lb-row:focus-visible { outline-offset: -3px; }
+.lb-row__name { font-family: var(--font-title); font-weight: 700; font-size: var(--step-1); letter-spacing: var(--title-tracking); overflow-wrap: anywhere; }
+.lb-row__grade { display: inline-flex; align-items: center; font-family: var(--font-title); font-weight: 700; font-size: var(--step-1); }
+.lb-row__placed { display: grid; grid-template-columns: minmax(70px, 120px) auto; align-items: center; gap: 14px; font-size: var(--step-0); font-variant-numeric: tabular-nums; }
+.lb-row__placed > .lb-row__note { grid-column: 1 / -1; white-space: nowrap; }
+.lb-row__call { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: var(--step-0); }
+.lb-row__call .lb-word { font-size: var(--step-0); }
+.lb-row--note { display: flex; justify-content: space-between; font-size: var(--step-0); }
+.lb-row--skel { padding: 22px; }
+
+.lb-leash__fields { display: grid; grid-auto-rows: 1fr; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; flex: 1; }
+.lb-leash .lb-f { flex-direction: row; align-items: center; justify-content: space-between; padding: 8px 48px 8px 20px; gap: var(--space-4); }
+.lb-leash .lb-f > .lb-chev { top: 50%; margin-top: -8px; }
+.lb-leash .lb-f__label { padding-right: 0; }
+.lb-leash .lb-f__value { font-size: 24px; min-height: 0; }
+
+/* ------------------------------------------------------------ the ribbon of the day */
+.lb-day { margin-top: var(--space-5); }
+.lb-ribbon { position: relative; background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); min-height: 120px; }
+.lb-ribbon--skel { display: grid; place-items: center; }
+.lb-rb { position: relative; padding: 0; }
+.lb-rb__lane { position: absolute; left: 22px; display: flex; align-items: flex-end; padding-bottom: 8px; font-size: var(--step--1); color: var(--ink-2); line-height: 1; }
+.lb-rb__lane--axis { align-items: flex-start; padding: 0; }
+.lb-rb__sep { position: absolute; left: 0; right: 0; height: 1px; background: color-mix(in srgb, var(--line) 55%, transparent); }
+.lb-rb__grid { position: absolute; top: 0; width: 1px; background: color-mix(in srgb, var(--line) 70%, transparent); }
+.lb-rb__axis { position: absolute; left: 0; right: 0; height: 1px; background: var(--line); }
+.lb-rb__tick { position: absolute; transform: translateX(-50%); font-family: var(--font-data); font-size: var(--step--1); color: var(--ink-2); font-variant-numeric: tabular-nums; line-height: 1.2; white-space: nowrap; }
+.lb-rb__book { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.lb-rb__book path { fill: none; stroke: var(--ink); stroke-width: 2.5; stroke-linejoin: round; }
+.lb-rb__val { position: absolute; font-family: var(--font-data); font-weight: 600; font-size: 18px; color: var(--ink); white-space: nowrap; line-height: 1.4; }
+.lb-rb__val--first { color: var(--ink-2); font-weight: 400; }
+
+/* A call: a flag on a stem, its word at the top, its foot on the lane's line. Only the word is the button. */
+.lb-rb__stem { position: absolute; width: 2px; pointer-events: none; background: color-mix(in srgb, var(--ink) 55%, transparent); }
+.lb-rb__stem::after { content: ""; position: absolute; left: -4px; bottom: -5px; width: 10px; height: 10px; border-radius: 50%; background: var(--ink); }
+.lb-rb__flag { position: absolute; display: block; margin: 0; padding: 0; border: 0; background: none; cursor: pointer; text-align: left; }
+.lb-rb__flag.is-flip { transform: translateX(-100%); }
+.lb-rb__word { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px 0 6px; font-family: var(--font-title); font-weight: 700; font-size: 18px; letter-spacing: 0.01em; white-space: nowrap; background: var(--bg-2); }
+.lb-rb__more { font-family: var(--font-text); font-weight: 400; color: var(--ink-2); }
+.lb-rb__flag:hover .lb-rb__word { background: color-mix(in srgb, var(--ink) 8%, var(--bg-2)); }
+
+/* Every other entry: a mark in its lane. */
+.lb-rb__mk { position: absolute; width: 30px; height: 30px; margin: -15px 0 0 -15px; padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; border-radius: 50%; }
+.lb-rb__mk:hover { background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.lb-mark { display: inline-block; width: 12px; height: 12px; flex: none; }
+.lb-mark[data-lane="calls"] { background: var(--ink); }
+.lb-mark[data-lane="moves"] { width: 11px; height: 11px; background: var(--ink); transform: rotate(45deg); }
+.lb-mark[data-lane="books"] { width: 11px; height: 11px; border-radius: 50%; background: var(--bg-2); border: 2.5px solid var(--ink); }
+.lb-mark[data-lane="owner"] { border: 2.5px solid var(--ink); background: var(--bg-2); }
+.lb-mark[data-lane="trial"] { width: 13px; height: 13px; border-radius: 50%; border: 2.5px solid var(--ink-2); background: var(--bg-2); }
+.lb-mark[data-lane="grades"], .lb-mark[data-lane="other"] { width: 9px; height: 9px; background: var(--ink-2); }
+.lb-mark.is-many { outline: 2px solid var(--ink); outline-offset: 2px; }
+.lb-rb__mk.is-new .lb-mark, .lb-rb__stem.is-new::after { animation: lb-new 1.8s var(--ease-out) 3; }
+@keyframes lb-new { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--mark) 70%, transparent); } 100% { box-shadow: 0 0 0 12px color-mix(in srgb, var(--mark) 0%, transparent); } }
+
+/* ------------------------------------------------------------ the list, newest first */
+.lb-hist { margin-top: var(--space-7); }
+.lb-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.lb-list > li { background: var(--bg-2); transition: background-color var(--dur-3) var(--ease-out); }
+.lb-li { display: grid; grid-template-columns: 150px 120px minmax(0, 1fr) 16px; gap: var(--space-5); align-items: center; width: 100%; min-height: 54px; margin: 0; padding: 8px 22px; border: 0; background: none; text-align: left; cursor: pointer; }
+.lb-li:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.lb-li:focus-visible { outline-offset: -3px; }
+.lb-li__time { font-family: var(--font-data); font-size: var(--step--1); color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lb-li__kind { display: inline-flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: var(--step--1); }
+.lb-li__what { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: var(--step-0); min-width: 0; overflow-wrap: anywhere; }
+.lb-list > li.is-new { background: color-mix(in srgb, var(--mark) 10%, var(--bg-2)); }
+
+/* ------------------------------------------------------------ states: not started, could not be read */
+.lb-state { color: var(--ink-2); padding: var(--space-5) 22px; margin: 0; }
+.lb-state-card {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: var(--space-7); align-items: stretch;
+  min-height: calc(100svh - var(--so-bar-h) - 76px - 132px - var(--space-5) - var(--space-5));
+  margin-top: var(--space-5); padding: var(--space-7) var(--space-6); background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.lb-state-card__words { align-self: center; }
+.lb-ghost { position: relative; display: grid; grid-template-rows: repeat(4, 1fr) 0; border: 1px dashed var(--line); border-radius: var(--radius); }
+.lb-ghost__lane { display: flex; align-items: flex-end; padding: 0 0 10px 20px; color: var(--ink-2); font-size: var(--step--1); border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.lb-ghost__axis { display: none; }
+.lb-state-card h2 { margin: 0 0 var(--space-3); font-family: var(--font-title); font-size: var(--step-3); letter-spacing: var(--title-tracking); line-height: var(--title-lh); max-width: 22ch; }
+.lb-state-card p { margin: 0; color: var(--ink-2); font-size: var(--step-0); }
+.lb-state-card__do { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-5); margin-top: var(--space-5); }
+.lb-page--state .lb-f { cursor: pointer; }
+.lb-btn {
+  display: inline-flex; align-items: center; min-height: 48px; padding: 0 22px; border: 0; border-radius: var(--radius); cursor: pointer;
+  background: var(--accent); color: var(--accent-ink); font-family: var(--font-text); font-weight: 600; font-size: var(--step-0);
+  transition: transform var(--dur-1) var(--ease-out);
+}
+.lb .lb-btn { color: var(--accent-ink); }
+.lb-btn:active { transform: scale(0.98); }
+
+/* ------------------------------------------------------------ the drawer */
+.lb-drawer {
+  position: fixed; inset: 0 0 0 auto; margin: 0; padding: 0; width: min(620px, 100vw); max-width: 100vw; height: 100dvh; max-height: 100dvh;
+  border: 0; border-left: 1px solid var(--line); background: var(--bg); color: var(--ink); box-shadow: var(--shadow);
+  display: flex; flex-direction: column; overflow: hidden;
+  transform: translateX(0); opacity: 1;
+  transition: transform var(--dur-3) var(--ease-out), opacity var(--dur-2) var(--ease-out), overlay var(--dur-3) allow-discrete, display var(--dur-3) allow-discrete;
+}
+.lb-drawer:not([open]) { display: none; transform: translateX(40px); opacity: 0; }
+@starting-style { .lb-drawer[open] { transform: translateX(40px); opacity: 0; } }
+.lb-drawer::backdrop { background: color-mix(in srgb, var(--ink) 28%, transparent); transition: background-color var(--dur-3) var(--ease-out), overlay var(--dur-3) allow-discrete, display var(--dur-3) allow-discrete; }
+@starting-style { .lb-drawer[open]::backdrop { background: transparent; } }
+.lb-drawer__head { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-6) var(--space-4); border-bottom: 1px solid var(--line); }
+.lb-drawer__title { flex: 1; margin: 0; font-family: var(--font-title); font-weight: 700; font-size: var(--step-2); letter-spacing: var(--title-tracking); line-height: 1.15; overflow-wrap: anywhere; }
+.lb-drawer__title:focus { outline: none; }
+.lb-drawer__back { flex: none; }
+.lb-close { flex: none; min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); cursor: pointer; font-family: var(--font-text); font-size: var(--step--1); color: var(--ink); }
+.lb-close:hover { border-color: var(--ink); }
+.lb-drawer__body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-5) var(--space-6) var(--space-7); font-size: var(--step-0); line-height: var(--lh-body); }
+.lb-drawer__body > * + * { margin-top: var(--space-4); }
+:where(.lb-drawer__body) p { margin: 0; max-width: 62ch; }
+.lb-dbig { font-family: var(--font-title); font-weight: 700; font-size: var(--step-3); line-height: 1.12; letter-spacing: var(--title-tracking); display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.lb-dbig .lb-word { font-size: inherit; }
+.lb-dbig .lb-sq { width: 18px; height: 18px; }
+.lb-dbig__q { color: var(--ink-2); font-weight: 700; }
+.lb-sw--big { width: 22px; height: 22px; margin-right: 4px; }
+.lb-dsec { padding-top: var(--space-4); border-top: 1px solid var(--line); }
+.lb-dsec > * + * { margin-top: var(--space-3); }
+.lb-dsec h3 { margin: 0; font-family: var(--font-title); font-weight: 700; font-size: var(--step-1); letter-spacing: var(--title-tracking); }
+.lb-dl { margin: 0; display: grid; gap: 0; }
+.lb-dl__row { display: grid; grid-template-columns: minmax(130px, 34%) 1fr; gap: var(--space-4); padding: 10px 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.lb-dl dt { color: var(--ink-2); }
+.lb-dl dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.lb-dl--words .lb-dl__row { grid-template-columns: 140px 1fr; }
+.lb-dl--words dt { color: var(--ink); font-weight: 600; }
+.lb-ul { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; }
+.lb-ul li::marker { color: var(--ink-2); }
+/* Long unbroken text in a sheet (a mirror-node address the agent looked up) wraps inside the sheet instead of pushing
+   it sideways; text that fits its line is not touched. */
+.lb-drawer__body :where(p, li, dd, figcaption, blockquote) { overflow-wrap: anywhere; }
+.lb-ul > li { min-width: 0; }
+/* The parts added for phones and tablets (drawer.js, compact): the answer to the field tapped, the whole leash under
+   it, a sentence leading a short title, and the moves of a placement. */
+.lb-dsub { margin: 0; padding-top: var(--space-4); border-top: 1px solid var(--line); font-family: var(--font-title); font-weight: 700; font-size: var(--step-1); letter-spacing: var(--title-tracking); }
+.lb-dbig--sm { font-size: var(--step-2); }
+.lb-dlead { font-size: var(--step-1); line-height: 1.45; }
+.lb-dleg { display: grid; gap: 2px; width: 100%; }
+.lb-dleg__head { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0 6px; }
+.lb-dleg__row { display: block; }
+.lb-dleg--plain { padding: 8px 16px; background: var(--bg-2); }
+.lb-dlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.lb-dlist > li { background: var(--bg-2); }
+.lb-dbtn { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; width: 100%; min-height: 52px; margin: 0; padding: 8px 16px; border: 0; background: var(--bg-2); text-align: left; cursor: pointer; font-size: var(--step-0); }
+.lb-dbtn:hover { background: color-mix(in srgb, var(--ink) 6%, var(--bg-2)); }
+.lb-dsec > .lb-dbtn { border: 1px solid var(--line); border-radius: var(--radius); }
+.lb-quote { margin: 0; padding: var(--space-5); background: var(--bg-2); border-radius: var(--radius); }
+.lb-quote blockquote { margin: 0; font-size: var(--step-1); line-height: 1.5; }
+.lb-quote figcaption { margin-top: var(--space-3); color: var(--ink-2); font-size: var(--step--1); }
+.lb-dnote { padding: var(--space-4) var(--space-5); background: color-mix(in srgb, var(--mark) 9%, var(--bg)); border-radius: var(--radius); }
+.lb-links { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.lb-go, .lb-ext { color: var(--accent-text); text-decoration: underline; text-underline-offset: 0.24em; overflow-wrap: anywhere; }
+.lb-dsec > .lb-go { display: block; }
+.lb-chart { width: 100%; min-height: 200px; }
+.lb-chart svg { display: block; }
+.ch-ground { stroke: var(--line); stroke-width: 1; }
+.ch-book { fill: none; stroke: var(--ink); stroke-width: 3; stroke-linejoin: round; stroke-linecap: round; }
+.ch-hold { fill: none; stroke: var(--ink-2); stroke-width: 2; stroke-dasharray: 7 6; }
+.ch-book-dot { fill: var(--ink); }
+.ch-hold-dot { fill: var(--bg); stroke: var(--ink-2); stroke-width: 2; }
+.ch-val { font-family: var(--font-text); font-weight: 600; font-size: 17px; fill: var(--ink); }
+.ch-val--hold { font-weight: 400; fill: var(--ink-2); }
+.ch-end { font-family: var(--font-title); font-weight: 700; font-size: 20px; fill: var(--ink); }
+.ch-end--hold { fill: var(--ink-2); }
+.ch-name { font-family: var(--font-text); font-size: 17px; fill: var(--ink-2); }
+.ch-time { font-family: var(--font-data); font-size: 17px; fill: var(--ink-2); }
+
+/* ------------------------------------------------------------ narrower screens */
+@media (max-width: 1180px) {
+  .lb-strip { grid-template-columns: repeat(3, 1fr); }
+  .lb-mid { grid-template-columns: 1fr; }
+  .lb-leash__fields { grid-template-columns: repeat(3, 1fr); grid-auto-rows: auto; margin-top: 0; }
+}
+/* ------------------------------------------------------------ the day on a phone (live.css shows it under 761px and on
+   touch screens under 1180px, in place of the ribbon): the calls of the day as words on a short line, the book as a
+   small line from its first value to its newest. Phone-only parts are in every page's markup and hidden elsewhere. */
+.lb-dayp, .lb-more, .lb-words-m, .lb-drawer__foot, .lb-drawer__grab { display: none; }
+/* Words that differ by screen (view.js byScreen): .lb-wd from 1180px up, .lb-cp under it; .lb-ph on phones only,
+   .lb-nph everywhere but phones. */
+.lb-cp, .lb-ph { display: none; }
+@media (max-width: 1179px) { .lb-cp { display: inline; } .lb-wd { display: none; } }
+@media (max-width: 760px) { .lb-ph { display: inline; } .lb-nph { display: none; } }
+.lb-dayp__box { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.lb-dayp__box--skel { display: grid; place-items: center; min-height: 168px; }
+.lb-dayp__none { margin: 0; padding: var(--space-4); color: var(--ink-2); }
+.lb-dc-line { position: relative; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(var(--n, 3), minmax(0, 1fr)); }
+.lb-dc-line::before {
+  content: ""; position: absolute; top: 19px; height: 2px; background: color-mix(in srgb, var(--ink) 32%, transparent);
+  left: calc(100% / var(--n, 3) / 2); right: calc(100% / var(--n, 3) / 2);
+}
+.lb-dc-line > li { display: flex; min-width: 0; }
+.lb .lb-dc {
+  display: flex; flex-direction: column; line-height: 1.3; align-items: center; gap: 2px; width: 100%; min-height: 108px; margin: 0;
+  padding: 14px 6px 14px; border: 0; background: none; cursor: pointer; text-align: center;
+  transition: background-color var(--dur-2) var(--ease-out);
+}
+.lb-dc__dot { position: relative; width: 12px; height: 12px; margin-bottom: 8px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 4px var(--bg-2); }
+.lb-dc__word { font-size: var(--step-0); gap: 7px; }
+.lb-dc__word .lb-sq { width: 11px; height: 11px; }
+.lb-dc__venue { color: var(--ink); font-size: var(--step--1); line-height: 1.3; overflow-wrap: anywhere; }
+.lb-dc__time { display: inline-flex; align-items: center; gap: 2px; font-family: var(--font-data); color: var(--ink-2); font-size: var(--step--1); line-height: 1.3; font-variant-numeric: tabular-nums; }
+/* The chevron after a call's time says the column opens, like every other row; it hangs to the right so the time
+   stays centred under its dot. */
+.lb-dc__time > .lb-chev { width: 14px; height: 14px; margin-right: -16px; }
+.lb-dmoves__w { font-family: var(--font-text); }
+.lb-dmoves__n { flex: none; font-family: var(--font-title); font-weight: 700; font-size: var(--step-1); font-variant-numeric: tabular-nums; }
+.lb .lb-dc-more, .lb .lb-dbook {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; margin: 0; padding: 8px 16px;
+  border: 0; border-top: 1px solid var(--line); background: none; cursor: pointer; text-align: left; font-size: var(--step-0);
+  transition: background-color var(--dur-2) var(--ease-out);
+}
+.lb-dc-more { justify-content: space-between; color: var(--ink); }
+.lb-dbook--skel { cursor: default; }
+.lb-dbook__name { color: var(--ink-2); font-size: var(--step--1); flex: none; }
+.lb-dbook__from { flex: none; font-family: var(--font-title); font-weight: 700; font-size: var(--step-0); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.lb-dbook__to { flex: none; font-family: var(--font-title); font-weight: 700; font-size: var(--step-1); font-variant-numeric: tabular-nums; }
+.lb-dbook__when { flex: 1; font-family: var(--font-data); color: var(--ink-2); font-size: var(--step--1); }
+.lb-dbook__line { flex: 1; min-width: 40px; height: 28px; overflow: visible; }
+.lb-dbook__line path { fill: none; stroke: var(--ink); stroke-width: 2.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.lb-dbook > .lb-chev, .lb-dc-more > .lb-chev { margin-left: auto; }
+.lb-dc:hover, .lb-dc-more:hover, .lb-dbook:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.lb-dbook--skel:hover { background: none; }
+.lb-dbook > .lb-q { flex: 1; }
+
+/* Phones and touch tablets: the day as two short answers instead of the ribbon (marks too small to tap). */
+@media (max-width: 760px), (max-width: 1179px) and (hover: none) {
+  .lb-day { display: none; }
+  .lb-dayp { display: block; margin-top: var(--space-6); }
+}
+
+/* Tablets and narrow windows (761 to 1179px): the pool rows' columns shrink to the screen (at 768px they ran 44px past
+   it and cut off their arrows), and the leash fields are 44px or taller to touch. */
+@media (min-width: 761px) and (max-width: 1179px) {
+  /* The notice wraps beside the words and the switch instead of pushing them to a line of their own, so the switch
+     sits at the same spot whatever the notice says (test run, mainnet not started, live). */
+  .lb-top { flex-wrap: nowrap; align-items: flex-start; }
+  .lb-top .so-notice { flex: 1 1 0; min-width: 0; margin-top: 10px; }
+  .lb-top__end { flex: none; }
+  .lb-thead, .lb-row { grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1.3fr) minmax(0, 1.15fr) 16px; gap: var(--space-4); }
+  .lb-row__placed { grid-template-columns: minmax(48px, 120px) auto; white-space: nowrap; }
+  .lb-leash .lb-f { min-height: 52px; }
+  /* Room kept for what arrives later (the gauge, the two bars, the third pool row), so nothing moves when it comes. */
+  .lb-strip:not(.lb-strip--state) > [data-key="f-placed"]:not(:has(.lb-f__pic)) .lb-f__value { margin-bottom: 18px; }
+  .lb-strip:not(.lb-strip--state) > [data-key="f-book"]:not(:has(.lb-f__pic)) .lb-f__value { min-height: 81px; align-items: flex-start; }
+  .lb-rows > .lb-row--skel { min-height: 84.5px; }
+}
+/* A phone on its side (a short, wide screen): compact fields, so the whole strip is on the first screen. */
+@media (min-width: 761px) and (max-width: 1179px) and (max-height: 500px) {
+  .lb-top { padding-top: var(--space-2); padding-bottom: var(--space-3); min-height: 0; gap: var(--space-2) var(--space-4); }
+  .lb-f { padding: 10px 16px 12px; gap: 4px; }
+  .lb-f > .lb-chev { top: 13px; right: 14px; }
+  .lb .lb-f { line-height: 1.3; }
+  .lb-f__value { font-size: 24px; min-height: 30px; }
+  .lb-bars { gap: 4px; }
+  .lb-strip:not(.lb-strip--state) > [data-key="f-placed"]:not(:has(.lb-f__pic)) .lb-f__value { margin-bottom: 16px; }
+  .lb-strip:not(.lb-strip--state) > [data-key="f-book"]:not(:has(.lb-f__pic)) .lb-f__value { min-height: 65px; }
+}
+
+@media (max-width: 760px) {
+  /* The top row: the network switch, then the notice (two lines kept for it while it fills in). */
+  .lb-top { padding-top: var(--space-3); padding-bottom: var(--space-3); min-height: 0; gap: var(--space-2) var(--space-3); }
+  .lb-top .so-notice:empty { min-height: calc(2em * 1.35); }
+  /* The network switch comes first, right under the bar, so it never moves under the finger: the notice under it
+     changes length with the network. "What the words mean" sits in the Pools head, or in the card of the waiting and
+     outage pages. */
+  .lb-top__end { order: -1; margin-left: 0; width: 100%; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+  .lb-top [data-open="words"] { display: none; }
+
+  /* The strip: two fields a row, values a step smaller, so all six and the pools fit the first screen. */
+  .lb-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lb-f { padding: 12px 14px 14px; gap: 4px; }
+  .lb-f > .lb-chev { top: 15px; right: 12px; }
+  .lb-f__label { padding-right: 20px; }
+  .lb-f__value { font-size: 24px; min-height: 30px; gap: 8px; }
+  .lb-f__value .lb-q { font-size: var(--step--1); }
+  /* (.lb button sets font: inherit, line height included, so these need the .lb in front) */
+  .lb .lb-f, .lb .lb-row, .lb .lb-li, .lb-bars__row { line-height: 1.3; }
+  .lb-f--wide, .lb-strip > .lb-f:last-child { grid-column: auto; }
+  .lb-strip > [data-key="f-call"] .lb-f__pic { margin-top: 0; }
+  /* Space kept for what arrives later in a field (the gauge, the two bars, the pool and time of a call), so nothing
+     moves when it comes: the value holds the room of the missing picture. */
+  .lb-strip:not(.lb-strip--state) > [data-key="f-placed"]:not(:has(.lb-f__pic)) .lb-f__value { margin-bottom: 16px; }
+  .lb-strip:not(.lb-strip--state) > [data-key="f-call"]:not(:has(.lb-f__pic)) .lb-f__value { margin-bottom: 30px; }
+  .lb-strip:not(.lb-strip--state) > [data-key="f-book"]:not(:has(.lb-f__pic)) .lb-f__value { min-height: 74px; align-items: flex-start; }
+  /* The book against holding in half a row: each bar under its name and value. */
+  .lb-bars { gap: 6px; padding-top: 0; }
+  .lb-bars__row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name v" "track track"; gap: 2px 8px; }
+  .lb-bars__name { grid-area: name; }
+  .lb-bars__v { grid-area: v; font-size: var(--step-0); min-width: 0; line-height: 1.2; }
+  .lb-bars__track { grid-area: track; height: 8px; }
+
+  /* The pools: two lines a row; the words' meaning at the end of their head. */
+  .lb-mid { margin-top: var(--space-5); }
+  .lb-thead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 44px; padding: 0 0 4px; }
+  .lb-thead h2 { margin: 0; }
+  .lb-thead--leash { display: flex; padding: 0 0 4px; }
+  .lb-thead > span { display: none; }
+  .lb-words-m { display: inline-flex; }
+  .lb-row__placed .lb-gauge { display: none; }
+  /* Two lines a row. The name runs over two columns and the call over two, so a long call never squeezes the name
+     (the grade alone sets the width of its column). */
+  .lb-row { grid-template-columns: auto minmax(0, 1fr) auto 16px; grid-template-areas: "name name grade go" "placed call call go"; gap: 6px 12px; padding: 12px 16px; }
+  .lb-row__name { grid-area: name; }
+  .lb-row__grade { grid-area: grade; justify-self: end; }
+  .lb-row__placed { grid-area: placed; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .lb-row__placed .lb-range { flex: none; width: 64px; }
+  /* The columns' heads are hidden on a phone, so the word "grade" prints before the letter (its square and a call's
+     square can share a colour), and a pool with no call says so in words (view.js). "$0 of $10" reads as the Placed
+     field above it does; a "placed" word there would push a call's age onto a third line. */
+  .lb-row__grade > .lb-sr {
+    position: static; width: auto; height: auto; margin: 0 8px 0 0; overflow: visible; clip: auto;
+    font-family: var(--font-text); font-weight: 400; font-size: var(--step--1); letter-spacing: 0; color: var(--ink-2);
+  }
+  .lb-row__call { justify-content: flex-end; column-gap: 8px; }
+  .lb-row__call [data-ago], .lb-f__sub [data-ago] { white-space: nowrap; }
+  /* While the pools are read, their two placeholder rows keep the room of three real ones (both runs have three). */
+  .lb-rows > .lb-row--skel { min-height: 122px; }
+  .lb-row__call { grid-area: call; justify-self: end; }
+  /* A pool the agent's money is in: the range picture with the amount takes a line of its own and the call the
+     line after, so neither squeezes the other (side by side they run past a phone's edge). */
+  .lb-row[data-held="yes"] { grid-template-areas: "name name grade go" "placed placed placed go" "call call call go"; }
+  .lb-row[data-held="yes"] .lb-row__call { justify-self: start; justify-content: flex-start; }
+  .lb-row .lb-chev { grid-area: go; }
+  .lb-leash__fields { grid-template-columns: 1fr; }
+  .lb-leash .lb-f { padding: 10px 44px 10px 16px; min-height: 52px; }
+  .lb-leash { margin-top: var(--space-5); }
+
+  /* The record: its newest rows, and a button for the rest (main.js keeps the choice across re-reads). The 7th row
+     on matches LIST_FOLD = 6 in view.js. */
+  .lb-hist { margin-top: var(--space-6); }
+  .lb-hist .lb-head { flex-wrap: wrap; row-gap: 0; }
+  .lb-hist .lb-head__end { margin-left: 0; }
+  .lb-list[data-all="no"] > li:nth-child(n+7) { display: none; }
+  .lb .lb-more {
+    display: flex; align-items: center; justify-content: center; width: 100%; min-height: 52px; margin-top: var(--space-3);
+    border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); cursor: pointer;
+    font-family: var(--font-text); font-weight: 600; font-size: var(--step-0); color: var(--ink);
+  }
+  .lb-li { grid-template-columns: auto minmax(0, 1fr) 16px; grid-template-areas: "time kind go" "what what go"; gap: 4px 16px; padding: 12px 16px; }
+  .lb-li__time { grid-area: time; }
+  .lb-li__kind { grid-area: kind; }
+  .lb-li__what { grid-area: what; }
+  .lb-li .lb-chev { grid-area: go; }
+  .lb-state-card { padding: var(--space-6) var(--space-4); grid-template-columns: 1fr; min-height: 0; gap: var(--space-5); }
+  .lb-ghost { min-height: 200px; }
+  /* Mainnet before it starts: the notice above already says so, so the card does not say it again; it keeps its
+     ways on. The fields wait and all open the same sheet, so they carry no arrow. */
+  .lb-state-card--wait .lb-state-card__words > h2, .lb-state-card--wait .lb-state-card__words > p { display: none; }
+  .lb-state-card--wait .lb-state-card__do { margin-top: 0; }
+  .lb-state-card__do { row-gap: var(--space-2); }
+  .lb-strip--state .lb-f > .lb-chev { display: none; }
+
+  /* The drawer is a sheet from the bottom: a handle to pull it down, the title, the detail that scrolls inside it,
+     and Back and Close in its foot by the thumb, clear of the phone's home bar. */
+  .lb-drawer {
+    inset: auto 0 0 0; width: 100%; max-width: 100%; height: auto; max-height: 90dvh;
+    border-left: 0; border-top: 1px solid var(--line); border-radius: var(--radius) var(--radius) 0 0;
+  }
+  .lb-drawer:not([open]) { transform: translateY(48px); }
+  @starting-style { .lb-drawer[open] { transform: translateY(48px); opacity: 0; } }
+  .lb-drawer__head { position: relative; padding: 24px var(--space-4) var(--space-3); touch-action: none; cursor: grab; }
+  .lb-drawer__head > .lb-close, .lb-drawer__head > .lb-drawer__back { display: none; }
+  .lb-drawer__grab { display: block; position: absolute; top: 9px; left: 50%; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: color-mix(in srgb, var(--ink-2) 50%, transparent); }
+  .lb-drawer__title { font-size: var(--step-1); line-height: 1.2; }
+  .lb-drawer__body { padding: var(--space-4) var(--space-4) var(--space-6); }
+  .lb-drawer__foot {
+    display: flex; gap: var(--space-3); flex: none;
+    padding: var(--space-3) var(--space-4) max(var(--space-3), env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line); background: var(--bg);
+  }
+  .lb .lb-drawer__fbtn { flex: 1; display: inline-flex; align-items: center; justify-content: center; min-height: 52px; font-size: var(--step-0); font-weight: 600; }
+  .lb-dbig { font-size: 30px; }
+  .lb-quote { padding: var(--space-4); }
+  .lb-quote blockquote { font-size: var(--step-0); line-height: 1.55; }
+  .lb-dl__row { grid-template-columns: 1fr; gap: 2px; }
+  .lb-dl--words .lb-dl__row { grid-template-columns: 1fr; }
+}
+
+/* Links in the sheet or drawer, on a phone and on any touch screen: a link on its own line is a 44px row; a link
+   inside a sentence keeps its line but gets a taller touch area (vertical padding on an inline box does not move
+   the line). */
+@media (max-width: 760px), (hover: none) {
+  .lb-dsec > .lb-go { display: flex; align-items: center; min-height: 44px; }
+  .lb-links { gap: 0 20px; }
+  .lb-links > a, .lb-dl dd > a, .lb-drawer__body button.so-id { display: inline-flex; align-items: center; min-height: 44px; }
+  .lb-drawer__body p a, .lb-drawer__body li a { padding-block: 12px; }
+}
+
+/* Very narrow phones: the values one more step down, so "59 min ago" stays on one line beside its dot. */
+@media (max-width: 380px) {
+  .lb-f__value { font-size: 22px; }
+}
+
+/* Touch screens: no hover to lean on. A tap shows itself on the thing tapped (and a hover tint cannot stick after
+   it); the page behind an open sheet stays where it is. */
+@media (hover: none) {
+  .lb button, .lb a, .lb label { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+  .lb-drawer__head { touch-action: none; }
+  .lb-f:hover, .lb-row:hover, .lb-dbtn:hover { background: var(--bg-2); }
+  .lb-li:hover, .lb-dc:hover, .lb-dc-more:hover, .lb-dbook:hover { background: none; }
+  .lb-f:hover .lb-chev, .lb-row:hover .lb-chev, .lb-li:hover .lb-chev { transform: none; color: var(--ink-2); }
+  .lb-quiet:hover { color: var(--ink-2); text-decoration-color: color-mix(in srgb, var(--ink-2) 45%, transparent); }
+  .lb-f:active, .lb-row:active, .lb-dbtn:active { background: color-mix(in srgb, var(--ink) 10%, var(--bg-2)); }
+  .lb-li:active, .lb-dc:active, .lb-dc-more:active, .lb-dbook:active { background: color-mix(in srgb, var(--ink) 10%, transparent); }
+  .lb-f:active .lb-chev, .lb-row:active .lb-chev, .lb-li:active .lb-chev { transform: translateX(3px); color: var(--ink); }
+  .lb-quiet:active { color: var(--ink); text-decoration-color: currentColor; }
+  .lb-close:active, .lb-more:active { background: color-mix(in srgb, var(--ink) 10%, var(--bg)); border-color: var(--ink); }
+  .lb-btn:active { transform: scale(0.97); }
+  html:has(.lb-drawer[open]) { overflow: hidden; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lb-pulse::after, .lb-skel { animation: none; }
+  .lb-rb__mk.is-new .lb-mark, .lb-rb__stem.is-new::after { animation: none; outline: 3px solid var(--mark); outline-offset: 3px; }
+  .lb-drawer, .lb-drawer::backdrop { transition: none; }
+}

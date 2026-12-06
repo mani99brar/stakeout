@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en" data-page="home" data-root="./">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="./shared/theme/boot.js"></script>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@400;700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@600;700&family=Public+Sans:wght@400;600&family=Reddit+Mono:wght@400;600&display=swap">
+  <link rel="stylesheet" href="./shared/theme/tokens.css">
+  <link rel="stylesheet" href="./shared/shell.css">
+  <link rel="icon" type="image/svg+xml" href="./shared/mark.svg">
+  <!-- The 3D mark is the How it works page's own stage. Its bare "three" imports resolve to that page's copy of
+       three.js, found from data-root, so the two pages share one download. An import map must come before the
+       first module script (shell.js); this one only maps names and fetches nothing. -->
+  <script>
+    (function () {
+      var r = document.documentElement.getAttribute('data-root') || '';
+      var m = document.createElement('script');
+      m.type = 'importmap';
+      m.textContent = JSON.stringify({ imports: { three: r + 'how/vendor/three.module.js', 'three/addons/': r + 'how/vendor/' } });
+      document.currentScript.after(m);
+    })();
+  </script>
+  <script type="module" src="./shared/shell.js"></script>
+  <title>stakeout · an AI agent on Hedera that looks after its own money, in public</title>
+  <meta name="description" content="Stakeout is an AI agent on Hedera. It grades the places its money can sit, moves that money only inside limits its owner signs, says every call on a public log before the money moves, and a neutral third party can rule against it.">
+  <!-- The page labels wait for their leader lines; if the script never runs, they show anyway after 3 seconds. -->
+  <script>document.documentElement.classList.add('js');setTimeout(function(){document.documentElement.classList.add('is-ready')},3000);</script>
+  <link rel="stylesheet" href="css/home.css">
+</head>
+<body>
+  <header data-site-bar></header>
+
+  <main class="home" id="main" data-map>
+    <div class="stage">
+      <div class="intro">
+        <h1 class="intro__title">Stakeout is an AI agent on Hedera that looks after its own money, in public.</h1>
+        <p class="intro__lead">It grades the places its money can sit, and moves that money only inside limits its owner signs. Every call goes on a public log before the money moves, and a neutral third party can rule against it.</p>
+        <p class="intro__words">For each place, it answers one of four words: <b>STAY</b> keeps its money there, <b>PARTIAL</b> takes some out, <b>LEAVE</b> takes all of it out, and <b>RE-ENTER</b> puts money in.</p>
+      </div>
+
+      <!-- The mark: the same lit 3D object as on How it works, at rest. Until its first 3D frame (and instead of it on
+           a phone, without WebGL, or if the stage cannot start) a still picture of the same render stands in its
+           place. The frame below is the mark's own 16 by 16 grid; the plate around it leaves room for its shadow. -->
+      <div class="mark" data-mark aria-hidden="true">
+        <div class="mark__plate">
+          <img class="mark__still" data-still="signal" alt="" width="1644" height="1272" decoding="async" loading="lazy"
+               src="img/mark-signal.webp" srcset="img/mark-signal-sm.webp 876w, img/mark-signal.webp 1644w"
+               sizes="(min-width: 1180px) 52vw, (min-width: 640px) 330px, 210px">
+          <img class="mark__still" data-still="second-watch" alt="" width="1644" height="1272" decoding="async" loading="lazy"
+               src="img/mark-second-watch.webp" srcset="img/mark-second-watch-sm.webp 876w, img/mark-second-watch.webp 1644w"
+               sizes="(min-width: 1180px) 52vw, (min-width: 640px) 330px, 210px">
+          <canvas class="mark__live"></canvas>
+        </div>
+      </div>
+
+      <!-- The mark is the map: each part leads to a page. These invisible shapes lie over the mark's front faces
+           (js/map.js maps the 16 by 16 grid onto the faces), so the parts can be pointed at and clicked. The labels
+           below carry the same links for keyboards and screen readers, so the shapes stay out of the tab order. -->
+      <svg class="hits" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+        <a class="hit" data-pair="shop" data-page-link="shop" tabindex="-1"><rect x="2" y="4" width="12" height="4"/></a>
+        <a class="hit" data-pair="live" data-page-link="live" tabindex="-1"><path d="M0 0h16v3H0zM0 9h16v3H0zM0 13h16v3H0z"/></a>
+        <a class="hit" data-pair="how" data-page-link="how" tabindex="-1"><path d="M0 4h2v4H0zM14 4h2v4h-2z"/></a>
+        <a class="hit" data-pair="agent" data-page-link="agent" tabindex="-1"><path d="M3 4h4v4H3zM9 4h4v4H9z"/></a>
+      </svg>
+
+      <!-- Below 1180px each page row carries a small key of the mark with that page's parts lit (.pg__key), so the
+           pairing the leader lines show on wide screens reads on a phone too, without hover. -->
+      <nav class="pages" aria-label="Pages">
+        <ul role="list">
+          <li class="pg" data-pair="live" style="--i:0">
+            <a data-page-link="live">
+              <svg class="pg__key" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path class="pg__rest" d="M0 4h2v4H0zM14 4h2v4h-2zM3 4h4v4H3zM9 4h4v4H9zM10 5v2h2V5z"/><path class="pg__part" d="M0 0h16v3H0zM0 9h16v3H0zM0 13h16v3H0z"/></svg>
+              <span class="pg__name">Live<svg class="arrow" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg></span>
+              <span class="pg__line">What it holds and does right now, from its public log.</span>
+            </a>
+          </li>
+          <li class="pg" data-pair="shop" style="--i:1">
+            <a data-page-link="shop">
+              <svg class="pg__key" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path class="pg__part" d="M2 4h12v4H2z"/><path class="pg__rest" d="M0 0h16v3H0zM0 9h16v3H0zM0 13h16v3H0zM0 4h2v4H0zM14 4h2v4h-2zM3 4h4v4H3zM9 4h4v4H9zM10 5v2h2V5z"/></svg>
+              <span class="pg__name">Shop<svg class="arrow" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg></span>
+              <span class="pg__line">Risk reads and deposit checks other agents can buy.</span>
+            </a>
+          </li>
+          <li class="pg" data-pair="how" style="--i:2">
+            <a data-page-link="how">
+              <svg class="pg__key" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path class="pg__rest" d="M0 0h16v3H0zM0 9h16v3H0zM0 13h16v3H0zM3 4h4v4H3zM9 4h4v4H9zM10 5v2h2V5z"/><path class="pg__part" d="M0 4h2v4H0zM14 4h2v4h-2z"/></svg>
+              <span class="pg__name">How it works<svg class="arrow" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg></span>
+              <span class="pg__line">How it watches, what limits it, and who can rule against it.</span>
+            </a>
+          </li>
+          <li class="pg" data-pair="agent" style="--i:3">
+            <a data-page-link="agent">
+              <svg class="pg__key" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path class="pg__rest" d="M0 0h16v3H0zM0 9h16v3H0zM0 13h16v3H0zM0 4h2v4H0zM14 4h2v4h-2z"/><path class="pg__part" d="M3 4h4v4H3zM9 4h4v4H9zM10 5v2h2V5z"/></svg>
+              <span class="pg__name">Agent<svg class="arrow" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg></span>
+              <span class="pg__line">Its current rules, what it has done, and its test runs.</span>
+            </a>
+          </li>
+        </ul>
+      </nav>
+
+      <!-- Leader lines from each part to its page: drawn by js/map.js on wide screens. -->
+      <svg class="leaders" aria-hidden="true" focusable="false"></svg>
+    </div>
+
+    <!-- The agent right now, from the shared status reader (the public mirror node), read again about once a minute. -->
+    <section class="strip" data-strip data-state="loading" aria-labelledby="strip-title">
+      <h2 class="sr" id="strip-title">The agent right now</h2>
+      <div class="strip__head">
+        <p data-data-notice></p>
+        <p class="strip__links">
+          <span class="strip__out" data-out hidden></span>
+          <a class="strip__go" data-page-link="live">Open Live<svg class="arrow" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg></a>
+        </p>
+      </div>
+      <div class="strip__facts" aria-live="polite">
+        <p class="fact" data-fact="call">Reading the agent's state from its public log…</p>
+        <p class="fact" data-fact="mode"></p>
+        <p class="fact" data-fact="wrote"></p>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    import { SITE } from './shared/config.js';
+    import { currentSet, setInfo } from './shared/sets.js';
+    import { idLink } from './shared/ids.js';
+    import { readStatus } from './shared/status.js';
+    import { KNOWN_TOKENS } from './shared/data/networks.js';
+    import { createMark } from './js/mark.js';
+    import { startMap } from './js/map.js';
+    import { startStrip } from './js/strip.js';
+    import { showOutside } from './js/outside.js';
+
+    // The How it works page's stage and poses, found from data-root (the homepage moves to the site's root at publish).
+    const root = document.documentElement.getAttribute('data-root') || '';
+    const loadStage = () => Promise.all([import(root + 'how/js/stage3d.js'), import(root + 'how/js/beats.js')]);
+
+    // iOS Safari shows a tap's :active look only where a touch listener exists; this one does nothing else.
+    document.body.addEventListener('touchstart', () => {}, { passive: true });
+
+    showOutside(document.querySelector('[data-out]'), SITE.links);
+    const mark = createMark(document.querySelector('[data-mark]'), { loadStage });
+    startMap(document.querySelector('[data-map]'), mark);
+    startStrip(document.querySelector('[data-strip]'), { readStatus, currentSet, setInfo, idLink, tokens: KNOWN_TOKENS });
+  </script>
+</body>
+</html>

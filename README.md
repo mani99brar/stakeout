@@ -19,6 +19,8 @@ An AI security agent that keeps its own money in the venues it grades.
 Built from scratch at ETHGlobal Agentic Markets (3-6 December 2026). See [SPEC.md](SPEC.md) for how it works,
 [POLICY.md](POLICY.md) for the rules it follows and [AI_USAGE.md](AI_USAGE.md) for who wrote what.
 
+The website, as published at https://stakeout-rho.vercel.app, is in [site/](site/README.md).
+
 ## Running it
 
 [docs/runbook.md](docs/runbook.md) covers a dry run with no key, the testnet rehearsal and going live, when

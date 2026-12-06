@@ -1,0 +1,318 @@
+/* The site's top bar. Every rule is scoped to [data-site-bar] so it never touches a page's own classes.
+   Height: --so-bar-h, 72px on screens 861px and wider, 64px below (the story page's own --head).
+   It is reserved by the empty <header data-site-bar> before shell.js runs, so nothing jumps when the bar fills in.
+   Wide: the mark and wordmark, the five page links, the Dark switch. Narrow: the mark, a Menu button that drops the
+   links down as a list over the page, the Dark switch. Colours come from the theme tokens only.
+   After the bar: the shared reading parts every page may use (.so-id, .so-notice, .so-switch, .so-term). */
+
+:root { --so-bar-h: 72px; }
+@media (max-width: 860px) { :root { --so-bar-h: 64px; } }
+/* A phone on its side: the bar gives height back to the page (the buttons stay 44px). */
+@media (max-width: 1179px) and (max-height: 500px) { :root { --so-bar-h: 56px; } }
+
+/* In-page anchors land below the bar, not under it. */
+html { scroll-padding-top: var(--so-bar-h); }
+
+[data-site-bar] {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  height: var(--so-bar-h);
+  background: var(--bg);
+  color: var(--ink);
+  border-bottom: 1px solid transparent;
+  transition: border-color var(--dur-2) var(--ease-out);
+}
+/* data-bar="fixed": out of the flow, for a page that positions its own content under the bar. */
+[data-site-bar][data-bar="fixed"] { position: fixed; inset: 0 0 auto 0; }
+/* A hairline only once the page has scrolled, so the bar stays quiet over a first screen. */
+[data-site-bar].is-scrolled,
+[data-site-bar].is-open { border-bottom-color: var(--line); }
+
+[data-site-bar] .so-bar__in {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 clamp(16px, 4vw, 64px);
+}
+
+/* The mark and wordmark: home. */
+[data-site-bar] .so-bar__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  color: var(--ink);
+  text-decoration: none;
+  flex: none;
+}
+[data-site-bar] .so-bar__mark { width: 28px; height: 28px; color: var(--mark); flex: none; }
+[data-site-bar] .so-bar__word { font-size: 24px; line-height: 1; }
+
+[data-site-bar] .so-bar__nav { flex: 1 1 auto; min-width: 0; }
+[data-site-bar] .so-bar__links { list-style: none; margin: 0; padding: 0; }
+[data-site-bar] .so-bar__links a {
+  color: var(--ink-2);
+  text-decoration: none;
+  font-size: var(--step--1);
+  font-weight: 500;
+  line-height: 1.2;
+}
+@media (hover: hover) { [data-site-bar] .so-bar__links a:hover { color: var(--ink); } }
+[data-site-bar] .so-bar__links a[aria-current="page"] { color: var(--ink); font-weight: 600; }
+
+/* Buttons: plain text, a hairline, the theme's own corner. */
+[data-site-bar] button {
+  font: inherit;
+  font-size: var(--step--1);
+  font-weight: 500;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  min-height: 44px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  flex: none;
+}
+@media (hover: hover) { [data-site-bar] button:hover { border-color: var(--ink-2); } }
+[data-site-bar] a:focus-visible,
+[data-site-bar] button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: max(2px, var(--radius)); }
+
+/* The Dark switch: a small track whose knob moves right and fills when the dark theme is on. */
+[data-site-bar] .so-bar__track {
+  position: relative;
+  width: 30px;
+  height: 18px;
+  border: 1.5px solid var(--ink);
+  border-radius: 9px;
+  flex: none;
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+[data-site-bar] .so-bar__track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--ink);
+  transition: transform var(--dur-1) var(--ease-out), background-color var(--dur-1) var(--ease-out);
+}
+[data-site-bar] .so-bar__theme[aria-pressed="true"] .so-bar__track { background: var(--ink); }
+[data-site-bar] .so-bar__theme[aria-pressed="true"] .so-bar__track::after { transform: translateX(12px); background: var(--bg); }
+
+[data-site-bar] .so-bar__menu { display: none; }
+[data-site-bar] .so-bar__chev { width: 12px; height: 12px; transition: transform var(--dur-2) var(--ease-out); }
+[data-site-bar] .so-bar__menu[aria-expanded="true"] .so-bar__chev { transform: rotate(180deg); }
+
+[data-site-bar] .so-bar__sr {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- wide: the links in the row */
+@media (min-width: 861px) {
+  [data-site-bar] .so-bar__nav { padding-left: clamp(16px, 3vw, 48px); }
+  [data-site-bar] .so-bar__links { display: flex; align-items: center; gap: clamp(4px, 1vw, 16px); }
+  [data-site-bar] .so-bar__links a {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 10px;
+    white-space: nowrap;
+  }
+  /* The current page: a short coral rule under its name. */
+  [data-site-bar] .so-bar__links a[aria-current="page"]::after {
+    content: '';
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 6px;
+    height: 2px;
+    background: var(--mark);
+  }
+}
+
+/* ---------------------------------------------------------------- narrow: a Menu button and a drop-down list */
+@media (max-width: 860px) {
+  [data-site-bar] .so-bar__in { gap: var(--space-2); }
+  [data-site-bar] .so-bar__mark { width: 24px; height: 24px; }
+  [data-site-bar] .so-bar__word { font-size: 21px; }
+  [data-site-bar] .so-bar__nav { display: flex; justify-content: flex-end; }
+  [data-site-bar] .so-bar__menu { display: inline-flex; }
+  [data-site-bar] button { padding: 0 12px; gap: 8px; }
+  [data-site-bar] .so-bar__links {
+    display: none;
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    margin-top: 1px;
+    max-height: calc(100svh - var(--so-bar-h));
+    overflow-y: auto;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+    box-shadow: var(--shadow);
+    padding: var(--space-2) 0 var(--space-4);
+  }
+  [data-site-bar].is-open .so-bar__links { display: block; }
+  [data-site-bar] .so-bar__links a {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 56px;
+    padding: 0 clamp(16px, 4vw, 64px);
+    font-size: var(--step-1);
+    color: var(--ink);
+  }
+  [data-site-bar] .so-bar__links li + li a { border-top: 1px solid color-mix(in srgb, var(--line) 55%, var(--bg)); }
+  /* The current page: a small coral square before its name, and "(this page)" for screen readers via aria-current. */
+  [data-site-bar] .so-bar__links a::before { content: ''; width: 10px; height: 10px; flex: none; background: transparent; }
+  [data-site-bar] .so-bar__links a[aria-current="page"]::before { background: var(--mark); }
+  [data-site-bar] .so-bar__links a:focus-visible { outline-offset: -4px; }
+}
+/* Narrow phones: the two buttons tighten so the wordmark clears the Menu button. */
+@media (max-width: 379px) {
+  [data-site-bar] .so-bar__menu, [data-site-bar] .so-bar__theme { padding: 0 8px; gap: 8px; }
+}
+/* Very narrow screens: the wordmark gives way, the mark stays. */
+@media (max-width: 359px) {
+  [data-site-bar] .so-bar__word {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-site-bar], [data-site-bar] * { transition: none !important; }
+}
+
+/* ================================================================ shared reading parts
+   Not part of the bar: classes the helpers in ids.js, sets.js and glossary.js put on what they make. */
+
+/* An id or a hash: the data face, trimmed by shortId(). A link to the explorer is underlined; a copy button is
+   underlined with dots and carries a small copy sign. The full value is in the title and the accessible name. */
+.so-id {
+  font-family: var(--font-data);
+  font-size: max(17px, calc(var(--step--1) * var(--data-scale)));
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--data-tracking);
+  font-weight: 400;
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.24em;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+@media (hover: hover) { .so-id:hover { text-decoration-thickness: 2px; } }
+/* A link given its own words ("the first sale") reads in the text face, not the data face. */
+.so-id--words { font-family: inherit; font-size: inherit; letter-spacing: inherit; white-space: normal; }
+button.so-id {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  line-height: inherit;
+  text-decoration-style: dotted;
+}
+button.so-id .so-id__text { text-decoration: inherit; white-space: normal; overflow-wrap: anywhere; }
+.so-id__icon { width: 14px; height: 14px; flex: none; align-self: center; }
+button.so-id[data-copied] { color: var(--ok); text-decoration: none; }
+.so-id:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: max(2px, var(--radius)); }
+.so-id__live {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+/* The data notice: one plain sentence at reading size, in the text's own colour. Not a banner, not a badge. */
+.so-notice {
+  font-family: var(--font-text);
+  font-size: var(--step-0);
+  line-height: var(--lh-snug);
+  color: var(--ink);
+  margin: 0;
+  max-width: var(--measure);
+}
+
+/* A word explained at first use: the word in the text's weight 600, its meaning in the sentence after a colon. */
+.so-term dfn { font-style: normal; font-weight: 600; }
+
+/* The network switch: a small two-part pill, Mainnet | Testnet, like a wallet's chain switch. 44px tall, about 200px
+   wide, the same size on a phone (never full width). The part in use is tinted, its word in the text colour and its
+   dot filled: amber for Testnet, green for Mainnet once it runs, grey before it starts; the other part's dot is an
+   empty ring. Native radios: Tab reaches the pill, arrow keys change it; the focus ring goes round the whole pill.
+   Its name ("Show the agent on") is for screen readers only. */
+.so-switch {
+  position: relative;
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  font-family: var(--font-text);
+  color: var(--ink);
+}
+.so-switch__row { margin: 0; padding: 0; border: 0; min-width: 0; display: flex; }
+.so-switch__q {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+.so-switch__seg {
+  position: relative;
+  display: inline-flex;
+  height: 44px;
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+/* The hairline round the whole pill, drawn over the parts so the tinted one keeps its edge too. */
+.so-switch__seg::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--line);
+  pointer-events: none;
+}
+.so-switch__seg:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 3px; }
+.so-switch__opt { position: relative; display: flex; cursor: pointer; }
+.so-switch__opt input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.so-switch__part {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 44px;
+  padding: 0 11px 0 10px;
+  font-size: var(--step--1);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--ink-2);
+  transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+.so-switch__opt + .so-switch__opt .so-switch__part { box-shadow: inset 1px 0 0 var(--line); }
+@media (hover: hover) { .so-switch__opt:hover .so-switch__part { color: var(--ink); background: color-mix(in srgb, var(--ink) 5%, var(--bg)); } }
+.so-switch__opt input:checked + .so-switch__part { color: var(--ink); background: color-mix(in srgb, var(--ink) 10%, var(--bg)); }
+.so-switch__dot {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink-2);
+  transition: background-color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+}
+.so-switch__opt input:checked + .so-switch__part .so-switch__dot { border-color: var(--ink-2); background: var(--ink-2); }
+.so-switch__opt input:checked + .so-switch__part .so-switch__dot[data-dot="test"] { border-color: var(--warn); background: var(--warn); }
+.so-switch__opt input:checked + .so-switch__part .so-switch__dot[data-dot="live"] { border-color: var(--ok); background: var(--ok); }
+@media (prefers-reduced-motion: reduce) {
+  .so-switch *, .so-switch *::before { transition: none !important; }
+}
