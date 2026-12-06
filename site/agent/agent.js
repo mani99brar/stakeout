@@ -117,8 +117,10 @@ function restoreAnchor() {
 
 /** A reader who arrives on a link to one part of this page (#stop, from Live or from a chat) stays at that part while
  *  the record arrives and the parts above it grow. It lets go once the whole record is drawn, after 20 seconds, or as
- *  soon as the reader touches, clicks, scrolls or types. A reload on a phone keeps its own place (restoreAnchor). */
-let arrival = !saved && location.hash.length > 1 ? { id: location.hash.slice(1), until: performance.now() + 20000 } : null;
+ *  soon as the reader touches, clicks, scrolls or types. Not after a reload or a Back: the browser, and on a phone
+ *  restoreAnchor, put the reader back where they were. */
+let arrival = !saved && navType !== 'reload' && navType !== 'back_forward' && location.hash.length > 1
+  ? { id: location.hash.slice(1), until: performance.now() + 20000 } : null;
 for (const t of ['touchstart', 'wheel', 'keydown', 'pointerdown']) addEventListener(t, () => { arrival = null; }, { passive: true, capture: true });
 function keepArrival(done) {
   if (!arrival) return;

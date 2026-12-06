@@ -497,7 +497,7 @@ PAYMENT-SIGNATURE: &lt;your signed transfer&gt;</pre>
           <div class="more__words">
             <p>Steps 2 and 3 with the x402 client packages for Hedera, written for the mainnet shop. Install them, save the file as <code>pay.mjs</code>, set <code>HEDERA_ACCOUNT</code> to a mainnet account that holds USDC and <code>HEDERA_KEY</code> to its ECDSA key, then run <code>node pay.mjs</code>.</p>
             <div class="code-panel" data-copy-wrap>
-              <pre class="code" data-copyable aria-label="Shell command: install the packages">npm install @x402/fetch @x402/hedera</pre>
+              <pre class="code" data-copyable aria-label="Shell command: install the packages">npm install @x402/fetch@2.33.0 @x402/hedera@2.33.0</pre>
             </div>
             <p>The client pays only in USDC on mainnet, and never more than 0.02 USDC a request. Take the venue id from the shop’s free list.</p>
             <p>For the test shop, set the network to <code>hedera:testnet</code>, the asset to <code>0.0.0</code> (HBAR) and the cap to <code>40000000</code> (0.4 HBAR), and ask <code>https://stakeout-rho.vercel.app/x402-testnet</code> for a venue from its own list.</p>
