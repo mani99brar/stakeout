@@ -7,6 +7,7 @@ Every call goes on a public log before the money moves, and a neutral third part
 
 **Website:** https://stakeout-rho.vercel.app &nbsp;·&nbsp; **Live view:** [/live](https://stakeout-rho.vercel.app/live/)
 &nbsp;·&nbsp; **Shop:** [/shop](https://stakeout-rho.vercel.app/shop/)
+&nbsp;·&nbsp; **Leash demo:** [/governed](https://stakeout-rho.vercel.app/governed/)
 
 Built from scratch at ETHGlobal Agentic Markets, 3 to 6 December 2026.
 
@@ -61,7 +62,7 @@ sha256 fingerprints of the plan and the scoring rule.
 | **Heir** | A trial of a new version of the agent's judgement started on mainnet on 6 December at 07:14 UTC. It runs six hours as a ghost and moves no money. See the [Live page](https://stakeout-rho.vercel.app/live/). |
 | **Court** | The Kleros contracts are built and tested. Today the owner's account holds the arbitrator's seat, and no Kleros case or ruling has run live yet. |
 | **Other chains** | A lending placement on Base is built and switched off. |
-| **Governed account** | A testnet demo on Arbitrum Sepolia, run on 6 December: the leash and the heir handover behind an official Bloxchain account. One held request was challenged in Kleros's test court and cancelled on its ruling. The live agent is unchanged. See [below](#the-leash-on-chain-a-governed-account-testnet-demo). |
+| **Governed account** | A testnet demo on Arbitrum Sepolia, run on 6 December: the leash and the heir handover behind an official Bloxchain account. One held request was challenged in Kleros's test court and cancelled on its ruling. The live agent is unchanged. See it on the [Leash page](https://stakeout-rho.vercel.app/governed/) and [below](#the-leash-on-chain-a-governed-account-testnet-demo). |
 
 ## The five trials
 
@@ -108,6 +109,9 @@ included: [the transcript](docs/fresh-agent-proof.md). Paid answers have been bo
 paid call has been made to the mainnet shop yet.
 
 ## The leash on chain: a governed account (testnet demo)
+
+**See it live:** https://stakeout-rho.vercel.app/governed/ reads the governed account and the court gate from
+Arbitrum Sepolia as you open it (test demo, test money).
 
 [governed/](governed/README.md) puts the leash and the heir handover behind a governed account of the
 [Bloxchain Protocol](https://www.npmjs.com/package/@bloxchain/contracts): the protocol's official `BasicAccount`

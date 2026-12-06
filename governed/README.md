@@ -1,5 +1,8 @@
 # The leash on chain: a governed account (testnet demo)
 
+**See it live:** https://stakeout-rho.vercel.app/governed/ reads the governed account and the court gate from
+Arbitrum Sepolia as you open it (test demo, test money).
+
 Stakeout's owner keeps the agent on a leash: how much it may hold in all, how much each risk grade may hold, the
 security floor and the loss stop. The agent may tighten that leash at once. It may only **ask** for a longer
 one, or for its heir to take the seat, and such a request has to wait on hold, where the owner can stop it and
