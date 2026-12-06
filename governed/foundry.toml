@@ -1,0 +1,19 @@
+[profile.default]
+src = "contracts"
+test = "test"
+out = "out"
+cache_path = "cache"
+libs = ["node_modules", "../contracts/lib"]
+# The Bloxchain Protocol pins this compiler in every file of its core.
+solc = "0.8.35"
+optimizer = true
+optimizer_runs = 200
+via_ir = true
+# Arbitrum Sepolia and Hedera both run Cancun opcodes.
+evm_version = "cancun"
+remappings = [
+  "forge-std/=../contracts/lib/forge-std/src/",
+  "@bloxchain/contracts/=node_modules/@bloxchain/contracts/",
+  "@openzeppelin/contracts/=node_modules/@openzeppelin/contracts/",
+  "@openzeppelin/contracts-upgradeable/=node_modules/@openzeppelin/contracts-upgradeable/",
+]

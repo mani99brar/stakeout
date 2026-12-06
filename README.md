@@ -35,6 +35,7 @@ sha256 fingerprints of the plan and the scoring rule.
   per grade, a security floor and a loss stop. Code refuses anything outside them.
   - To get a longer leash, the agent posts a request and waits four hours, in which anyone can challenge it.
   - The leash shortens at once on a loss stop, a guilty ruling, a costly false alarm or a broken promise.
+  - A testnet demo puts these rules on-chain, behind a governed account: [governed/](governed/README.md).
 - **Asks when it cannot tell.** When unsure, it prices the doubt, opens a one-hour market on the question
   and states in advance a rule that can only make it more cautious. It never bets in its own markets.
 - **Writes its own heir.** From how its calls turned out, it drafts a new version of its judgement: a changed
@@ -55,6 +56,7 @@ sha256 fingerprints of the plan and the scoring rule.
 | **Testnet** | Agent account `0.0.11726336`, owner `0.0.11718525`. Used for the five trials below. |
 | **Court** | The Kleros contracts are built and tested. Today the owner's account holds the arbitrator's seat, and no Kleros case or ruling has run live yet. |
 | **Other chains** | A lending placement on Base is built and switched off. |
+| **Governed account** | A testnet demo on Arbitrum Sepolia, run on 6 December: the leash and the heir handover behind an official Bloxchain account. One held request was challenged in Kleros's test court and cancelled on its ruling. The live agent is unchanged. See [below](#the-leash-on-chain-a-governed-account-testnet-demo). |
 
 ## The five trials
 
@@ -85,6 +87,37 @@ the team deployed, and one replays recorded mainnet data. Each one's full write-
 
 A request the shop cannot answer (a malformed id, an unknown venue or token) is turned away before any
 price is asked, so it costs nothing. A buyer client is in `scripts/shop-buy.ts`.
+
+## The leash on chain: a governed account (testnet demo)
+
+[governed/](governed/README.md) puts the leash and the heir handover behind a governed account of the
+[Bloxchain Protocol](https://www.npmjs.com/package/@bloxchain/contracts): the protocol's official `BasicAccount`
+on Arbitrum Sepolia. The agent's wallet may cut its leash at once. It may only ask for a raise or for a
+handover; the request waits on hold, where the owner can cancel it or approve it early by signature. Every
+other call is rejected on-chain. Run on 6 December 2026 with test wallets; the live agent is unchanged.
+
+Two more parts were added the same day. A relay carries a request from a Hedera test topic to the account and
+the decision back. A court gate, a small contract with one narrow role on the account, lets a held request
+pass when its hold ends unless somebody challenges it in Kleros's test court, and cancels it when the court
+rules to stop it. The owner still outranks the court, and the demo's gate has limits that
+[governed/README.md](governed/README.md#limits) lists.
+
+- Governed account [`0x098A081Cd305419CC5E87B2d213F4182FEe60b44`](https://sepolia.arbiscan.io/address/0x098A081Cd305419CC5E87B2d213F4182FEe60b44),
+  leash book [`0xe7d22fbfbe0040823173e2c52ce82b06c9d05b88`](https://sepolia.arbiscan.io/address/0xe7d22fbfbe0040823173e2c52ce82b06c9d05b88).
+- Allowed at once: [the agent cuts its own leash](https://sepolia.arbiscan.io/tx/0x12549929fa6edaa6a7bdf293cf4cf62f5ee36b13f8374937f86ec1e02e7e4451).
+- Rejected: [a call to an address that is not on the allowlist](https://sepolia.arbiscan.io/tx/0x3a01762846fdb3130974c1df604c6e8e8f2ea5e60ed9da576fdf92cbb7109173)
+  and [the agent approving its own request](https://sepolia.arbiscan.io/tx/0x56c253043d1db0725967072e07ec708c704b3f179be89fdbfd009a8e9261c8a4).
+- Held for review: [a raise the owner cancelled](https://sepolia.arbiscan.io/tx/0x3df67469857bb802bbefea5b0d4d3f182ded4350dc91da68e6db922441db94ca)
+  and [an heir the owner approved early](https://sepolia.arbiscan.io/tx/0x6f681eb9df292a778b431bb531183aee24e495a08d3c47ab8c30ea051a45bc43).
+- From Hedera: [the agent's request on its test topic](https://hashscan.io/testnet/transaction/1796540141.022961444),
+  [the same request on hold on the account](https://sepolia.arbiscan.io/tx/0x14a630feed62392b01d959b1403e68596e2a4fb60f9affc9255904b7ae095ddf),
+  and [the decision back on the topic](https://hashscan.io/testnet/transaction/1796540175.582953878).
+- In court: [a challenged request](https://v2-testnet.kleros.builders/#/cases/248/overview),
+  [a settle the court gate refused while the case ran](https://sepolia.arbiscan.io/tx/0x0dc0f6eb940fbfe9fa3b3114c917745a8ada87b76a992f4cc8c921dae3cb9053),
+  and, after the court ruled to stop it, [the gate cancelling the request](https://sepolia.arbiscan.io/tx/0xff99956b606cd5a468ab275ac01a049eb8b87361fda83bf53a5600bfb7130f4d).
+
+Set-up, architecture and every transaction: [governed/README.md](governed/README.md). What building on the
+protocol was like: [FEEDBACK.md](FEEDBACK.md).
 
 ## Run it
 
@@ -150,6 +183,7 @@ replayed week, which had no attack to catch, the model's caution cost a little m
 | `src/market/`, `src/heir/`, `src/court/` | Markets for unsure calls, heirs and ghost runs, court helpers |
 | `src/chains/base/` | The Base lending placement, switched off |
 | `contracts/` | The market contract and the Kleros arbitrable contract (Foundry) |
+| `governed/` | The testnet demo of the leash behind a governed account: its contracts, relay, court gate and records ([governed/README.md](governed/README.md)) |
 | `scripts/` | Owner orders, rehearsals, staged runs, the simulator, the shop server and buyer |
 | `sims/` | Testnet simulations, such as the wash-volume pools |
 | `site/` | The website ([site/README.md](site/README.md)) |

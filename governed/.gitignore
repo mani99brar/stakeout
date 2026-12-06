@@ -1,0 +1,5 @@
+out/
+cache/
+# A rehearsal against a Hedera testnet log of one's own (rehearse-relay.ts --hedera-testnet)
+deployments/hedera-testnet-rehearsal/
+deployments/hedera-testnet-rehearsal.json

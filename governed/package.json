@@ -1,0 +1,20 @@
+{
+  "name": "stakeout-governed",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Stakeout's leash and heir handover held by a governed account of the Bloxchain Protocol (official BasicAccount). Testnet demo on Arbitrum Sepolia.",
+  "engines": {
+    "node": "^24.22.1"
+  },
+  "dependencies": {
+    "@bloxchain/contracts": "2.0.0",
+    "@bloxchain/sdk": "2.0.2",
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}
