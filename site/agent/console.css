@@ -1,4 +1,4 @@
-/* Agent, the control room: the console (the watch lamp and six instruments), the shared parts of every field, and the
+/* Agent, the control room: the console (the agent's character and six instruments), the shared parts of every field, and the
    drawer. Every colour, face and size comes from the shared tokens; nothing is under 17px. Gauges move only when the
    record changes, and under reduced motion nothing moves at all. */
 
@@ -78,27 +78,42 @@ html { scrollbar-color: color-mix(in srgb, var(--ink-2) 55%, transparent) transp
   transition: background-color var(--dur-2) var(--ease-out);
 }
 .cr-face:focus-visible { outline-offset: 3px; }
-.cr-face .cr-pet { display: block; width: 100%; height: 100%; overflow: visible; }
 .cr-readouts { display: grid; gap: 0; width: 100%; margin: 0; }
 .cr-ro { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: var(--space-3); padding: 8px 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
 .cr-ro:last-child { border-bottom: 0; }
 .cr-ro dt { color: var(--ink-2); font-size: var(--step--1); }
 .cr-ro dd { margin: 0; min-width: 0; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0 8px; justify-self: end; text-align: right; font-family: var(--font-title); font-weight: 700; font-size: var(--step-0); font-variant-numeric: tabular-nums; }
 
-/* The watch lamp, drawn from the mark's parts (face.js). Grey while reading or unread, coral once awake. */
-.cr-pet__frame rect { fill: var(--ink); }
-.cr-pet__lid { fill: var(--ink); transition: transform var(--dur-3) var(--ease-in-out); }
-.cr-pet__eye { transform-box: fill-box; transform-origin: 50% 50%; transition: transform var(--dur-2) var(--ease-out); }
-.cr-pet__eye > * { transition: fill var(--dur-2) var(--ease-out); }
-.cr-pet__eye--agent > * { fill: var(--ink-2); }
-.cr-pet__eye--heir > * { fill: color-mix(in srgb, var(--ink-2) 50%, transparent); }
-.cr-pet[data-mood="awake"] .cr-pet__eye--agent > *, .cr-pet[data-mood="asleep"] .cr-pet__eye--agent > * { fill: var(--mark); }
-.cr-pet[data-heir="yes"] .cr-pet__eye--heir > * { fill: var(--mark); }
-.cr-pet[data-mood="awake"] .cr-pet__eye--agent { animation: cr-blink 7s var(--ease-in-out) 1.2s infinite; }
-.cr-pet[data-mood="asleep"] .cr-pet__eye, .cr-pet[data-mood="waiting"] .cr-pet__eye { transform: scaleY(0.18); }
-.cr-pet[data-mood="unread"] .cr-pet__eye { transform-origin: 50% 100%; transform: scaleY(0.5); }
-.cr-pet[data-guarded="yes"] .cr-pet__lid { transform: translateY(3px); }
-@keyframes cr-blink { 0%, 93%, 100% { transform: scaleY(1); } 95.5% { transform: scaleY(0.12); } }
+/* The agent's character and its heir (pet.js), drawn from the mark's parts in the mark's coral. Its size (--pet) is
+   set for each of the three sizes of the box it sits in, so the face, the hollow heir beside it and the heir's label
+   fit inside the box and never change its size. */
+.cr-char {
+  --pet: 122px; --lx: 0px; --ly: 0px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 100%;
+}
+.cr-char__stage { display: flex; align-items: flex-end; justify-content: center; gap: 4px; }
+.cr-char__face { display: block; width: var(--pet); height: auto; overflow: visible; }
+.cr-char__heir { display: block; width: calc(var(--pet) * 0.42); height: auto; margin-bottom: calc(var(--pet) * 0.02); overflow: visible; --lx: 0px; --ly: 0px; }
+.cr-char__tag { font-family: var(--font-text); font-size: var(--step--1); line-height: 1.2; color: var(--ink-2); white-space: nowrap; }
+.cr-char__face .pp-body > rect, .cr-char__face .pp-lid rect, .cr-char__face .pp-low rect { fill: var(--mark); }
+.cr-char__face .pp-eye { fill: var(--ink); transition: fill var(--dur-3) var(--ease-out); }
+.cr-char__heir rect { fill: none; stroke: var(--mark); stroke-width: 7; }
+.cr-char .pp-look { transform: translate(var(--lx), var(--ly)); transition: transform 260ms var(--ease-out); }
+.cr-char .pp-blink { transform-box: fill-box; transform-origin: 50% 50%; transition: transform 90ms var(--ease-out); }
+.cr-char.is-blink .cr-char__face .pp-blink, .cr-char__heir.is-blink .pp-blink { transform: scaleY(0.12); }
+.cr-char .pp-lid { transition: transform 420ms var(--ease-out); }
+.cr-char .pp-low { transform-box: fill-box; }
+/* Poses: the top slat is its lid. Wide open on alert, half down when quiet, shut when asleep or when nothing could
+   be read (then its eyes go grey). */
+.cr-char[data-pose="alert"] .cr-char__face .pp-lid { transform: translateY(-10px); }
+.cr-char[data-pose="quiet"] .cr-char__face .pp-lid { transform: translateY(22px); }
+.cr-char[data-pose="asleep"] .cr-char__face .pp-lid, .cr-char[data-pose="blind"] .cr-char__face .pp-lid { transform: translateY(14px); }
+.cr-char[data-pose="asleep"] .cr-char__face .pp-blink, .cr-char[data-pose="blind"] .cr-char__face .pp-blink { transform: scaleY(0.12); }
+.cr-char[data-pose="blind"] .cr-char__face .pp-eye { fill: var(--ink-2); }
+.cr-char[data-pose="reading"] .cr-char__face .pp-eye { fill: var(--ink-2); }
+.cr-char[data-pose="watching"] .cr-char__face .pp-low, .cr-char[data-pose="busy"] .cr-char__face .pp-low { animation: cr-breath 4.2s var(--ease-in-out) infinite alternate; }
+.cr-char[data-pose="quiet"] .cr-char__face .pp-low { animation: cr-breath 7s var(--ease-in-out) infinite alternate; }
+@keyframes cr-breath { to { transform: translateY(3px); } }
 
 /* The six instruments: one plain surface, parted by hairlines. Each is a button that opens its drawer. */
 .cr-insts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: minmax(300px, auto); gap: 1px; background: var(--line); }
@@ -209,7 +224,7 @@ svg[data-pos="unknown"] .sw-lever, [data-pos="unknown"] .sw-lever { transform: t
 .cr-inst:active, .cr-face:active { transform: scale(0.99); transition: transform var(--dur-1) var(--ease-out); }
 
 /* ------------------------------------------------------------ the console on narrower screens */
-/* Three instruments a row need about 300px each: below 1320px the lamp becomes a band over two columns. */
+/* Three instruments a row need about 300px each: below 1320px the character's panel becomes a band over two columns. */
 @media (max-width: 1319px) {
   .cr-console { grid-template-columns: minmax(0, 1fr); }
   .cr-facepanel {
@@ -218,6 +233,7 @@ svg[data-pos="unknown"] .sw-lever, [data-pos="unknown"] .sw-lever { transform: t
   }
   .cr-title { grid-area: title; align-self: end; }
   .cr-face { grid-area: face; max-width: none; }
+  .cr-char { --pet: 86px; }
   .cr-readouts { grid-area: ro; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); column-gap: var(--space-5); }
   .cr-readouts .cr-ro { grid-template-columns: minmax(0, 1fr); gap: 2px; border-bottom: 0; border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); padding-top: 10px; }
   .cr-readouts .cr-ro dd { justify-self: start; justify-content: flex-start; text-align: left; }
@@ -226,7 +242,12 @@ svg[data-pos="unknown"] .sw-lever, [data-pos="unknown"] .sw-lever { transform: t
 @media (max-width: 760px) {
   .cr-facepanel { grid-template-columns: 104px minmax(0, 1fr); grid-template-areas: "title title" "face ro"; padding: var(--space-4); column-gap: var(--space-4); }
   .cr-title { font-size: var(--step-2); }
-  .cr-face { padding: 12px; align-self: start; }
+  .cr-face { padding: 8px; align-self: start; }
+  /* The 104px box: the face and its heir side by side, with no room for the heir's label. The heir's strokes a
+     little heavier, so the small hollow face still reads. */
+  .cr-char { --pet: 58px; }
+  .cr-char__tag { display: none !important; }
+  .cr-char__heir rect { stroke-width: 10; }
   .cr-readouts { grid-template-columns: minmax(0, 1fr); }
   .cr-readouts .cr-ro { padding: 6px 0; border-top: 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
   .cr-readouts .cr-ro:last-child { border-bottom: 0; }
@@ -335,8 +356,8 @@ li > .cr-out:only-child { display: inline-flex; align-items: center; min-height:
 
 /* ------------------------------------------------------------ reduced motion: complete and still */
 @media (prefers-reduced-motion: reduce) {
-  .cr-skel, .cr-beat::after, .cr-pet__eye, .is-settling .g-mark > * { animation: none !important; }
-  .cr-drawer, .cr-drawer::backdrop, .g-fill, .g-needle, .sw-lever, .cr-pet__lid, .cr-pet__eye, .cr-inst, .cr-chev { transition: none !important; }
+  .cr-skel, .cr-beat::after, .cr-char .pp-low, .is-settling .g-mark > * { animation: none !important; }
+  .cr-drawer, .cr-drawer::backdrop, .g-fill, .g-needle, .sw-lever, .cr-char .pp-look, .cr-char .pp-blink, .cr-char .pp-lid, .cr-char__face .pp-eye, .cr-inst, .cr-chev { transition: none !important; }
   @starting-style { .cr-drawer[open] { transform: none; } }
   .cr-inst:active, .cr-face:active { transform: none; }
 }

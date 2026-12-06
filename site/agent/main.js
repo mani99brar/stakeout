@@ -4,7 +4,7 @@
 import { watchAgent } from '../shared/data/index.js';
 import { currentSet, setInfo, mountNetworkSwitch } from '../shared/sets.js';
 import { linkPages } from '../shared/shell.js';
-import { mountFace, glance } from './face.js';
+import { mountPet } from './pet.js';
 import { drawConsole, resizeConsole } from './console.js';
 import * as B from './bays.js';
 import { history, trials, next, TAPE } from './tape.js';
@@ -17,6 +17,7 @@ const $ = (s) => document.querySelector(s);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const cur = { d: null, mode: 'loading', name: null };
 let watch = null;
+let pet = null;
 let generation = 0;
 
 // ------------------------------------------------------------------ keeping the reader's place
@@ -168,7 +169,7 @@ function render(d, change) {
   drawConsole(consoleEl, D, cur.mode);
   const fresh = new Set((change && !change.first && change.added && change.added.timeline) || []);
   drawBays(D, fresh);
-  if (fresh.size) glance($('[data-face]'));
+  if (fresh.size && pet) pet.react();
 
   // The record could not be read, or a part of it: offer to read it again.
   const retry = $('[data-retry]');
@@ -225,7 +226,7 @@ function retry() {
 // ------------------------------------------------------------------ start
 
 function start() {
-  mountFace($('[data-face]'));
+  pet = mountPet($('[data-face]'));
   setSlot('trials', trials());
   const nx = $('[data-slot="next"]');
   if (nx) { nx.innerHTML = next(); linkPages(nx); }
