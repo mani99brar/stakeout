@@ -53,6 +53,33 @@ sha256 fingerprints of the plan and the scoring rule.
 - **Can be taken to court.** If its words and its money disagree, anyone can bring it before a Kleros court.
   A ruling against it costs its bond and cuts its leash.
 
+## How it decides
+
+Every five minutes the agent runs one round. The steps are fixed; only step 3 is the model's judgement.
+
+1. **Watch.** Read-only watchers follow Hedera's public records: admin-key use on a token, freezes, supply
+   jumps, a pool holding much less than at the last look, sharp price moves, an hour of trading as large as
+   the pool itself, contract changes. Watchers report signals; they never decide.
+2. **Grade.** Each venue gets a risk profile and a grade from A to D, with the evidence. D means no money.
+3. **Decide.** Plain rules speak first: price out of the position's range, the loss stop, a venue the leash
+   no longer lists, a cap exceeded. In a round where a rule speaks, the model is not asked. Otherwise a quick
+   check runs on a small model, and a deep review on the active version's model when the quick check asks for
+   one. The model is asked at once on an unusual signal, and at least every six hours. It answers every venue
+   with one word: STAY, PARTIAL, LEAVE or RE-ENTER. Money goes in only on a deep review's RE-ENTER.
+4. **Say it.** The call goes on a Hedera Consensus Service topic with its reason, its evidence links, the
+   model that decided, the hashes of its prompt and thresholds, and every lookup it made.
+5. **Move.** Seconds later fixed code builds the transactions that word allows, inside the leash, and puts
+   each receipt on the same topic.
+6. **Score.** The result is compared with the same position left alone, with simply holding the tokens and
+   with a twin that follows the plain rules only. The books go on the log about every 55 minutes.
+
+One decision, end to end, on mainnet: on 5 December at 22:44:35 UTC the model said RE-ENTER for the
+USDC / HBAR pool ("First entry: steady grade B, security 83 above the floor of 60 ...") and
+[the call went on the log](https://hashscan.io/mainnet/transaction/1796510675.300725195); 13 seconds later
+[the swap it allowed](https://hashscan.io/mainnet/transaction/1796510688.298833104) ran, and after the next
+call [the position was opened](https://hashscan.io/mainnet/transaction/1796512994.830737271). Every call
+since is on the [Live page](https://stakeout-rho.vercel.app/live/). The rules in full: [SPEC.md](SPEC.md).
+
 ## Status
 
 | | |
@@ -191,6 +218,32 @@ Two settings of note: `STAKEOUT_SCREEN_MODEL` picks the model of the quick check
 It cannot stop a drain done in one transaction, a freeze that lands first, a network lockout or a fall in
 HBAR's price. Hedera rarely announces admin changes ahead of time, so most live calls are STAY. In the
 replayed week, which had no attack to catch, the model's caution cost a little more than it earned.
+
+## Architecture
+
+```
+Hedera public records (mirror node)
+        |
+   watchers  ->  risk profile and grade  ->  plain rules  ->  model (quick check, deep review)
+                                                                  |
+                               the call, on the public log (HCS)  <-
+                                        |
+                  leash check  ->  fixed action module  ->  SaucerSwap pools and tokens
+                                        |
+        receipts, books and the three comparison lines  ->  the public log (HCS)
+```
+
+- **One process, three public topics.** The agent runs as one long-lived process with its own Hedera
+  account. It writes to three Hedera Consensus Service topics: its calls and receipts, its books, and
+  governance (the leash, the owner's orders, heir trials).
+- **The model is outside the money path.** It runs as a separate process that gets the profiles and returns
+  one word per venue. It never sees a key and cannot name a destination or an amount.
+- **The leash is checked in code** before every move, from the owner's signed message on the governance
+  topic.
+- **The shop** serves the same risk profiles to other agents over x402; payments go to the agent's account.
+- **The website** is static files that read the same public records from the reader's browser.
+
+The file map is below; the rules that hold where two parts meet are in [SPEC.md](SPEC.md), "How the parts fit".
 
 ## Where things are
 
