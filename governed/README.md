@@ -370,6 +370,13 @@ for this project.
     it sets the leash it asked for.
   - The undo takes the gate's wallet out of its role; the role and its grants stay on the account, two of them
     for good (the protocol does not let a grant on its own entry points be taken back).
+  - The scripts recognise the court contract by what its getters answer (its arbitrator, its registry, its
+    case page), not by its code. The independent check compared the deployed court and gate with the compiled
+    contracts once, by hand; a real set-up should do that in the script.
+  - The gate's contract tests (`forge test`) run against stand-ins for the account and the court. The real
+    account and the real court contract are exercised by the rehearsals on a local copy and by the real run.
+  - `gate.ts settle --send-refusal` checks at one block and sends at the next. It is for showing a refusal
+    while a case is plainly running; near a ruling or the end of a hold the call could go through instead.
 - The broadcaster submits the owner's signed approvals and set-up batches, so a broadcaster that stops working
   delays them. The owner can still cancel a request, or approve it after the hold, with its own transactions.
 - The fixed gas limits in the scripts fit today's fees on Arbitrum Sepolia. The rehearsal on a local copy does
