@@ -1,0 +1,28 @@
+{
+  "chainId": 421614,
+  "court": "0xA6b3BDD9aB7E95e426D3DF07A1201Afb863fA5B5",
+  "deployTx": "0x7eade118f7d820b017d3537ce3c4b2b3e7a84ee7bfb13b99381efa1ed85ae83c",
+  "bondTxs": [
+    "0x68747de84df19f7d4d512cdc1898114f02e97961b14e1f265677f3d3d32fd0ad"
+  ],
+  "agentSide": "0xBF6b9291db17bb3Ba785f3c4573838132BCa2B88",
+  "bondPerCaseWei": "2000000000000000",
+  "challengerDepositWei": "500000000000000",
+  "bondWithdrawalDelaySeconds": "86400",
+  "policyUri": "/ipfs/QmYoUzD34KVAP5VX1iXyMmGhVKgR1LgxfpemhakqxFScW5",
+  "policyPage": "https://github.com/mani99brar/stakeout/blob/main/POLICY.md",
+  "account": "0x098A081Cd305419CC5E87B2d213F4182FEe60b44",
+  "book": "0xe7d22fbfbe0040823173e2c52ce82b06c9d05b88",
+  "publicLog": {
+    "network": "testnet",
+    "agent": "0.0.11758124",
+    "owner": "0.0.11757522",
+    "arbitrator": "0.0.11758125",
+    "governanceTopic": "0.0.11758218",
+    "callsTopic": "0.0.11758214",
+    "booksTopic": "0.0.11758216"
+  },
+  "templateFile": "governed/court/held-request-template.json",
+  "pageSha256": "f7b18b2178a6a8645c754f2b63f80850006f13ace0237310f707ab4100064f67",
+  "deployedAt": "2026-12-06T07:30:35.000Z"
+}

@@ -46,7 +46,9 @@ const flag = (name: string): string | undefined => {
 };
 
 const run = JSON.parse(readFileSync(RECORD_FILE, 'utf8')) as RunRecord;
-const { sent: _unsettled, ...first } = run;
+// The run record's own notes on unsettled sends and on the gate do not go to the page as they are: the page's
+// `court` part is written below, and only while the gate holds its role.
+const { sent: _unsettled, gate: _gate, court: _court, heldCourt: _heldCourt, ...first } = run as RunRecord & { gate?: string; court?: string; heldCourt?: string };
 const page: Record<string, unknown> = { ...first, rpc: RPC };
 
 const relayFile = recordFileOf('demo');
@@ -97,7 +99,7 @@ if (existsSync(relayFile)) {
         group: 'held',
         text: `${opening} Its state is read live at the top of this page.`,
         refs: [onAccount, onHedera],
-        leash: `The agent asked for ${usd(total)}; that request is on hold.`,
+        leash: `The agent asked for ${usd(total)}; that request went on hold.`,
         live: true,
       });
       continue;
@@ -110,13 +112,15 @@ if (existsSync(relayFile)) {
     if (c.decision.status === 'COMPLETED') {
       entries.push({ at: c.decision.at, where: 'Arbitrum Sepolia', note: `Request ${number} was approved; the leash book went from ${usd(inBook)} to ${usd(total)}.`, link: c.decision.url });
       if (told) entries.push({ at: told.at, where: 'Hedera testnet', note: `The relay posted the decision on the topic (message ${told.message}). By the topic's own rules, ${usd(total)} is now in force there too.`, link: told.link });
-      story.push({ at: c.account.at, group: 'held', text: `${opening} It was approved, and the leash rose from ${usd(inBook)} to ${usd(total)}. The relay then told the topic.`, refs, leash: `A request from Hedera raised it to ${usd(total)}.` });
+      // Dated by the approval, the moment the leash changed, so the leash's history reads in order.
+      story.push({ at: c.decision.at, group: 'held', text: `${opening} It was approved, and the leash rose from ${usd(inBook)} to ${usd(total)}. The relay then told the topic.`, refs, leash: `A request from Hedera raised it to ${usd(total)}.` });
       inBook = total;
     } else {
-      const how = c.decision.status === 'CANCELLED' ? 'was cancelled' : 'was approved, but the leash book refused it';
+      const byGate = run.steps[`gateSettle${number}`]?.tx === c.decision.tx;
+      const how = c.decision.status === 'CANCELLED' ? (byGate ? 'was stopped by the court, and the court gate cancelled it' : 'was cancelled') : 'was approved, but the leash book refused it';
       entries.push({ at: c.decision.at, where: 'Arbitrum Sepolia', note: `Request ${number} ${how}; the leash stayed at ${usd(inBook)}.`, link: c.decision.url });
       if (told) entries.push({ at: told.at, where: 'Hedera testnet', note: `The relay posted that on the topic (message ${told.message}), so the request cannot come into force there by silence.`, link: told.link });
-      story.push({ at: c.account.at, group: 'held', text: `${opening} It ${how}. The relay then told the topic.`, refs });
+      story.push({ at: c.decision.at, group: 'held', text: `${opening} It ${how}. The relay then told the topic.`, refs, leash: `The agent asked for ${usd(total)}; that request ${how}.` });
     }
   }
 
@@ -125,6 +129,53 @@ if (existsSync(relayFile)) {
   // The requests the page reads live: the ones on hold first, then the decided ones, newest first.
   const watch = [...held, ...decided.reverse()];
   if (watch.length > 0) page.watch = watch;
+}
+
+// ---------- the court ----------
+
+// The court part is written only while the gate sits in its role: before that, and after an undo, the owner
+// alone reviews held requests and the page must not say otherwise.
+const withGate = run as RunRecord & { gate?: string; court?: string };
+const names = Object.keys(run.steps);
+const count = (prefix: string): number => names.filter((n) => n === prefix || n.startsWith(`${prefix}-`)).length;
+const seated = run.steps.gateRole !== undefined && count('gateUndo') <= count('gateReseat');
+if (withGate.gate && withGate.court && seated) {
+  const tx = (hash: string): string => `${run.explorer}/tx/${hash}`;
+  const caseLink = (dispute: string): string => `https://v2-testnet.kleros.builders/#/cases/${dispute}/overview`;
+  const entries: Entry[] = [];
+  const add = (name: string, note: string, link?: string): void => {
+    const step = run.steps[name];
+    if (step) entries.push({ at: step.at, where: 'Arbitrum Sepolia', note, link: link ?? tx(step.tx) });
+  };
+  add('heldCourtDeploy', "A court contract for held requests was deployed on Kleros's test court. Its case page asks the jurors one question: should this request be stopped before it takes effect?");
+  add('gateDeploy', 'The court gate was deployed. It can ask that court about a held request and carry the answer to the account, and nothing else.');
+  add('gateRole', 'The owner gave the court gate its role on the account: it may approve or cancel a held raise or handover.');
+  for (const name of names) {
+    const step = run.steps[name]!;
+    const filed = /^gateCase(\d+)(-\d+)?$/.exec(name);
+    const refused = /^gateRefused(\d+)(-\d+)?$/.exec(name);
+    const settled = /^gateSettle(\d+)$/.exec(name);
+    if (filed) {
+      const dispute = /dispute (\d+)/.exec(step.note)?.[1];
+      add(name, `Request ${filed[1]} was challenged${dispute ? `: case ${dispute} opened in the court` : ''}. Until the court rules, the gate will not settle the request.`, dispute ? caseLink(dispute) : undefined);
+    } else if (refused) {
+      const why = step.error === 'InCourt' ? 'a case about it was running' : step.error === 'BeforeReleaseTime' ? 'its hold had not ended' : `the answer was ${step.error ?? 'a refusal'}`;
+      add(name, `A settle of request ${refused[1]} was sent on purpose, to show the refusal. The gate refused it: ${why}.`);
+    } else if (settled) {
+      const n = settled[1];
+      if (step.inner === 'CANCELLED') add(name, `The court ruled to stop request ${n}. The gate cancelled it on the account at once.`);
+      else if (step.inner === 'COMPLETED') add(name, `Request ${n} passed: its hold was over and the court had not stopped it. The gate approved it and the leash book took the new leash.`);
+      else add(name, `The gate approved request ${n}, but the leash book refused the call.`);
+    }
+  }
+  entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  page.court = {
+    gate: withGate.gate,
+    court: withGate.court,
+    intro:
+      "A held request passes when its hold ends, unless somebody challenges it. A challenge opens a case in Kleros's test court (court 8 on Arbitrum Sepolia), and the court's ruling decides. A small contract, the court gate, carries the ruling to the account. The owner can still cancel a request or approve it early.",
+    entries,
+  };
 }
 
 const text = `${JSON.stringify(page, null, 2)}\n`;

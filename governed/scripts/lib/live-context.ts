@@ -23,20 +23,42 @@ const need = (name: string): string => {
   return value;
 };
 
-/** The name of a keyring entry. A key pasted here by mistake is refused before anything could print it. */
-const entry = (name: string): string => {
-  const value = need(name);
-  if (/^(0x)?[0-9a-fA-F]{64}$/.test(value)) throw new Error(`${name} must be the name of a keyring entry, not a key`);
+/**
+ * The name of a keyring entry, from an environment variable. A key pasted there by mistake is refused before
+ * anything could print it or pass it on: a name is letters, digits, dots, dashes and underscores only, and
+ * never holds 64 hex digits in a row, whatever surrounds them (quotes, spaces, a line break).
+ */
+export function keyringEntry(variable: string): string {
+  const value = (process.env[variable] ?? '').trim();
+  if (!value) throw new Error(`set ${variable} to the name of a keyring entry`);
+  if (/[0-9a-fA-F]{64}/.test(value) || !/^[A-Za-z0-9._-]{1,128}$/.test(value)) throw new Error(`${variable} must be the name of a keyring entry, not a key`);
   return value;
-};
+}
+
+/**
+ * The endpoint of the real run: https and a host with a name. A local copy of the network reports the same
+ * chain id, so the real keys must never reach one, however its address is spelled (127.0.0.1, 0, a plain
+ * number, ::1, localhost). Rehearsals have their own keys and their own context.
+ */
+export function publicEndpoint(rpc: string): string {
+  let url: URL;
+  try {
+    url = new URL(rpc);
+  } catch {
+    throw new Error('ARBITRUM_SEPOLIA_RPC_URL is not a URL');
+  }
+  const host = url.hostname;
+  const named = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(host);
+  if (url.protocol !== 'https:' || !named || /(^|\.)(localhost|local|internal|lan|home|test)$/i.test(host)) {
+    throw new Error('the real run talks to a public https endpoint only, never a local node; use the rehearsal');
+  }
+  return rpc;
+}
 
 export const RECORD_FILE = fileURLToPath(new URL('../../deployments/arbitrum-sepolia.json', import.meta.url));
 
 export async function liveContext(): Promise<Ctx> {
-  const rpc = process.env.ARBITRUM_SEPOLIA_RPC_URL ?? 'https://sepolia-rollup.arbitrum.io/rpc';
-  // A local copy of the network reports the same chain id. The real keys never sign on one, and its
-  // addresses never reach the real record: rehearsals have their own keys and context.
-  if (/^https?:\/\/(127\.|localhost|0\.0\.0\.0|\[::1\])/i.test(rpc)) throw new Error('the real run does not talk to a local node; use the rehearsal');
+  const rpc = publicEndpoint(process.env.ARBITRUM_SEPOLIA_RPC_URL ?? 'https://sepolia-rollup.arbitrum.io/rpc');
   const chain = arbitrumSepolia;
   const transport = http(rpc);
   const publicClient = createPublicClient({ chain, transport });
@@ -47,9 +69,9 @@ export async function liveContext(): Promise<Ctx> {
     const account = privateKeyToAccount(`0x${loadKey(keyringEntry)}` as Hex);
     return { address: account.address, wallet: createWalletClient({ account, chain, transport }) };
   };
-  const owner = party(entry('GOVERNED_OWNER_KEY'));
-  const agent = party(entry('GOVERNED_AGENT_KEY'));
-  const broadcaster = party(entry('GOVERNED_BROADCASTER_KEY'));
+  const owner = party(keyringEntry('GOVERNED_OWNER_KEY'));
+  const agent = party(keyringEntry('GOVERNED_AGENT_KEY'));
+  const broadcaster = party(keyringEntry('GOVERNED_BROADCASTER_KEY'));
   const recoveryInput = need('GOVERNED_RECOVERY_ADDRESS');
   if (!isAddress(recoveryInput)) throw new Error('GOVERNED_RECOVERY_ADDRESS is not an address');
   const recovery = getAddress(recoveryInput);

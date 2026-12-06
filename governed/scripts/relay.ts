@@ -21,7 +21,7 @@ import { arbitrumSepolia } from 'viem/chains';
 import { signerFromKeyring } from '../../src/hedera.js';
 import { approveEarly, cancelHeld, type Ctx, type RunRecord } from './lib/flow.js';
 import { openLog, publisherOf, recordFileOf, type LogName } from './lib/hedera-side.js';
-import { RECORD_FILE, liveContext } from './lib/live-context.js';
+import { RECORD_FILE, keyringEntry, liveContext } from './lib/live-context.js';
 import { decisionsPass, loadRecord, relayCtx, requestsPass, saveRecord, stateLines, type RelayRecord } from './lib/relay.js';
 
 const args = process.argv.slice(2);
@@ -74,9 +74,7 @@ switch (command) {
 
   case 'decisions': {
     const ctx = await account();
-    const ownerKey = process.env.GOVERNED_OWNER_KEY;
-    if (!ownerKey) throw new Error('set GOVERNED_OWNER_KEY');
-    const owner = await signerFromKeyring('testnet', ownerKey);
+    const owner = await signerFromKeyring('testnet', keyringEntry('GOVERNED_OWNER_KEY'));
     try {
       const published = await decisionsPass(ctx, openLog('demo'), publisherOf(openLog('demo', owner)), { record, save });
       console.log(published.length === 0 ? 'nothing to publish' : `published ${published.length}; record: ${file}`);

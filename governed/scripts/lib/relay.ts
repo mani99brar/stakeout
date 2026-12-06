@@ -499,7 +499,7 @@ export async function decisionsPass(ctx: Ctx, log: GovernanceSource, owner: Publ
         say(`${c.proposalId}: MISMATCH: approved on the account, but ${p.state} on the topic (${p.how}: ${p.why}). The book now holds a leash the topic does not; the agent's wallet can cut the book back at once.`);
       }
     } else {
-      const what = status === 'CANCELLED' ? 'cancelled by the owner' : 'approved, but the leash book refused the call, so nothing changed';
+      const what = status === 'CANCELLED' ? 'cancelled' : 'approved, but the leash book refused the call, so nothing changed';
       const reason = `On the governed account ${accountAddress} on Arbitrum Sepolia, request ${c.account.txId} was ${what}: ${c.decision.url}`;
       const already = p.challenges.find((ch) => ch.payer === roles.owner && ch.reason.includes(view.decided!.tx));
       if (already) {

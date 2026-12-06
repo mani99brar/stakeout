@@ -2,7 +2,8 @@
 
 Stakeout's owner keeps the agent on a leash: how much it may hold in all, how much each risk grade may hold, the
 security floor and the loss stop. The agent may tighten that leash at once. It may only **ask** for a longer
-one, or for its heir to take the seat, and such a request has to wait for review.
+one, or for its heir to take the seat, and such a request has to wait on hold, where the owner can stop it and
+anyone can challenge it in a Kleros court.
 
 On Hedera the agent's own code enforces this. Here the same rules are enforced by a **governed account of the
 Bloxchain Protocol**: the protocol's official `BasicAccount`, minted by its official `BasicFactory`, built with
@@ -17,9 +18,13 @@ Hedera mainnet is unchanged: it still checks its leash in its own code.
                           Arbitrum Sepolia
   agent wallet ── asks for a raise or an heir ──┐
   agent wallet ── signs a cut ─▶ broadcaster ───┤     ┌──────────────────┐   only the    ┌────────────┐
-  owner wallet ── cancels, approves, or signs ──┼────▶│ governed account │── account ───▶│ leash book │
-                  an early approval             │     │ (BasicAccount)   │   may write   │ (ours)     │
-  anyone else ──────────────── rejected ────────┘     └──────────────────┘               └────────────┘
+  owner wallet ── cancels, or signs an early ───┼────▶│ governed account │── account ───▶│ leash book │
+                  approval                      │     │ (BasicAccount)   │   may write   │ (ours)     │
+  anyone ─▶ court gate ── settles a held ───────┤     └──────────────────┘               └────────────┘
+            (ours)        request               │
+  anyone else ──────────────── rejected ────────┘
+               │
+               └─ asks ─▶ court contract ◀── a challenger files a case (Kleros test court)
 ```
 
 - **The leash book** ([contracts/LeashBook.sol](contracts/LeashBook.sol), ours) stores the leash and the hash
@@ -28,6 +33,9 @@ Hedera mainnet is unchanged: it still checks its leash in its own code.
   a longer leash; `handover` seats a new judgement version.
 - **The governed account** decides who may call which of the three, and when the call takes effect. Nothing
   else is on its allowlist: no other function, no other target.
+- **The court gate** ([contracts/CourtGate.sol](contracts/CourtGate.sol), ours) holds one narrow role on the
+  account: it may approve or cancel a held `raise` or `handover`, and nothing else. It does so only as a court
+  contract on Kleros's test court answers. See [the court gate](#the-court-gate-kleros-in-the-reviewing-seat).
 
 | Who | May | Takes effect |
 | --- | --- | --- |
@@ -35,18 +43,30 @@ Hedera mainnet is unchanged: it still checks its leash in its own code.
 | The agent | ask for a raise or for a handover | never by itself: the request waits on hold for a day |
 | The owner | cancel a held request | at once |
 | The owner | approve a held request | after the hold, or early with a signature the broadcaster submits |
+| Anyone | challenge a held request in the court | while the case runs, the gate settles nothing |
+| Anyone, through the court gate | have a held request settled | approved once its hold has ended, unless a case is running or the court said stop; cancelled at once when the court said stop |
 | The broadcaster | submit what the owner or the agent signed | it can start nothing alone |
 | Anyone else, anything else on the leash book | nothing | the account rejects the call |
 
 Nobody can run a `raise` or a `handover` at once: the two functions were registered on the account without
 that path, so no role can be given it. Only the owner could change that, by registering the function again.
 
+**What the gate changed.** In the first run, below, only the owner could let a held request through. Since the
+gate was given its role (6 December 2026, 07:51 UTC), a held raise or handover that nobody challenges and the
+owner does not cancel passes when its hold ends: anyone may then ask the gate to carry it out. That is
+Stakeout's own rule on Hedera, where an unchallenged request comes into force. The owner still outranks the
+court: it can cancel a held request, approve it early, or take the gate out of its role.
+
 The account also keeps the protocol's own powers, which this demo leaves as they come. The owner changes the
 set-up (allowlist, roles, the hold) with signed batches that the broadcaster submits. The recovery wallet can
-ask to take the ownership over, and gets it after a day unless it withdraws the request itself. An independent
-check of this set-up, on a local copy of the network, tried the ways by which the agent's wallet and the
-broadcaster's, working together, might run a `raise` or a `handover` without the owner. The account refused
-each one.
+ask to take the ownership over, and gets it after a day unless it withdraws the request itself.
+
+Two independent checks were run on a local copy of the network. The first, of the set-up before the gate,
+tried the ways by which the agent's wallet and the broadcaster's, working together, might run a `raise` or a
+`handover` at a time when only the owner could approve. The account refused each one. The second, of the
+gate, found that it can only approve or cancel a held `raise` or `handover` on the leash book, never before
+the hold has ended, and that taking its wallet out of its role stops it. It also found what the gate does not
+protect against; those points are under [Limits](#limits).
 
 ## How the protocol's parts are used
 
@@ -96,6 +116,48 @@ The leash values are the tiers of [POLICY.md](../POLICY.md) section 5 (tier 1: $
 grade B $300, grade C $100; tier 2: $1,000 with the same shares), in US cents. The two judgement versions are
 the folders under [brains/](../brains).
 
+## The court gate: Kleros in the reviewing seat
+
+Stakeout's rule is that a request comes into force unless somebody challenges it, and that a court decides a
+challenge. The governed account alone cannot say that: on it, a held request waits for an approval for ever.
+The court gate adds it without any change to the account, because the protocol lets a contract hold a role.
+
+- **The gate** has no owner, no upgrade and no money. Its account and its court are fixed when it is deployed.
+  Anyone may call `settle(request number)`. The gate asks the court contract about that request, by an id it
+  derives itself (the account's address, a dash, the request's number), and then:
+  - a case is running: it refuses (`InCourt`);
+  - the court ruled "Stop it": it cancels the request on the account, at once;
+  - otherwise: it approves the request. The account itself refuses that until the hold has ended
+    (`BeforeReleaseTime`), so an unchallenged request passes when its hold ends and not before.
+- **The court contract** is the repository's own [LeashDispute](../contracts/src/court/LeashDispute.sol),
+  unchanged, on court 8 of Kleros v2 on Arbitrum Sepolia. It is deployed for this demo with a case page
+  written for held requests ([court/held-request-template.json](court/held-request-template.json)).
+  The jurors answer one question: *should this request be stopped before it takes effect?* They stop it when
+  the request on the account is not what the agent posted on its Hedera topic, when it breaks the rules for
+  asking in [POLICY.md](../POLICY.md) section 5, or when its promise is already false. Otherwise they let it
+  pass. The agent's side posts a bond per case, which a "Stop it" ruling pays to the challenger; a challenger
+  pays the court's fee and a deposit.
+- **The role** (one owner-signed batch): a new role that holds the gate alone, with approve and cancel on the
+  leash book's `raise` and `handover` and on the account's two matching entry points.
+  `npx tsx scripts/gate.ts undo` is the owner's way back: it takes the gate's wallet out of the role, and every
+  settle is refused from then on.
+
+### The gate's real run (6 December 2026)
+
+- Court gate: [`0xfBdCC4EAC9D47Fe87d282F931D847c3302A8C423`](https://sepolia.arbiscan.io/address/0xfBdCC4EAC9D47Fe87d282F931D847c3302A8C423)
+- Court contract for held requests: [`0xA6b3BDD9aB7E95e426D3DF07A1201Afb863fA5B5`](https://sepolia.arbiscan.io/address/0xA6b3BDD9aB7E95e426D3DF07A1201Afb863fA5B5)
+
+| Result | What happened | Transaction |
+| --- | --- | --- |
+| Set-up | The court contract for held requests is deployed by the agent's side, which posts a bond for two cases | [0x7eade118…](https://sepolia.arbiscan.io/tx/0x7eade118f7d820b017d3537ce3c4b2b3e7a84ee7bfb13b99381efa1ed85ae83c), [0x68747de8…](https://sepolia.arbiscan.io/tx/0x68747de84df19f7d4d512cdc1898114f02e97961b14e1f265677f3d3d32fd0ad) |
+| Set-up | The court gate is deployed for the account and that court | [0x04ba334f…](https://sepolia.arbiscan.io/tx/0x04ba334f9517c937b0f21002f1cd1a5f613df030fde6c998b0d6badaeacf527b) |
+| Challenged | A challenger (a wallet with no role on the account) files a case about request 9, the tier 3 request that came from Hedera. Grounds: the agent posted two leash requests 98 seconds apart, and it has no record that earned the tier. [Case 248](https://v2-testnet.kleros.builders/#/cases/248/overview) | [0x4dead9f5…](https://sepolia.arbiscan.io/tx/0x4dead9f55f8bc97647353407405f8aa5faf7285e299433fd6e29c9e42edf1c37) |
+| Set-up | The owner gives the gate its role on the account (request 10) | [0x98291b61…](https://sepolia.arbiscan.io/tx/0x98291b6192ef6ef4625546ae8db307ec54e345a6855d9bc66172bcf45804b69c) |
+| **Rejected** (reverts) | A settle of request 9 is sent while the case runs. The gate refuses it: `InCourt` | [0x0dc0f6eb…](https://sepolia.arbiscan.io/tx/0x0dc0f6eb940fbfe9fa3b3114c917745a8ada87b76a992f4cc8c921dae3cb9053) |
+
+The challenge was filed by the demo's own challenger wallet, and says so in its text. The case page, the
+evidence and the jurors' votes are public on the court's site.
+
 ## The relay: a request from Hedera, the decision back
 
 The agent lives on Hedera and asks for a longer leash there, with a `proposal` message on its governance topic.
@@ -108,7 +170,8 @@ what is in force for it.
   Hedera testnet                                      Arbitrum Sepolia
   agent posts a request  ──▶  relay (agent's wallet)  ──▶  request on hold on the account
   on its governance topic                                  │
-                                                           ▼  the owner approves or cancels
+                                                           ▼  the owner, or the court gate,
+                                                           │  approves or cancels
   owner's `bypass` (approved)   ◀──  relay (owner's   ◀──  the account's decision
   or `challenge` (cancelled)         Hedera key)
 ```
@@ -117,16 +180,18 @@ what is in force for it.
   can hold is opened on the account as a `raise` (or a `handover` for an heir) by the agent's wallet, and goes
   on hold there. A request that also changes something the book does not hold (the data budget, paid sources,
   lookup tools) is not carried, because the approval on the account would not have covered it.
-- **Decisions.** `relay.ts decisions` reads the account. When a carried request was approved, the owner's key
-  posts a `bypass` on the topic, the message the agent's rules already have for "the owner ends the waiting
-  period", and the request comes into force on Hedera too. When it was cancelled, or the book refused it, the
-  owner's key posts a `challenge`, so the request can never come into force by silence. While the request is on
-  hold, nothing is posted. Before posting anything, the relay checks that the request on the account is the
-  very call it opened, argument for argument.
-- **Silence.** On Hedera an unchallenged request comes into force when its challenge period ends; on the account
-  silence never approves. So the demo's topic is read with a challenge period of 30 days, far longer than the
-  account's one-day hold, and the test agent writes the same end into each request. Within the demo, a request
-  comes into force on Hedera only through the decision on the account.
+- **Decisions.** `relay.ts decisions` reads the account. When a carried request was approved (by the owner, or
+  by the court gate after its hold), the owner's key posts a `bypass` on the topic, the message the agent's
+  rules already have for "the owner ends the waiting period", and the request comes into force on Hedera too.
+  When it was cancelled (by the owner, or by the court gate after a "Stop it" ruling), or the book refused it,
+  the owner's key posts a `challenge`, so the request can never come into force by silence. While the request
+  is on hold, nothing is posted. Before posting anything, the relay checks that the request on the account is
+  the very call it opened, argument for argument.
+- **Silence.** On Hedera an unchallenged request comes into force when its challenge period ends. On the
+  account it passes when its one-day hold has ended and somebody asks the court gate to settle it. The two
+  clocks are not the same, so the demo's topic is read with a challenge period of 30 days, far longer than the
+  account's hold, and the test agent writes the same end into each request. Within the demo, a request comes
+  into force on Hedera only through the decision on the account.
 
 The relay is a command, not a service: each run does one pass and stops. Whoever runs it is trusted to run it
 honestly, as the owner already is: the half that carries requests signs only with the agent's wallet, and the
@@ -219,6 +284,26 @@ npx tsx scripts/relay.ts decisions             # the account back to Hedera
 npx tsx scripts/relay.ts state
 ```
 
+The court gate, rehearsed on a local copy (it deploys the court contract there as the real run does, files
+cases, and delivers each ruling as the court would). Build the court contract first: `forge build` in
+`contracts/` at the repository root.
+
+```
+npx tsx scripts/rehearse-held-case.ts
+```
+
+The court gate for real. The challenger is one more test wallet, with no role on the account:
+
+```
+npx tsx scripts/gate.ts court --cases 2 --send   # the court contract for held requests, and the bond
+npx tsx scripts/gate.ts deploy                   # the gate
+npx tsx scripts/gate.ts role                     # the owner seats the gate
+GATE_CHALLENGER_KEY=<keyring entry> npx tsx scripts/gate.ts challenge --request <n> --reason "<why>" --send
+npx tsx scripts/gate.ts status --request <n>     # reads only
+npx tsx scripts/gate.ts settle --request <n>     # anyone may; refused while a case runs or the hold lasts
+npx tsx scripts/gate.ts undo                     # the owner takes the gate out of its role
+```
+
 ## What is in this folder
 
 | Path | What it is |
@@ -229,6 +314,10 @@ npx tsx scripts/relay.ts state
 | `scripts/lib/flow.ts` | Every step: mint, deploy, allowlist, roles, and the actions |
 | `scripts/rehearse.ts`, `scripts/live.ts` | The rehearsal and the real run |
 | `scripts/owner.ts` | The owner cancels a held request |
+| `contracts/CourtGate.sol`, `test/CourtGate.t.sol` | The court gate and its tests |
+| `court/held-request-template.json` | The case page the jurors read for a held request |
+| `scripts/lib/gate.ts`, `scripts/lib/held-court.ts`, `scripts/gate.ts` | The gate's steps: the court contract, the gate, its role, a challenge, a settle, the undo |
+| `scripts/rehearse-gate.ts`, `scripts/rehearse-held-case.ts` | The gate's rehearsals on a local copy |
 | `scripts/lib/hedera-side.ts`, `scripts/hedera-demo.ts` | The Hedera side of the demo: accounts, a log of its own, the first leash, the test agent's requests |
 | `scripts/lib/relay.ts`, `scripts/relay.ts` | The relay: requests to the account, decisions back, and the state of both sides |
 | `scripts/rehearse-relay.ts` | The relay's rehearsal on a local copy |
@@ -236,8 +325,9 @@ npx tsx scripts/relay.ts state
 | `deployments/` | The records of the real runs |
 
 Third-party code: the Bloxchain Protocol's contracts and SDK come from npm (`@bloxchain/contracts`,
-`@bloxchain/sdk`), with `viem`. None of their files is kept in this repository. Everything in this folder was
-written for this project.
+`@bloxchain/sdk`), with `viem`; the court gate also imports OpenZeppelin's `Strings`, which the protocol's
+package brings with it. None of their files is kept in this repository. Everything in this folder was written
+for this project.
 
 ## Limits
 
@@ -248,11 +338,29 @@ written for this project.
   comes into force. The relay's demo bridges that with a long challenge period on its own topic (see above).
 - The relay is run by hand and trusted like the owner. It carries what happened; it proves nothing to either
   chain. A message bridge between the two networks, or the protocol on Hedera, would remove it.
-- Only the agent's wallet can open a request. It can open as many as it likes; each one waits for the owner.
-  If that wallet is lost, the owner first has to give the role to a new one.
+- Only the agent's wallet can open a request. It can open as many as it likes. If that wallet is lost, the
+  owner first has to give the role to a new one.
+- The court gate is a demo of the idea, with gaps a real one must close:
+  - The bond at the court is the agent's side's. Nobody can file a case while less than one case of bond is
+    free, and a request nobody can challenge passes after its hold. The agent's side could let the bond run
+    out, withdraw it with a day's notice, or file a weak case about its own request to occupy the court. A real
+    gate should refuse to approve while the court cannot take a case, and open a fresh window for challenges
+    after each ruling. Anyone can post bond for the agent's side, and the owner can cancel.
+  - The hold is the whole window for challenges. Once a request has passed, a later ruling changes nothing.
+    After a ruling that does not stop a request, or a court that refuses to rule, the request passes as soon as
+    its hold has ended.
+  - A court that never rules leaves a challenged request where it is; only the owner can then decide it.
+  - A challenger can file again after each case that does not stop the request, and so keep it in court, for
+    the court's fee each time. The owner can cut that short.
+  - Request numbers are predictable, so a case can be filed about a request before it exists.
+  - A `raise` sets the whole leash. A raise on hold is not cancelled by a cut made meanwhile: when it passes,
+    it sets the leash it asked for.
+  - The undo takes the gate's wallet out of its role; the role and its grants stay on the account, two of them
+    for good (the protocol does not let a grant on its own entry points be taken back).
 - The broadcaster submits the owner's signed approvals and set-up batches, so a broadcaster that stops working
   delays them. The owner can still cancel a request, or approve it after the hold, with its own transactions.
 - The fixed gas limits in the scripts fit today's fees on Arbitrum Sepolia. The rehearsal on a local copy does
   not count the network's charge for posting data, which is zero today.
 - The account answers some of its read functions only to a wallet that holds a role. The website reads a held
-  request by naming the owner's address as the caller of a read-only call; it signs and sends nothing.
+  request by naming the owner's address as the caller of a read-only call, and the court's state through the
+  gate's open `preview`; it signs and sends nothing.

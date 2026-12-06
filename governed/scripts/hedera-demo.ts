@@ -35,7 +35,7 @@ import {
   topicUrl,
   type LogName,
 } from './lib/hedera-side.js';
-import { RECORD_FILE } from './lib/live-context.js';
+import { RECORD_FILE, keyringEntry } from './lib/live-context.js';
 import { leashFromBook, loadRecord, readBook, rolesOf, saveRecord } from './lib/relay.js';
 import { VENUES } from './lib/values.js';
 
@@ -48,16 +48,8 @@ const save = (): void => saveRecord(file, record);
 // The wallets of the first run on Arbitrum Sepolia: the same keys hold the same addresses on Hedera.
 const run = JSON.parse(readFileSync(RECORD_FILE, 'utf8')) as RunRecord;
 
-/** The name of a keyring entry, from the environment. A key pasted here by mistake is refused. */
-function entry(variable: string): string {
-  const value = process.env[variable];
-  if (!value) throw new Error(`set ${variable} to the name of a keyring entry`);
-  if (/^(0x)?[0-9a-fA-F]{64}$/.test(value)) throw new Error(`${variable} must be the name of a keyring entry, not a key`);
-  return value;
-}
-
 async function withSigner<T>(variable: string, job: (signer: Signer) => Promise<T>): Promise<T> {
-  const signer = await signerFromKeyring('testnet', entry(variable));
+  const signer = await signerFromKeyring('testnet', keyringEntry(variable));
   try {
     return await job(signer);
   } finally {

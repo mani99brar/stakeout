@@ -27,6 +27,7 @@ import { consensusToIso } from '../../src/log/time.js';
 import type { Leash, Proposal, Thresholds } from '../../src/types.js';
 import { FakeHedera } from '../../test/log/fake-hedera.js';
 import { raiseParams } from './lib/book.js';
+import { keyringEntry } from './lib/live-context.js';
 import { approveEarly, cancelHeld, fund, runAll, verify, type Ctx } from './lib/flow.js';
 import {
   DEMO_CHALLENGE_PERIOD_MS,
@@ -270,9 +271,8 @@ if (!onTestnet) {
   for (const line of await stateLines(ctx.publicClient, ctx.chain, ctx.record, side.reader, record)) console.log(line);
 } else {
   // The rehearsal log on Hedera testnet, with the demo's keys; the account side is the local copy.
-  const ownerKey = process.env.GOVERNED_OWNER_KEY;
-  const agentKey = process.env.GOVERNED_AGENT_KEY;
-  if (!ownerKey || !agentKey) throw new Error('set GOVERNED_OWNER_KEY and GOVERNED_AGENT_KEY to the keyring entries');
+  const ownerKey = keyringEntry('GOVERNED_OWNER_KEY');
+  const agentKey = keyringEntry('GOVERNED_AGENT_KEY');
   const file = recordFileOf('rehearsal');
   const record = loadRecord(file);
   topicsOf('rehearsal');
