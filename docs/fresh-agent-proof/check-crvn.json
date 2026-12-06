@@ -1,0 +1,145 @@
+{
+  "ok": true,
+  "command": "check",
+  "shop": "https://stakeout-rho.vercel.app/x402-testnet",
+  "network": "hedera:testnet",
+  "request": {
+    "method": "POST",
+    "path": "/check",
+    "body": {
+      "venueId": "hedera:saucerswap-v2:0.0.11746080",
+      "amountUsd": 25
+    }
+  },
+  "paid": {
+    "amount": "40000000",
+    "display": "0.4 HBAR",
+    "asset": "0.0.0",
+    "token": "HBAR",
+    "to": "0.0.11726336",
+    "from": "0.0.11718522",
+    "transaction": "0.0.7162784@1796546621.371776991",
+    "explorer": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796546621-371776991"
+  },
+  "answer": {
+    "kind": "pre-deposit-check",
+    "venueId": "hedera:saucerswap-v2:0.0.11746080",
+    "amountUsd": 25,
+    "answer": "no",
+    "reasons": [
+      "1 alarm the agent's watchers reported for this venue stands now.",
+      "swap-activity (unusual), reported 2026-12-06T08:14:13.434Z, stands until 2026-12-06T14:14:13.434Z: In the 60 minutes to 2026-12-06T08:14:13.434Z, the pool account 0.0.11746080 of SaucerSwap V2 HBAR/CRVN 0.30% took 12 swaps, paid for by 2 accounts (the busiest, 0.0.11746086, paid for 6). Their gross volume came to 1.47 times the pool's balance of 0.0.15058 and 3.22 times its balance of 0.0.11746078, and 99.7% of it went back the other way: the net change over that time was 17934900 of 0.0.15058 and 0 of 0.0.11746078 (smallest units, as the pool saw it). For scale, the busiest mainnet pool (0.0.3964804) peaked at 0.35 times its balance in an hour on 4-5 Dec 2026, with 80-84% going back (arbitrage). Swaps paid for by the agent's own account are left out. The account counted for a swap is the one that paid for its transaction.",
+      "$25 would be 30.55% of the $82 in the venue; the limit is 20%.",
+      "The grade and scores are stated for a labelled rehearsal on a test network, not earned on the venue's record: Staged on Hedera testnet, on contracts the team deployed, 5 and 6 Dec 2026"
+    ],
+    "checks": [
+      {
+        "rule": "grade",
+        "pass": true,
+        "detail": "The venue is graded B."
+      },
+      {
+        "rule": "security-floor",
+        "pass": true,
+        "detail": "Security scores 80 against a floor of 60."
+      },
+      {
+        "rule": "blocking-finding",
+        "pass": true,
+        "detail": "No finding is marked blocking."
+      },
+      {
+        "rule": "paused-now",
+        "pass": true,
+        "detail": "Nothing in the venue is reported paused or frozen."
+      },
+      {
+        "rule": "standing-alarm",
+        "pass": false,
+        "detail": "1 alarm the agent's watchers reported for this venue stands now."
+      },
+      {
+        "rule": "size",
+        "pass": false,
+        "detail": "$25 would be 30.55% of the $82 in the venue; the limit is 20%."
+      }
+    ],
+    "decidedBy": {
+      "by": "rule",
+      "rules": {
+        "securityFloor": 60,
+        "maxShareOfVenuePct": 20
+      }
+    },
+    "grade": "B",
+    "scores": {
+      "security": 80,
+      "price": 70,
+      "profit": 60,
+      "sentiment": 80
+    },
+    "gradedAt": "2026-12-06T08:41:03.051Z",
+    "servedAt": "2026-12-06T08:43:51.118Z",
+    "evidence": [
+      {
+        "what": "The pool's Swap events in that time on the mirror node",
+        "url": "https://testnet.mirrornode.hedera.com/api/v1/contracts/0.0.11746080/results/logs?topic0=0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67&timestamp=gte:1796541253.434000000&timestamp=lte:1796544853.434000000&order=asc&limit=100",
+        "at": "2026-12-06T08:14:13.434Z"
+      },
+      {
+        "what": "What the pool account 0.0.11746080 holds",
+        "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.11746080/tokens",
+        "at": "2026-12-06T08:14:13.434Z"
+      },
+      {
+        "what": "Pool account 0.0.11746080 on the explorer",
+        "url": "https://hashscan.io/testnet/account/0.0.11746080"
+      },
+      {
+        "what": "The account that paid for the most swaps, 0.0.11746086",
+        "url": "https://hashscan.io/testnet/account/0.0.11746086"
+      }
+    ],
+    "alarms": [
+      {
+        "watcher": "swap-activity",
+        "severity": "unusual",
+        "reportedAt": "2026-12-06T08:14:13.434Z",
+        "standsUntil": "2026-12-06T14:14:13.434Z",
+        "summary": "In the 60 minutes to 2026-12-06T08:14:13.434Z, the pool account 0.0.11746080 of SaucerSwap V2 HBAR/CRVN 0.30% took 12 swaps, paid for by 2 accounts (the busiest, 0.0.11746086, paid for 6). Their gross volume came to 1.47 times the pool's balance of 0.0.15058 and 3.22 times its balance of 0.0.11746078, and 99.7% of it went back the other way: the net change over that time was 17934900 of 0.0.15058 and 0 of 0.0.11746078 (smallest units, as the pool saw it). For scale, the busiest mainnet pool (0.0.3964804) peaked at 0.35 times its balance in an hour on 4-5 Dec 2026, with 80-84% going back (arbitrage). Swaps paid for by the agent's own account are left out. The account counted for a swap is the one that paid for its transaction.",
+        "evidence": [
+          {
+            "what": "The pool's Swap events in that time on the mirror node",
+            "url": "https://testnet.mirrornode.hedera.com/api/v1/contracts/0.0.11746080/results/logs?topic0=0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67&timestamp=gte:1796541253.434000000&timestamp=lte:1796544853.434000000&order=asc&limit=100",
+            "at": "2026-12-06T08:14:13.434Z"
+          },
+          {
+            "what": "What the pool account 0.0.11746080 holds",
+            "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.11746080/tokens",
+            "at": "2026-12-06T08:14:13.434Z"
+          },
+          {
+            "what": "Pool account 0.0.11746080 on the explorer",
+            "url": "https://hashscan.io/testnet/account/0.0.11746080"
+          },
+          {
+            "what": "The account that paid for the most swaps, 0.0.11746086",
+            "url": "https://hashscan.io/testnet/account/0.0.11746086"
+          }
+        ],
+        "id": "swap-activity:0.0.11746080:2026-12-06T08:00:00.000Z",
+        "at": "2026-12-06T08:13:02.203Z",
+        "venueId": "hedera:saucerswap-v2:0.0.11746080"
+      }
+    ],
+    "hasStake": false,
+    "stakeNote": "I have no money there; this is a read, not a stake.",
+    "drill": "Staged on Hedera testnet, on contracts the team deployed, 5 and 6 Dec 2026",
+    "payment": {
+      "transaction": "0.0.7162784@1796546621.371776991",
+      "payer": "0.0.11718522",
+      "network": "hedera:testnet",
+      "url": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796546621-371776991"
+    }
+  }
+}

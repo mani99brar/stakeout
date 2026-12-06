@@ -1,0 +1,228 @@
+{
+  "ok": true,
+  "command": "read",
+  "shop": "https://stakeout-rho.vercel.app/x402-testnet",
+  "network": "hedera:testnet",
+  "request": {
+    "method": "GET",
+    "path": "/read/hedera:saucerswap-v2:0.0.11746080"
+  },
+  "paid": {
+    "amount": "40000000",
+    "display": "0.4 HBAR",
+    "asset": "0.0.0",
+    "token": "HBAR",
+    "to": "0.0.11726336",
+    "from": "0.0.11718522",
+    "transaction": "0.0.7162784@1796546611.618816341",
+    "explorer": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796546611-618816341"
+  },
+  "answer": {
+    "kind": "venue-read",
+    "venueId": "hedera:saucerswap-v2:0.0.11746080",
+    "venue": {
+      "id": "hedera:saucerswap-v2:0.0.11746080",
+      "chain": "hedera",
+      "network": "testnet",
+      "kind": "saucerswap-v2-pool",
+      "name": "SaucerSwap V2 HBAR/CRVN 0.30%",
+      "contract": "0.0.11746080",
+      "tokens": [
+        "0.0.15058",
+        "0.0.11746078"
+      ],
+      "exposure": "moving"
+    },
+    "gradedAt": "2026-12-06T08:41:03.051Z",
+    "servedAt": "2026-12-06T08:43:42.103Z",
+    "grade": "B",
+    "scores": {
+      "security": 80,
+      "price": 70,
+      "profit": 60,
+      "sentiment": 80
+    },
+    "summary": "DRILL (a rehearsal, not a real finding): For this staged run the venue starts at grade B, as the owner states for every venue in it; on its real testnet record it grades lower.",
+    "evidence": [
+      {
+        "key": "contract-control",
+        "finding": "DRILL (a rehearsal, not a real finding): the owner states no blocking finding for this venue at the start of the run.",
+        "concern": "low",
+        "evidence": [
+          {
+            "what": "This venue on HashScan",
+            "url": "https://hashscan.io/testnet/contract/0.0.11746080"
+          }
+        ]
+      },
+      {
+        "key": "activity",
+        "finding": "Fee income (estimate): it could not be estimated, because a price is missing or fewer than 7 finished days of volume are on record.",
+        "concern": "medium",
+        "evidence": [
+          {
+            "what": "Daily volume from the exchange's API",
+            "url": "https://test-api.saucerswap.finance/v2/pools/conversionRates/110?from=1793664000&to=1796601600&interval=DAY"
+          },
+          {
+            "what": "The pool contract (fee tier, active liquidity, protocol fee share)",
+            "url": "https://hashscan.io/testnet/contract/0.0.11746080"
+          }
+        ]
+      },
+      {
+        "key": "token-admin-keys",
+        "finding": "WHBAR (0.0.15058) keys: supply (can mint and burn): contract 0.0.15057, whose code cannot be changed. It has no admin, wipe, freeze, pause, KYC, fee-schedule key, and a key missing at creation can never be added.",
+        "concern": "low",
+        "evidence": [
+          {
+            "what": "WHBAR (0.0.15058) on the explorer",
+            "url": "https://hashscan.io/testnet/token/0.0.15058"
+          },
+          {
+            "what": "Mirror-node record of WHBAR's keys",
+            "url": "https://testnet.mirrornode.hedera.com/api/v1/tokens/0.0.15058"
+          },
+          {
+            "what": "Contract 0.0.15057 on the explorer",
+            "url": "https://hashscan.io/testnet/contract/0.0.15057"
+          }
+        ]
+      },
+      {
+        "key": "contract-control",
+        "finding": "The pool contract 0.0.11746080 is not a proxy and its bytecode shows no upgrade function. No pause function was found in its bytecode. Its Hedera admin key is the contract itself, so no outside key can change the entity. The factory's owner is account 0.0.3923, held by one ED25519 key (5214e944…); in this design the owner sets the protocol's share of fees, not who may withdraw. These points come from a scan of the deployed bytecode and the mirror node, not from verified source.",
+        "concern": "low",
+        "evidence": [
+          {
+            "what": "Contract 0.0.11746080 on the explorer",
+            "url": "https://hashscan.io/testnet/contract/0.0.11746080"
+          },
+          {
+            "what": "Factory 0.0.1197038 on the explorer",
+            "url": "https://hashscan.io/testnet/contract/0.0.1197038"
+          },
+          {
+            "what": "The factory owner's account 0.0.3923",
+            "url": "https://hashscan.io/testnet/account/0.0.3923"
+          }
+        ]
+      },
+      {
+        "key": "network",
+        "finding": "The status page shows no open incident for this network. The network itself has an exploit on record: $600k on 2023-03-10 (Improper Access Control). A network-wide stop locks every venue at once and cannot be exited during it.",
+        "concern": "low",
+        "evidence": [
+          {
+            "what": "Hedera status page",
+            "url": "https://status.hedera.com"
+          },
+          {
+            "what": "DefiLlama hacks list",
+            "url": "https://defillama.com/hacks"
+          }
+        ]
+      },
+      {
+        "key": "token-admin-keys",
+        "finding": "CRVN (0.0.11746078) has no keys at all: nobody can freeze, wipe, pause, mint or change it.",
+        "concern": "none",
+        "evidence": [
+          {
+            "what": "CRVN (0.0.11746078) on the explorer",
+            "url": "https://hashscan.io/testnet/token/0.0.11746078"
+          },
+          {
+            "what": "Mirror-node record of CRVN's keys",
+            "url": "https://testnet.mirrornode.hedera.com/api/v1/tokens/0.0.11746078"
+          }
+        ]
+      },
+      {
+        "key": "pause-state",
+        "finding": "Nothing is frozen or paused now: no token is paused or deleted, and the pool's account is not frozen for either token.",
+        "concern": "none",
+        "evidence": [
+          {
+            "what": "The pool account's token balances and freeze status",
+            "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.11746080/tokens"
+          }
+        ]
+      },
+      {
+        "key": "oracle",
+        "finding": "The pool prices from its own trades and trusts no outside price feed.",
+        "concern": "none",
+        "evidence": [
+          {
+            "what": "Pool contract 0.0.11746080",
+            "url": "https://hashscan.io/testnet/contract/0.0.11746080"
+          }
+        ]
+      },
+      {
+        "key": "history",
+        "finding": "No exploit is recorded against this venue or its tokens in DefiLlama's hacks list. The list is not complete, so this is absence of a record, not proof.",
+        "concern": "none",
+        "evidence": [
+          {
+            "what": "DefiLlama hacks list",
+            "url": "https://defillama.com/hacks"
+          }
+        ]
+      },
+      {
+        "key": "history",
+        "finding": "Talk: no negative item names this venue or its tokens in the last 30 days. Sources read: cointelegraph-hacks, defillama-hacks, hedera-blog, hedera-status, rekt-news. Talk moves the sentiment score only; it never justifies entering.",
+        "concern": "none",
+        "evidence": [
+          {
+            "what": "DefiLlama hacks list",
+            "url": "https://defillama.com/hacks"
+          }
+        ]
+      }
+    ],
+    "alarms": [
+      {
+        "watcher": "swap-activity",
+        "severity": "unusual",
+        "reportedAt": "2026-12-06T08:14:13.434Z",
+        "standsUntil": "2026-12-06T14:14:13.434Z",
+        "summary": "In the 60 minutes to 2026-12-06T08:14:13.434Z, the pool account 0.0.11746080 of SaucerSwap V2 HBAR/CRVN 0.30% took 12 swaps, paid for by 2 accounts (the busiest, 0.0.11746086, paid for 6). Their gross volume came to 1.47 times the pool's balance of 0.0.15058 and 3.22 times its balance of 0.0.11746078, and 99.7% of it went back the other way: the net change over that time was 17934900 of 0.0.15058 and 0 of 0.0.11746078 (smallest units, as the pool saw it). For scale, the busiest mainnet pool (0.0.3964804) peaked at 0.35 times its balance in an hour on 4-5 Dec 2026, with 80-84% going back (arbitrage). Swaps paid for by the agent's own account are left out. The account counted for a swap is the one that paid for its transaction.",
+        "evidence": [
+          {
+            "what": "The pool's Swap events in that time on the mirror node",
+            "url": "https://testnet.mirrornode.hedera.com/api/v1/contracts/0.0.11746080/results/logs?topic0=0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67&timestamp=gte:1796541253.434000000&timestamp=lte:1796544853.434000000&order=asc&limit=100",
+            "at": "2026-12-06T08:14:13.434Z"
+          },
+          {
+            "what": "What the pool account 0.0.11746080 holds",
+            "url": "https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.11746080/tokens",
+            "at": "2026-12-06T08:14:13.434Z"
+          },
+          {
+            "what": "Pool account 0.0.11746080 on the explorer",
+            "url": "https://hashscan.io/testnet/account/0.0.11746080"
+          },
+          {
+            "what": "The account that paid for the most swaps, 0.0.11746086",
+            "url": "https://hashscan.io/testnet/account/0.0.11746086"
+          }
+        ],
+        "id": "swap-activity:0.0.11746080:2026-12-06T08:00:00.000Z",
+        "at": "2026-12-06T08:13:02.203Z",
+        "venueId": "hedera:saucerswap-v2:0.0.11746080"
+      }
+    ],
+    "hasStake": false,
+    "stakeNote": "I have no money there; this is a read, not a stake.",
+    "drill": "Staged on Hedera testnet, on contracts the team deployed, 5 and 6 Dec 2026",
+    "payment": {
+      "transaction": "0.0.7162784@1796546611.618816341",
+      "payer": "0.0.11718522",
+      "network": "hedera:testnet",
+      "url": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796546611-618816341"
+    }
+  }
+}
