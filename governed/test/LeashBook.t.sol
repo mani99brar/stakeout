@@ -7,8 +7,8 @@ import {LeashBook} from "../contracts/LeashBook.sol";
 contract LeashBookTest is Test {
     address internal constant ACCOUNT = address(0xACC0);
     bytes32 internal constant VENUES = keccak256("hedera:saucerswap-v2:0.0.10418141\nhedera:saucerswap-v2:0.0.3964804");
-    bytes32 internal constant SEAT = 0x1abb002206141a3ac86c82e1912ab080994558707f61d6451a43078bd3a76401;
-    bytes32 internal constant HEIR = 0x550885adab4dc630c4f21c9e19f17db7ed286373b5f886be0ba88941b963cc1e;
+    bytes32 internal constant SEAT = 0x550885adab4dc630c4f21c9e19f17db7ed286373b5f886be0ba88941b963cc1e;
+    bytes32 internal constant HEIR = 0x1abb002206141a3ac86c82e1912ab080994558707f61d6451a43078bd3a76401;
 
     LeashBook internal book;
 
@@ -166,30 +166,71 @@ contract LeashBookTest is Test {
         vm.stopPrank();
     }
 
-    function testFuzz_ACutNeverRaisesAnything(
-        uint64 total,
-        uint64 a,
-        uint64 b,
-        uint64 c,
-        uint64 moving,
-        uint16 floor,
-        uint16 stop
-    ) public {
-        LeashBook.Leash memory before = book.leash();
-        vm.prank(ACCOUNT);
-        try book.cut(total, a, b, c, moving, floor, stop) {
-            LeashBook.Leash memory l = book.leash();
-            assertLe(l.maxTotalCents, before.maxTotalCents);
-            assertLe(l.maxGradeACents, before.maxGradeACents);
-            assertLe(l.maxGradeBCents, before.maxGradeBCents);
-            assertLe(l.maxGradeCCents, before.maxGradeCCents);
-            assertLe(l.maxMovingCents, before.maxMovingCents);
-            assertGe(l.securityFloor, before.securityFloor);
-            assertTrue(l.lossStopBps != 0 && l.lossStopBps <= before.lossStopBps);
-            assertEq(l.venuesHash, before.venuesHash);
-        } catch {
-            LeashBook.Leash memory l = book.leash();
-            assertEq(keccak256(abi.encode(l)), keccak256(abi.encode(before)));
+    /// Cuts drawn around the current values, so that some are accepted and some refused, twelve in a row,
+    /// starting with the loss stop on or off. An accepted cut never loosens anything and leaves a valid
+    /// leash; a refused one changes nothing.
+    function testFuzz_ACutNeverRaisesAnything(uint256 seed, bool stopOff) public {
+        if (stopOff) {
+            vm.prank(ACCOUNT);
+            book.raise(50_000, 50_000, 30_000, 10_000, 30_000, 60, 0, VENUES);
         }
+        for (uint256 i = 0; i < 12; i++) {
+            LeashBook.Leash memory before = book.leash();
+            uint256 r = uint256(keccak256(abi.encode(seed, i)));
+            uint64 total = uint64(bound(uint32(r), 0, uint256(before.maxTotalCents) + 2));
+            uint64 a = uint64(bound(uint32(r >> 32), 0, uint256(before.maxGradeACents) + 2));
+            uint64 b = uint64(bound(uint32(r >> 64), 0, uint256(before.maxGradeBCents) + 2));
+            uint64 c = uint64(bound(uint32(r >> 96), 0, uint256(before.maxGradeCCents) + 2));
+            uint64 moving = uint64(bound(uint32(r >> 128), 0, uint256(before.maxMovingCents) + 2));
+            uint16 floor = uint16(bound(uint32(r >> 160), before.securityFloor > 2 ? before.securityFloor - 2 : 0, 101));
+            uint16 stop = uint16(bound(uint32(r >> 192), 0, uint256(before.lossStopBps) + 2));
+            vm.prank(ACCOUNT);
+            try book.cut(total, a, b, c, moving, floor, stop) {
+                LeashBook.Leash memory l = book.leash();
+                assertLe(l.maxTotalCents, before.maxTotalCents);
+                assertLe(l.maxGradeACents, before.maxGradeACents);
+                assertLe(l.maxGradeBCents, before.maxGradeBCents);
+                assertLe(l.maxGradeCCents, before.maxGradeCCents);
+                assertLe(l.maxMovingCents, before.maxMovingCents);
+                assertGe(l.securityFloor, before.securityFloor);
+                if (before.lossStopBps != 0) assertTrue(l.lossStopBps != 0 && l.lossStopBps <= before.lossStopBps);
+                assertEq(l.venuesHash, before.venuesHash);
+                assertLe(l.maxGradeACents, l.maxTotalCents);
+                assertLe(l.maxGradeBCents, l.maxGradeACents);
+                assertLe(l.maxGradeCCents, l.maxGradeBCents);
+                assertLe(l.maxMovingCents, l.maxTotalCents);
+                assertTrue(keccak256(abi.encode(l)) != keccak256(abi.encode(before)));
+            } catch {
+                assertEq(keccak256(abi.encode(book.leash())), keccak256(abi.encode(before)));
+            }
+        }
+    }
+
+    /// The draw above must reach both branches, or it proves nothing: against a fresh book each time, a cut
+    /// drawn the same way is accepted for some seeds and refused for others.
+    function test_TheFuzzDrawReachesBothBranches() public {
+        uint256 accepted;
+        uint256 refused;
+        for (uint256 seed = 0; seed < 200; seed++) {
+            LeashBook fresh = new LeashBook(ACCOUNT, book.leash(), SEAT);
+            LeashBook.Leash memory before = fresh.leash();
+            uint256 r = uint256(keccak256(abi.encode(seed, uint256(0))));
+            vm.prank(ACCOUNT);
+            try fresh.cut(
+                uint64(bound(uint32(r), 0, uint256(before.maxTotalCents) + 2)),
+                uint64(bound(uint32(r >> 32), 0, uint256(before.maxGradeACents) + 2)),
+                uint64(bound(uint32(r >> 64), 0, uint256(before.maxGradeBCents) + 2)),
+                uint64(bound(uint32(r >> 96), 0, uint256(before.maxGradeCCents) + 2)),
+                uint64(bound(uint32(r >> 128), 0, uint256(before.maxMovingCents) + 2)),
+                uint16(bound(uint32(r >> 160), before.securityFloor > 2 ? before.securityFloor - 2 : 0, 101)),
+                uint16(bound(uint32(r >> 192), 0, uint256(before.lossStopBps) + 2))
+            ) {
+                accepted++;
+            } catch {
+                refused++;
+            }
+        }
+        assertGt(accepted, 10);
+        assertGt(refused, 10);
     }
 }

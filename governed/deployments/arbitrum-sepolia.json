@@ -119,6 +119,7 @@
       "gasUsed": 573447,
       "txId": "6",
       "inner": "FAILED",
+      "error": "RaisesALimit(maxTotal)",
       "note": "The agent signed a cut that asks for tier 2. The leash book refused it and the account recorded the call as failed."
     },
     "rejectedTarget": {

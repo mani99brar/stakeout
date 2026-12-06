@@ -13,6 +13,7 @@
 import official from '@bloxchain/contracts/official-deployed-addresses.json' with { type: 'json' };
 import {
   BasicFactory,
+  ENGINE_BLOX_EVENTS_ABI,
   EngineBlox,
   GUARD_CONTROLLER_FUNCTION_SELECTORS,
   GUARD_CONTROLLER_OPERATION_TYPES,
@@ -46,7 +47,7 @@ import {
   type RoleConfigAction,
 } from '@bloxchain/sdk';
 import { basicAccountAbi } from '@bloxchain/sdk/abi';
-import { keccak256, toBytes, type Address, type Chain, type Hex, type PublicClient, type TransactionReceipt, type WalletClient } from 'viem';
+import { decodeErrorResult, hexToString, keccak256, parseEventLogs, toBytes, type Address, type Chain, type Hex, type PublicClient, type TransactionReceipt, type WalletClient } from 'viem';
 import { BOOK_ABI, bookBytecode, cutParams, handoverParams, leashStruct, raiseParams } from './book.js';
 import {
   AGENT_ROLE,
@@ -96,6 +97,8 @@ export interface RunRecord {
   accountBlock?: number;
   book?: Address;
   steps: Record<string, StepRecord>;
+  /** A step whose transaction was sent and whose result is not in `steps` yet: its name and the hash. */
+  sent?: Record<string, Hex>;
 }
 
 export interface Ctx {
@@ -108,6 +111,8 @@ export interface Ctx {
   record: RunRecord;
   save: () => void;
   say: (line: string) => void;
+  /** The step that is running, set by `step`. */
+  current?: string;
 }
 
 // Gas is always given, never estimated. The account catches a failed inner call and records it as FAILED,
@@ -139,6 +144,12 @@ export function book(ctx: Ctx): Address {
 export const guardAs = (ctx: Ctx, who: Party) => new GuardController(ctx.publicClient, who.wallet, account(ctx), ctx.chain);
 
 export async function settle(ctx: Ctx, hash: Hex): Promise<{ receipt: TransactionReceipt; base: Omit<StepRecord, 'note'> }> {
+  // The hash goes into the record before the wait. If the wait fails (a lost connection, a rate limit),
+  // the next run finds it and stops, and nobody sends the same step twice.
+  if (ctx.current !== undefined) {
+    ctx.record.sent = { ...ctx.record.sent, [ctx.current]: hash };
+    ctx.save();
+  }
   const receipt = await ctx.publicClient.waitForTransactionReceipt({ hash, timeout: 180_000 });
   const block = await ctx.publicClient.getBlock({ blockNumber: receipt.blockNumber });
   return {
@@ -153,15 +164,32 @@ export async function settle(ctx: Ctx, hash: Hex): Promise<{ receipt: Transactio
   };
 }
 
-/** Runs one step unless the record already holds it. */
+/**
+ * Runs one step unless the record already holds it. A step sends one transaction. If an earlier run sent
+ * it and stopped before its result was recorded, this stops and names the hash: a person looks the
+ * transaction up, then either removes the entry under `sent` (it never landed) or settles it by hand.
+ * Sending it again could mint a second account or open a second request.
+ */
 export async function step(ctx: Ctx, name: string, run: () => Promise<StepRecord>): Promise<StepRecord> {
   const done = ctx.record.steps[name];
   if (done) {
     ctx.say(`${name}: already done (${done.tx})`);
     return done;
   }
-  const result = await run();
+  const lost = ctx.record.sent?.[name];
+  if (lost) throw new Error(`step ${name} was sent as ${lost} and its result was never recorded: look that transaction up before running this again`);
+  ctx.current = name;
+  let result: StepRecord;
+  try {
+    result = await run();
+  } finally {
+    delete ctx.current;
+  }
   ctx.record.steps[name] = result;
+  if (ctx.record.sent) {
+    delete ctx.record.sent[name];
+    if (Object.keys(ctx.record.sent).length === 0) delete ctx.record.sent;
+  }
   ctx.save();
   ctx.say(`${name}: ${result.status}${result.inner ? `, the account recorded ${result.inner}` : ''}${result.error ? `, rejected with ${result.error}` : ''} (${result.tx})`);
   return result;
@@ -437,6 +465,12 @@ export async function cancelHeld(ctx: Ctx, name: string, txId: bigint, note: str
 export async function approveEarly(ctx: Ctx, name: string, txId: bigint, note: string): Promise<StepRecord> {
   return step(ctx, name, async () => {
     const asOwner = guardAs(ctx, ctx.owner);
+    // Read the request back first: the owner signs for a held call to the leash book and for nothing else.
+    const held = await asOwner.getTransaction(txId);
+    if (Number(held.status) !== 1) throw new Error(`request ${txId} is not on hold`);
+    if (held.params.target.toLowerCase() !== book(ctx).toLowerCase()) throw new Error(`request ${txId} does not call the leash book`);
+    const wanted: string[] = [SELECTORS.raise, SELECTORS.handover];
+    if (!wanted.includes(held.params.executionSelector.toLowerCase())) throw new Error(`request ${txId} is neither a raise nor a handover`);
     const params = await asOwner.createMetaTxParams(
       account(ctx),
       sel.APPROVE_TIMELOCK_EXECUTION_META_SELECTOR,
@@ -490,8 +524,29 @@ export async function signedCut(ctx: Ctx, name: string, values: LeashValues, exp
     });
     const { receipt, base } = await settle(ctx, sent.hash);
     if (receipt.status !== 'success') throw new Error(`the signed cut reverted (${sent.hash})`);
-    return { ...base, ...innerStatus(ctx, receipt, expected), note };
+    const inner = innerStatus(ctx, receipt, expected);
+    if (expected === 'COMPLETED') return { ...base, ...inner, note };
+    // The account kept the book's own error. It has to be the refusal of a raise, not any failure.
+    const error = bookRefusal(ctx, receipt);
+    if (!error.startsWith('RaisesALimit(')) throw new Error(`the book refused the cut with ${error}, expected RaisesALimit (${sent.hash})`);
+    return { ...base, ...inner, error, note };
   });
+}
+
+/** The leash book's error inside a call the account recorded as failed, as text: `RaisesALimit(maxTotal)`. */
+export function bookRefusal(ctx: Ctx, receipt: TransactionReceipt): string {
+  const results = parseEventLogs({ abi: ENGINE_BLOX_EVENTS_ABI, logs: receipt.logs, eventName: 'TxExecutionResult' }).filter(
+    (log) => log.address.toLowerCase() === account(ctx).toLowerCase(),
+  );
+  const data = (results[results.length - 1]?.args as { result?: Hex } | undefined)?.result;
+  if (!data || data === '0x') return 'no error data';
+  try {
+    const decoded = decodeErrorResult({ abi: BOOK_ABI, data });
+    const args = (decoded.args ?? []).map((arg) => (typeof arg === 'string' && /^0x[0-9a-f]{64}$/i.test(arg) ? hexToString(arg as Hex, { size: 32 }) : String(arg)));
+    return `${decoded.errorName}(${args.join(', ')})`;
+  } catch {
+    return `unknown error ${data.slice(0, 10)}`;
+  }
 }
 
 export async function cut(ctx: Ctx): Promise<void> {
@@ -575,8 +630,13 @@ export async function verify(ctx: Ctx): Promise<void> {
   const judgement = await read<Hex>('judgement');
   const pending = await guardAs(ctx, ctx.owner).getPendingTransactions();
   const problems: string[] = [];
-  if (leash.maxTotalCents !== TIER_1_HALVED.maxTotalCents) problems.push(`the leash total is ${leash.maxTotalCents} cents, expected ${TIER_1_HALVED.maxTotalCents}`);
-  if (leash.maxGradeBCents !== TIER_1_HALVED.maxGradeBCents) problems.push(`grade B is ${leash.maxGradeBCents} cents`);
+  const expected = leashStruct(TIER_1_HALVED);
+  for (const field of Object.keys(expected) as (keyof typeof expected)[]) {
+    if (String(leash[field]).toLowerCase() !== String(expected[field]).toLowerCase()) problems.push(`the leash's ${field} is ${leash[field]}, expected ${expected[field]}`);
+  }
+  if ((await read<bigint>('leashVersion')) !== 2n) problems.push('the leash is not at version 2');
+  if ((await read<bigint>('judgementVersion')) !== 2n) problems.push('the judgement is not at version 2');
+  if ((await read<Address>('account')).toLowerCase() !== account(ctx).toLowerCase()) problems.push('the book answers to another account');
   if (judgement.toLowerCase() !== JUDGEMENT_HEIR.toLowerCase()) problems.push(`the judgement in the seat is ${judgement}`);
   const held = txIdOf(ctx, 'raiseOnHold');
   if (pending.length !== 1 || pending[0] !== held) problems.push(`on hold: [${pending.join(', ')}], expected only ${held}`);

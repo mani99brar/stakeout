@@ -23,23 +23,33 @@ const need = (name: string): string => {
   return value;
 };
 
+/** The name of a keyring entry. A key pasted here by mistake is refused before anything could print it. */
+const entry = (name: string): string => {
+  const value = need(name);
+  if (/^(0x)?[0-9a-fA-F]{64}$/.test(value)) throw new Error(`${name} must be the name of a keyring entry, not a key`);
+  return value;
+};
+
 export const RECORD_FILE = fileURLToPath(new URL('../../deployments/arbitrum-sepolia.json', import.meta.url));
 
 export async function liveContext(): Promise<Ctx> {
   const rpc = process.env.ARBITRUM_SEPOLIA_RPC_URL ?? 'https://sepolia-rollup.arbitrum.io/rpc';
+  // A local copy of the network reports the same chain id. The real keys never sign on one, and its
+  // addresses never reach the real record: rehearsals have their own keys and context.
+  if (/^https?:\/\/(127\.|localhost|0\.0\.0\.0|\[::1\])/i.test(rpc)) throw new Error('the real run does not talk to a local node; use the rehearsal');
   const chain = arbitrumSepolia;
   const transport = http(rpc);
   const publicClient = createPublicClient({ chain, transport });
   // Test network only: every script here refuses any other chain.
   if ((await publicClient.getChainId()) !== arbitrumSepolia.id) throw new Error('this endpoint is not Arbitrum Sepolia');
 
-  const party = (entry: string): Party => {
-    const account = privateKeyToAccount(`0x${loadKey(entry)}` as Hex);
+  const party = (keyringEntry: string): Party => {
+    const account = privateKeyToAccount(`0x${loadKey(keyringEntry)}` as Hex);
     return { address: account.address, wallet: createWalletClient({ account, chain, transport }) };
   };
-  const owner = party(need('GOVERNED_OWNER_KEY'));
-  const agent = party(need('GOVERNED_AGENT_KEY'));
-  const broadcaster = party(need('GOVERNED_BROADCASTER_KEY'));
+  const owner = party(entry('GOVERNED_OWNER_KEY'));
+  const agent = party(entry('GOVERNED_AGENT_KEY'));
+  const broadcaster = party(entry('GOVERNED_BROADCASTER_KEY'));
   const recoveryInput = need('GOVERNED_RECOVERY_ADDRESS');
   if (!isAddress(recoveryInput)) throw new Error('GOVERNED_RECOVERY_ADDRESS is not an address');
   const recovery = getAddress(recoveryInput);

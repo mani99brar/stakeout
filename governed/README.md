@@ -1,0 +1,165 @@
+# The leash on chain: a governed account (testnet demo)
+
+Stakeout's owner keeps the agent on a leash: how much it may hold in all, how much each risk grade may hold, the
+security floor and the loss stop. The agent may tighten that leash at once. It may only **ask** for a longer
+one, or for its heir to take the seat, and such a request has to wait for review.
+
+On Hedera the agent's own code enforces this. Here the same rules are enforced by a **governed account of the
+Bloxchain Protocol**: the protocol's official `BasicAccount`, minted by its official `BasicFactory`, built with
+`@bloxchain/contracts` 2.0.0 and `@bloxchain/sdk` 2.0.2 at the addresses those packages declare.
+
+This is a **testnet demo on Arbitrum Sepolia, run on 6 December 2026**, with test wallets. The live agent on
+Hedera mainnet is unchanged: it still checks its leash in its own code.
+
+## How it fits together
+
+```
+                          Arbitrum Sepolia
+  agent wallet ── asks for a raise or an heir ──┐
+  agent wallet ── signs a cut ─▶ broadcaster ───┤     ┌──────────────────┐   only the    ┌────────────┐
+  owner wallet ── cancels, approves, or signs ──┼────▶│ governed account │── account ───▶│ leash book │
+                  an early approval             │     │ (BasicAccount)   │   may write   │ (ours)     │
+  anyone else ──────────────── rejected ────────┘     └──────────────────┘               └────────────┘
+```
+
+- **The leash book** ([contracts/LeashBook.sol](contracts/LeashBook.sol), ours) stores the leash and the hash
+  of the judgement version in the seat. Only the governed account may write to it. It has three functions:
+  `cut` refuses any call that raises a limit, lowers the security floor or loosens the loss stop; `raise` sets
+  a longer leash; `handover` seats a new judgement version.
+- **The governed account** decides who may call which of the three, and when the call takes effect. Nothing
+  else is on its allowlist: no other function, no other target.
+
+| Who | May | Takes effect |
+| --- | --- | --- |
+| The agent | cut its own leash (it signs; the broadcaster submits) | at once |
+| The agent | ask for a raise or for a handover | never by itself: the request waits on hold for a day |
+| The owner | cancel a held request | at once |
+| The owner | approve a held request | after the hold, or early with a signature the broadcaster submits |
+| The broadcaster | submit what the owner or the agent signed | it can start nothing alone |
+| Anyone else, anything else on the leash book | nothing | the account rejects the call |
+
+Nobody can run a `raise` or a `handover` at once: the two functions were registered on the account without
+that path, so no role can be given it. Only the owner could change that, by registering the function again.
+
+The account also keeps the protocol's own powers, which this demo leaves as they come. The owner changes the
+set-up (allowlist, roles, the hold) with signed batches that the broadcaster submits. The recovery wallet can
+ask to take the ownership over, and gets it after a day unless it withdraws the request itself. An independent
+check of this set-up, on a local copy of the network, tried the ways by which the agent's wallet and the
+broadcaster's, working together, might run a `raise` or a `handover` without the owner. The account refused
+each one.
+
+## How the protocol's parts are used
+
+- **The official mint.** `scripts/lib/flow.ts` reads `official-deployed-addresses.json` from
+  `@bloxchain/contracts`, checks that the network is an official one, and calls `BasicFactory.cloneBlox` through
+  the SDK. The account is a clone of the audited `BasicAccount`; no protocol file is copied or changed here.
+- **The allowlist** (one owner-signed batch, `guardConfigBatchRequestAndApprove`): registers the three functions
+  of the leash book and lists the book as their only target. `cut` is registered with the signed
+  request-and-approve actions only. `raise` and `handover` are registered with request, approve, cancel and the
+  signed approval, and without request-and-approve.
+- **The roles** (one owner-signed batch, `roleConfigBatchRequestAndApprove`): a new role for the agent with
+  `SIGN_META_REQUEST_AND_APPROVE` on `cut` and `EXECUTE_TIME_DELAY_REQUEST` on `raise` and `handover`; the owner
+  gets approve, cancel and the signed approval on `raise` and `handover`; the broadcaster gets the matching
+  submit actions. The account checks every call on two things, the function to run and the entry point it came
+  through, so each grant is made on both.
+- **Signed approvals** use the protocol's EIP-712 meta-transactions (`MetaTransactionSigner`).
+- **Rejected calls** are sent on purpose, with fixed gas and after a dry run that confirms the expected error,
+  so that each refusal is a transaction anyone can look up.
+
+## The run on Arbitrum Sepolia (6 December 2026)
+
+- Governed account: [`0x098A081Cd305419CC5E87B2d213F4182FEe60b44`](https://sepolia.arbiscan.io/address/0x098A081Cd305419CC5E87B2d213F4182FEe60b44)
+- Leash book: [`0xe7d22fbfbe0040823173e2c52ce82b06c9d05b88`](https://sepolia.arbiscan.io/address/0xe7d22fbfbe0040823173e2c52ce82b06c9d05b88)
+- Official `BasicFactory` that minted the account: [`0xd0B7fb73518a6F02A06213c909EcB9F410C48Da8`](https://sepolia.arbiscan.io/address/0xd0B7fb73518a6F02A06213c909EcB9F410C48Da8)
+
+| Result | What happened | Transaction |
+| --- | --- | --- |
+| Set-up | The governed account is minted by the official `BasicFactory` (hold: one day) | [0x2d1be658…](https://sepolia.arbiscan.io/tx/0x2d1be658146bbe118fdf1c266fdb1645f8099f017f6ba25ac317d305b1bd97fd) |
+| Set-up | The leash book is deployed with the tier 1 leash ($500) and the first judgement version | [0x1c0a2f57…](https://sepolia.arbiscan.io/tx/0x1c0a2f570d54480878713110dd328289ff878041b3cfa6132357facad0f7026f) |
+| Set-up | The allowlist: `cut`, `raise`, `handover`, on the leash book only | [0x66c92804…](https://sepolia.arbiscan.io/tx/0x66c92804bc74529630dc2a95edd704f3be9fdc8fef200113bf313422ecfdd0b1) |
+| Set-up | The roles: what the agent, the owner and the broadcaster may each do | [0x3716ad61…](https://sepolia.arbiscan.io/tx/0x3716ad618b6bdcecf33fb782f9015f2036feec8ee17103b89b09578eeb051202) |
+| Held | The agent asks for tier 2 ($1,000). Request 3 goes on hold | [0x30dc5644…](https://sepolia.arbiscan.io/tx/0x30dc5644c5038308e61ef1c3385b5788545bc42b69f12a81af9731fa043cfe53) |
+| Cancelled | The owner cancels request 3 during the hold | [0x3df67469…](https://sepolia.arbiscan.io/tx/0x3df67469857bb802bbefea5b0d4d3f182ded4350dc91da68e6db922441db94ca) |
+| Held | The agent proposes its heir (a new judgement version). Request 4 goes on hold | [0x72db3c14…](https://sepolia.arbiscan.io/tx/0x72db3c14ce7be97f3fce854df28a461e000e0fc4f70c7121bd837bad2de980a6) |
+| Approved early | The owner signs an approval, the broadcaster submits it, the handover takes effect | [0x6f681eb9…](https://sepolia.arbiscan.io/tx/0x6f681eb9df292a778b431bb531183aee24e495a08d3c47ab8c30ea051a45bc43) |
+| **Allowed at once** | The agent cuts its own leash, $500 to $250. No hold (request 5) | [0x12549929…](https://sepolia.arbiscan.io/tx/0x12549929fa6edaa6a7bdf293cf4cf62f5ee36b13f8374937f86ec1e02e7e4451) |
+| Refused by the book | A "cut" that asks for $1,000. The transaction is mined; the leash book reverts inside it and the account records request 6 as failed | [0xd52a0aeb…](https://sepolia.arbiscan.io/tx/0xd52a0aeb0f33b7f7e11fe3b1173df2fe8b4e04f65a06c49d0d1b56d44157321d) |
+| **Rejected** (reverts) | The agent asks the account to call an address that is not on the allowlist: `TargetNotWhitelisted` | [0x3a017628…](https://sepolia.arbiscan.io/tx/0x3a01762846fdb3130974c1df604c6e8e8f2ea5e60ed9da576fdf92cbb7109173) |
+| Held | The agent asks for tier 1 ($500) back. Request 7 is left on hold | [0x3acbb152…](https://sepolia.arbiscan.io/tx/0x3acbb1526d8efef7ab1bdc41d3a465658c7a2283210e8745d2ad18cd2b12f8e5) |
+| **Rejected** (reverts) | The agent tries to approve its own request 7: `NoPermission` | [0x56c25304…](https://sepolia.arbiscan.io/tx/0x56c253043d1db0725967072e07ec708c704b3f179be89fdbfd009a8e9261c8a4) |
+
+The full record, with every hash, block and gas figure, is in
+[deployments/arbitrum-sepolia.json](deployments/arbitrum-sepolia.json). The whole run used 28.2 million gas,
+16.2 million of it the mint.
+
+The leash values are the tiers of [POLICY.md](../POLICY.md) section 5 (tier 1: $500 in all, grade A $500,
+grade B $300, grade C $100; tier 2: $1,000 with the same shares), in US cents. The two judgement versions are
+the folders under [brains/](../brains).
+
+## Running it
+
+Needs Node 24, Foundry with the Solidity compiler 0.8.35 (the version the protocol pins), and the repository's
+own packages installed at the root (`npm ci` there), because the scripts read keys through the repository's
+loader, `src/keys.ts`.
+
+```
+cd governed
+npm ci --ignore-scripts
+forge build
+forge test
+```
+
+A full rehearsal on a local copy of the network, with keys made for the run and thrown away:
+
+```
+anvil --fork-url https://sepolia-rollup.arbitrum.io/rpc --port 4640 --hardfork cancun
+npx tsx scripts/rehearse.ts
+```
+
+It mints through the official factory as it stands on the network, so it proves the same calls as the real run.
+
+The real run. Put three test keys in the operating system keyring the way [docs/runbook.md](../docs/runbook.md)
+makes the agent's key, give the owner 0.01 test ETH (it passes 0.004 to each of the two other wallets; the whole
+run costs about 0.0006), then:
+
+```
+GOVERNED_OWNER_KEY=<keyring entry> GOVERNED_AGENT_KEY=<keyring entry> \
+GOVERNED_BROADCASTER_KEY=<keyring entry> GOVERNED_RECOVERY_ADDRESS=<address> \
+npx tsx scripts/live.ts
+```
+
+It refuses any chain but Arbitrum Sepolia and any local node, writes each step to
+`deployments/arbitrum-sepolia.json` as it goes, and skips the steps already there when started again. A
+transaction that was sent but whose result was never recorded stops the next run with its hash, so no step is
+sent twice.
+
+## What is in this folder
+
+| Path | What it is |
+| --- | --- |
+| `contracts/LeashBook.sol`, `test/LeashBook.t.sol` | The leash book and its tests |
+| `scripts/lib/values.ts` | The leash tiers, the judgement versions and the names used on the account |
+| `scripts/lib/book.ts` | The leash book's interface for the scripts |
+| `scripts/lib/flow.ts` | Every step: mint, deploy, allowlist, roles, and the actions |
+| `scripts/rehearse.ts`, `scripts/live.ts` | The rehearsal and the real run |
+| `deployments/` | The record of the real run |
+
+Third-party code: the Bloxchain Protocol's contracts and SDK come from npm (`@bloxchain/contracts`,
+`@bloxchain/sdk`), with `viem`. None of their files is kept in this repository. Everything in this folder was
+written for this project.
+
+## Limits
+
+- A demo on a test network with test wallets. Nothing here moves money, and the live agent does not read it.
+- The hold is one day, the shortest the official `BasicAccount` allows. Stakeout's own challenge period on
+  Hedera is four hours.
+- On the account, a request that nobody approves stays on hold. On Hedera, a request that nobody challenges
+  comes into force.
+- Only the agent's wallet can open a request. It can open as many as it likes; each one waits for the owner.
+  If that wallet is lost, the owner first has to give the role to a new one.
+- The broadcaster submits the owner's signed approvals and set-up batches, so a broadcaster that stops working
+  delays them. The owner can still cancel a request, or approve it after the hold, with its own transactions.
+- The fixed gas limits in the scripts fit today's fees on Arbitrum Sepolia. The rehearsal on a local copy does
+  not count the network's charge for posting data, which is zero today.
+- The account answers some of its read functions only to a wallet that holds a role. The website reads a held
+  request by naming the owner's address as the caller of a read-only call; it signs and sends nothing.

@@ -12,7 +12,8 @@ import { RECORD_FILE, liveContext } from './lib/live-context.js';
 const ctx = await liveContext();
 const finishedBefore = ctx.record.steps.rejectedSelfApprove !== undefined;
 const balance = await ctx.publicClient.getBalance({ address: ctx.owner.address });
-if (balance < parseEther('0.004') && !ctx.record.steps.mint) throw new Error(`the owner ${ctx.owner.address} holds too little test ETH to start`);
+// The owner passes 0.004 to each of the two other wallets, then pays for the mint.
+if (balance < parseEther('0.01') && !ctx.record.steps.mint) throw new Error(`the owner ${ctx.owner.address} needs 0.01 test ETH to start`);
 await fund(ctx, parseEther('0.001'), parseEther('0.004'));
 await runAll(ctx);
 // The state the first run leaves is checked once, when it finishes. Later steps change it.
