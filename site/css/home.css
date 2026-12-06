@@ -1,11 +1,11 @@
 /* Home: the mark is the map.
-   The 3D mark of How it works stands in the middle; each page is tied to its parts by a leader line; what the page
-   is says itself in one plain sentence on the left; the agent's state runs along the bottom.
+   The 3D mark of How it works stands in the middle; each page is tied to its parts by a leader line; what the agent
+   is says itself in one heading on the left, whose last word sits on a bar that turns; the agent's state runs along
+   the bottom as four fields.
    Colours, type, space and motion come from the shared theme tokens; the shared top bar is not restyled here.
-   Phones: the mark's still picture, the sentence and the four pages as full-width rows on the first screen, then
-   the longer words and the agent's state. From 640px: the sentence beside the mark, the pages in two columns (on a
-   short screen the pages come before the longer words). Under 1180px every page row carries a key of the mark.
-   From 1180px: the map, filling the first screen without scrolling. */
+   Phones: the mark's still picture, the heading, its one line and the four pages as full-width rows on the first
+   screen, then the agent's state. From 640px: the heading beside the mark, the pages in two columns. Under 1180px
+   every page row carries a key of the mark. From 1180px: the map, filling the first screen without scrolling. */
 
 :root {
   --pad-x: clamp(20px, 4.4vw, 64px);
@@ -16,6 +16,14 @@
   --plate-b: 0.04;
   --plate-l: 0.34;
   --F: clamp(128px, 38vw, 190px);
+  /* The bar of the heading, the same in both themes. Its face is the mark's coral a step deeper (12 parts in 100 of
+     the brand's charcoal mixed in), so white words on it stand at 4.07 to 1 (3.33 on the coral itself; large bold
+     type needs 3). Its underside, seen only as the bar turns, is deeper again (30 parts in 100). */
+  --bar-face: #E3452F;
+  --bar-under: #B93C2B;
+  --bar-text: #FFFFFF;
+  --turn: 760ms; /* one half turn of the bar; js/roll.js reads it */
+  --turn-ease: cubic-bezier(0.65, 0, 0.35, 1); /* an even in and out, so the turn is seen as a turn, not a flick */
 }
 
 body {
@@ -56,27 +64,152 @@ body {
 .pages { order: 2; }
 .leaders { display: none; }
 
-/* ------------------------------------------------------------ the sentence */
+/* ------------------------------------------------------------ the heading: "An agent that is" and the bar */
 .intro { position: relative; z-index: 3; }
 .intro__title {
   margin: 0;
-  max-width: 22ch;
-  font-size: clamp(26px, 1.2vw + 21px, 30px);
-  line-height: 1.12;
+  font-size: clamp(30px, 8.6vw, 40px);
+  line-height: 1.1;
   color: var(--ink);
 }
-.intro__lead,
-.intro__words {
+.intro__say { display: block; }
+.intro__lead {
   margin: var(--space-4) 0 0;
-  max-width: 44ch;
+  max-width: 32ch;
   font-size: var(--step-0);
-  line-height: 1.55;
+  line-height: 1.45;
   color: var(--ink);
 }
-.intro__words b { font-family: var(--font-data); font-weight: 700; letter-spacing: 0.02em; }
-/* Wide screens show the four words only where the left column has room for them above the Agent label (js/map.js). */
-[data-fit="tight"] .intro__words,
-[data-fit="grow"] .intro__words { display: none; }
+
+/* The words as a still list: what shows with scripts off, and where less motion is asked for. */
+.roll {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 0.26em;
+}
+.roll__w {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  min-height: 46px;
+  padding: 0 0.6em 0.06em;
+  background: var(--bar-face);
+  color: var(--bar-text);
+  font-size: 0.66em;
+  text-decoration: none;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+/* the arrow of a link that stays on the site, drawn in the word's own colour */
+.roll__w::after,
+.roll__face--a::after,
+.roll__face--b::after {
+  content: "";
+  flex: none;
+  width: 0.5em;
+  height: 0.5em;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M1 6h9M6.5 2.5 10 6l-3.5 3.5' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M1 6h9M6.5 2.5 10 6l-3.5 3.5' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: transform var(--dur-1) var(--ease-out);
+}
+/* the ring stands off the bar, in the text's ink: the themes' focus colour is too near the bar's own */
+.roll__w:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.roll__box { display: none; }
+
+/* The turning bar. The bar is a solid, drawn by js/roll.js (.roll__box): two faces that carry a word and the
+   underside between them. At rest it lies flat to the screen, the word on its front face. For a change the next
+   word is set on the back face and the box makes a half turn about its long axis: the front face goes over the top
+   to the back with its word, the underside passes, the back face comes up to the front with the next word.
+   The links stay where they are written, one over the other on top of the bar and without ink of their own: they
+   give the bar the width of the longest word, the one in use takes the click and the Tab key, and the heading
+   still reads as one sentence. Only the box's transform moves; nothing around the bar changes size or place (the
+   box is laid over the bar and is not cut by it, and the view point is set on the bar, not on the box). */
+@media (prefers-reduced-motion: no-preference) {
+  .js .roll {
+    position: relative;
+    display: inline-grid;
+    gap: 0;
+    vertical-align: top;
+    -webkit-perspective: 720px;
+    perspective: 720px;
+    --d: 0.86em; /* the solid's depth, front to back */
+  }
+  .js .roll__w,
+  .js .roll__face--a,
+  .js .roll__face--b {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4em;
+    min-height: max(46px, 1.36em);
+    padding: 0 0.3em 0.05em 0.28em;
+    font-size: 1em;
+    white-space: nowrap;
+  }
+  .js .roll__w {
+    grid-area: 1 / 1;
+    position: relative;
+    z-index: 1;
+    background: none;
+    color: transparent;
+    pointer-events: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .js .roll__w.is-on { pointer-events: auto; }
+  /* until the box is there (the script still on its way), the first word is a still, flat bar */
+  .js .roll:not([data-spin]) .roll__w.is-on { background: var(--bar-face); color: var(--bar-text); }
+
+  .js .roll__box {
+    display: block;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .js .roll__face {
+    position: absolute;
+    inset: 0;
+    background: var(--bar-face);
+    color: var(--bar-text);
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+  }
+  /* at rest only the front face is there */
+  .js .roll__face--b,
+  .js .roll__face--under { visibility: hidden; }
+  /* the underside: a strip as tall as the solid is deep, hinged on the bar's bottom edge and laid back from it */
+  .js .roll__face--under {
+    inset: auto 0 0 0;
+    height: var(--d);
+    background: linear-gradient(to top, var(--bar-under), color-mix(in srgb, var(--bar-under) 86%, #17191C));
+    background-color: var(--bar-under);
+    -webkit-transform-origin: 50% 100%;
+    transform-origin: 50% 100%;
+    -webkit-backface-visibility: visible;
+    backface-visibility: visible;
+  }
+
+  /* the half turn: the box stands back by half its depth, so the face in front is always in the plane of the page */
+  .js .roll.is-turning .roll__box {
+    -webkit-transform-style: preserve-3d;
+    transform-style: preserve-3d;
+    will-change: transform;
+    animation: roll-turn var(--turn) var(--turn-ease) both;
+  }
+  .js .roll.is-turning .roll__face--a { transform: translateZ(calc(var(--d) / 2)); }
+  .js .roll.is-turning .roll__face--b { visibility: visible; transform: rotateX(180deg) translateZ(calc(var(--d) / 2)); }
+  .js .roll.is-turning .roll__face--under { visibility: visible; transform: translateZ(calc(var(--d) / 2)) rotateX(90deg); }
+}
+@keyframes roll-turn {
+  from { transform: translateZ(calc(var(--d) / -2)) rotateX(0deg); }
+  to { transform: translateZ(calc(var(--d) / -2)) rotateX(180deg); }
+}
+@media (hover: hover) and (pointer: fine) {
+  .roll__w:hover::after,
+  .roll:hover .roll__face--a::after { transform: translateX(0.14em); }
+}
 
 /* ------------------------------------------------------------ the mark: its frame, the plate for the shadow */
 .mark {
@@ -176,12 +309,16 @@ body {
 /* The row's key of the mark: shown below 1180px only. */
 .pg__key { display: none; }
 
-/* ------------------------------------------------------------ the agent right now */
+/* ------------------------------------------------------------ the agent right now: four fields */
 .strip {
   padding: var(--space-5) var(--pad-x) var(--space-6);
-  background: var(--bg-2);
+  border-top: 1px solid var(--line);
 }
 .strip__head { display: flex; flex-direction: column; gap: var(--space-2); }
+.strip__title { margin: 0; font-size: var(--step-1); line-height: var(--lh-title); }
+.strip__head .so-notice { color: var(--ink-2); font-size: var(--step--1); }
+/* on mainnet the Status field says what the shared notice says, so the notice steps back (js/strip.js) */
+.strip[data-notice="off"] .so-notice { display: none; }
 .strip__links { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-6); order: 2; }
 .strip__out { display: contents; }
 .strip__out[hidden] { display: none; }
@@ -203,16 +340,71 @@ body {
 }
 .strip__go:focus-visible,
 .strip__outlink:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 1px; }
-.strip__facts { display: grid; gap: var(--space-3); margin-top: var(--space-3); }
-.fact { margin: 0; font-size: var(--step-0); line-height: 1.5; color: var(--ink); max-width: 46ch; }
-.fact[hidden] { display: none; }
-.fact__word { font-family: var(--font-data); font-weight: 700; letter-spacing: 0.02em; }
-.fact time { font-variant-numeric: tabular-nums; }
-.fact a:not(.so-id) { color: var(--accent-text); }
-.fact a:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 1px; }
-[data-state="loading"] .fact { color: var(--ink-2); }
 
-/* ------------------------------------------------------------ from 640px: the sentence beside the mark */
+/* The fields: cells in one ruled frame, a label over a value over one small line, the whole cell the link. Every
+   cell keeps its three lines in every state, so the strip is the same height loading, read and not read. */
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin-top: var(--space-3);
+  border: 1px solid var(--line);
+  background: var(--line);
+}
+.fld {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 14px 16px 16px;
+  background: var(--bg-2);
+  color: var(--ink);
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-2) var(--ease-out);
+}
+.fld__label { display: block; padding-right: 22px; font-size: var(--step--1); line-height: 1.3; color: var(--ink-2); }
+.fld__value {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  font-family: var(--font-title);
+  font-weight: 700;
+  font-size: 22px;
+  line-height: 1.15;
+  letter-spacing: var(--title-tracking);
+  font-variant-numeric: tabular-nums;
+}
+/* a square before the value: the call's word in Live's colours; the run in ink (solid for the live agent, hollow
+   for a test run: it names the run and is not a reading of the agent's health, so it carries no green) */
+.fld[data-tone] .fld__value::before { content: ""; flex: none; width: 12px; height: 12px; background: var(--ink-2); }
+.fld[data-tone="live"] .fld__value::before { background: var(--ink); }
+.fld[data-tone="stay"] .fld__value::before { background: var(--ok); }
+.fld[data-tone="partial"] .fld__value::before,
+.fld[data-tone="out"] .fld__value::before { background: var(--warn); }
+.fld[data-tone="leave"] .fld__value::before { background: var(--alarm); }
+.fld[data-tone="enter"] .fld__value::before { background: var(--grade-b); }
+.fld[data-tone="test"] .fld__value::before { background: none; box-shadow: inset 0 0 0 2px var(--ink-2); }
+.fld__sub {
+  display: block;
+  min-height: 2.6em; /* phones: two lines held, so a longer line never moves the cells */
+  font-size: var(--step--1);
+  line-height: 1.3;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.fld__go { position: absolute; top: 18px; right: 15px; width: 13px; height: 13px; color: var(--ink-2); }
+.fld[data-out] .fld__go { transform: rotate(-45deg); }
+.fld:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; }
+@media (hover: hover) and (pointer: fine) {
+  .fld:hover { background: color-mix(in srgb, var(--ink) 5%, var(--bg-2)); }
+  .fld:hover .fld__go { color: var(--ink); transform: translateX(3px); }
+  .fld[data-out]:hover .fld__go { transform: rotate(-45deg) translateX(3px); }
+}
+
+/* ------------------------------------------------------------ from 640px: the heading beside the mark */
 @media (min-width: 640px) and (max-width: 1179px) {
   :root { --F: clamp(190px, 24vw, 260px); }
   .stage {
@@ -223,18 +415,24 @@ body {
     align-items: center;
     padding-top: var(--space-7);
   }
-  /* the sentence and the lead beside the mark (about its height), the pages, then the four words, as on a phone */
+  /* the heading and its line beside the mark (about its height), then the pages */
   .intro { display: contents; }
-  .intro__title { grid-column: 1; grid-row: 1; align-self: end; }
+  .intro__title { grid-column: 1; grid-row: 1; align-self: end; font-size: clamp(38px, 5.4vw, 52px); }
   .intro__lead { grid-column: 1; grid-row: 2; align-self: start; }
   .mark { grid-column: 2; grid-row: 1 / 3; }
   .pages { grid-column: 1 / -1; grid-row: 3; margin-top: var(--space-7); }
-  .intro__words { grid-column: 1 / -1; grid-row: 4; margin-top: var(--space-7); max-width: 62ch; }
   .pages ul { display: grid; grid-template-columns: 1fr 1fr; column-gap: var(--space-6); }
   .pg:nth-last-child(-n+2) a { border-bottom: 1px solid var(--line); }
-  .strip__head { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-6); }
-  .strip__facts { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-6); }
+  .strip__head { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-5); }
+  .strip__links { margin-left: auto; }
+  .fld__sub { min-height: 1.3em; }
 }
+/* four fields in a row where each has room for its value on one line */
+@media (min-width: 900px) {
+  .fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .fld__sub { min-height: 2.6em; } /* four narrower cells: the small line may take two lines up to 1180px */
+}
+@media (min-width: 1180px) { .fld__sub { min-height: 1.3em; } }
 
 /* ------------------------------------------------------------ phones and tablets (under 1180px): made for the hand
    Each page is one big row, the whole row the target, with a key of the mark that shows which parts stand for that
@@ -268,107 +466,66 @@ body {
   .pg a:active .arrow,
   .strip__go:active .arrow { transform: translateX(4px); }
   .strip__go, .strip__outlink { -webkit-tap-highlight-color: transparent; }
-
-  /* The strip says what it is: its heading shows (wide screens keep it for screen readers only). */
-  .strip > h2.sr {
-    position: static;
-    width: auto;
-    height: auto;
-    margin: 0 0 var(--space-2);
-    overflow: visible;
-    clip: auto;
-    white-space: normal;
-    font-size: var(--step-1);
-    line-height: var(--lh-title);
-  }
-  /* Links in the sentences that leave the site carry the slanted arrow of the outside links. The arrow is the
-     padding of an inline box holding a word joiner, so it never wraps to a line of its own. */
-  .fact a[target="_blank"]::after {
-    content: "\2060";
-    padding-right: 0.78em;
-    background-color: currentColor;
-    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 9.5 9 3M4.5 2.75H9.25V7.5' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") right 0 center / 0.6em 0.6em no-repeat;
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 9.5 9 3M4.5 2.75H9.25V7.5' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E") right 0 center / 0.6em 0.6em no-repeat;
-  }
+  .fld:active { background: color-mix(in srgb, var(--ink) 6%, var(--bg-2)); }
 }
 @media (max-width: 1179px) and (hover: none), (max-width: 1179px) and (pointer: coarse) {
   .hits { display: none; }
-  /* links inside the sentences: a larger area to hit (about 31px on a 29px line, so links on neighbouring lines
-     overlap by 2px at most) with the lines where they were */
-  .fact { line-height: 1.6; }
-  .fact a { padding: 5px 3px; margin: -5px -3px; }
 }
 
-/* A phone on its side (or any short screen under 1180px): the sentence beside a smaller mark, then the four pages
-   at once, then the longer words, so the first screen still says what this is and where to go. */
+/* A phone on its side (or any short screen under 1180px): the heading and its line beside a smaller mark, then the
+   four pages at once, so the first screen still says what this is and where to go. */
 @media (min-width: 640px) and (max-width: 1179px) and (max-height: 540px) {
   :root { --F: clamp(96px, 26svh, 160px); }
   .stage { row-gap: 0; padding-top: var(--space-4); }
   .intro { display: contents; }
-  .intro__title { grid-column: 1; grid-row: 1; align-self: center; max-width: none; }
-  .mark { grid-column: 2; grid-row: 1; }
-  .pages { grid-row: 2; margin-top: var(--space-4); }
+  .intro__title { grid-column: 1; grid-row: 1; align-self: end; font-size: clamp(30px, 8svh, 40px); }
+  .intro__lead { grid-column: 1; grid-row: 2; align-self: start; margin-top: var(--space-2); max-width: none; }
+  .mark { grid-column: 2; grid-row: 1 / 3; }
+  .pages { grid-row: 3; margin-top: var(--space-4); }
   .pg a { padding-block: var(--space-3); }
-  .intro__lead { grid-column: 1 / -1; grid-row: 3; margin-top: var(--space-7); max-width: 62ch; }
-  .intro__words { grid-column: 1 / -1; grid-row: 4; margin-top: var(--space-4); }
 }
 
 /* ------------------------------------------------------------ phones (under 640px): a quick look first
-   The first screen holds the mark, the one sentence and the four pages as full-width rows; what the agent does, in
-   more words, follows them, then its state right now.
-   The mark, the gaps and the rows' padding follow the screen's height (svh: the height with the browser's bars
-   showing, so nothing changes while the page scrolls), and the fold never falls just under the last row, where the
-   first screen would look finished. Up to 754px tall all four page names show and the fold cuts the Agent row's
-   line (the mark grows with the height to keep it there, up to 170px); from 755 to 817 the rows tighten so the
-   start of the next paragraph shows under them; from 818 the rows have room and the next paragraph still shows.
-   Measured with a three-line heading and two-line page lines (360 to 430 wide). --band-c is 1000px from 755 to 817
-   and 0 elsewhere; it and the two edges knock the other bands' sizes out of max(). */
+   The first screen holds the mark, the heading, its one line and the four pages as full-width rows; the agent's
+   state follows them.
+   The mark follows the screen's height (svh: the height with the browser's bars showing, so nothing changes while
+   the page scrolls): it takes what the heading, the line and the four rows leave, less --peek, so the start of the
+   agent's state shows under the last row and the first screen never looks finished. --rest is everything on the
+   first screen but the mark, measured at 360 to 430 wide (the line on two lines, each page's line on one; the
+   heading grows with the width). */
 @media (max-width: 639px) {
   :root {
-    --from-755: clamp(0px, (100svh - 754px) * 1000, 1000px);
-    --under-818: clamp(0px, (818px - 100svh) * 1000, 1000px);
-    --band-c: min(var(--from-755), var(--under-818));
-    --F: clamp(84px, max(80svh - 433px - var(--from-755), 100svh - 660px - (1000px - var(--band-c)), 19svh - 30px - var(--under-818)), 170px);
-    --gap-y: max(14px, clamp(14px, 2.4svh, 24px) - var(--band-c));
-    --row-y: max(10px, clamp(10px, 1.6svh, 16px) - var(--band-c));
-    --top-y: max(6px, clamp(6px, 2svh - 6px, 16px) - var(--band-c));
+    --rest: calc(534px + 20vw);
+    --peek: 60px;
+    --F: clamp(96px, 100svh - var(--rest) - var(--peek), 190px);
+    --gap-y: 16px;
+    --row-y: 12px;
+    --top-y: 8px;
   }
-  .stage { gap: 0; padding: var(--top-y) var(--pad-x) var(--space-7); }
+  .stage { gap: 0; padding: var(--top-y) var(--pad-x) var(--space-5); }
   .intro { display: contents; }
   .mark { order: 0; align-self: center; }
   .intro__title { order: 1; margin-top: var(--gap-y); }
-  .pages { order: 2; margin: var(--gap-y) calc(-1 * var(--pad-x)) 0; }
-  .intro__lead { order: 3; margin-top: var(--space-6); }
-  .intro__words { order: 4; margin-top: var(--space-4); }
+  .intro__lead { order: 2; margin-top: var(--space-3); }
+  .pages { order: 3; margin: var(--gap-y) calc(-1 * var(--pad-x)) 0; }
   .hits { display: none; }
   .pg a { padding: var(--row-y) var(--pad-x); border-radius: 0; }
   .pg a:active { background-color: color-mix(in srgb, var(--ink) 6%, var(--bg)); }
   .pg a:focus-visible { outline-offset: -4px; }
   .pg__line { margin-top: 4px; }
 
-  /* The agent right now: the notice, its three sentences, then the way to Live across the whole width. */
-  .strip { display: flex; flex-direction: column; padding: var(--space-6) var(--pad-x); }
+  /* The agent right now: what it is, the notice, the four fields two by two, then the ways on across the width. */
+  .strip { display: flex; flex-direction: column; padding: var(--space-5) var(--pad-x) var(--space-6); border-top: 0; }
   .strip__head { display: contents; }
-  .strip__facts { order: 1; margin-top: var(--space-4); gap: var(--space-4); }
-  /* While the sentences load, their space is held, so Open Live under them does not move when they arrive: as many
-     lines as the three sentences take at this width with the test run's data (other data can differ by a line). */
-  .strip__facts { --fact-lines: 7; --fact-lh: 1.5em; }
-  [data-state="loading"] .strip__facts { min-height: calc(var(--fact-lines) * var(--fact-lh) + 2 * var(--space-4)); }
+  .strip .so-notice { margin-top: var(--space-2); }
+  .fields { order: 1; margin-top: var(--space-4); }
+  .fld { padding: 12px 12px 14px; }
+  .fld__value { font-size: 20px; }
+  .fld__go { top: 16px; right: 12px; }
   .strip__links { order: 2; margin-top: var(--space-3); flex-direction: column; align-items: stretch; }
   .strip__go,
   .strip__outlink { display: flex; min-height: 52px; }
 }
-/* the held space: the line height in use on touch, and the lines the sentences take at each width (measured) */
-@media (max-width: 639px) and (hover: none), (max-width: 639px) and (pointer: coarse) { .strip__facts { --fact-lh: 1.6em; } }
-@media (max-width: 377px) { .strip__facts { --fact-lines: 8; } }
-@media (max-width: 343px) { .strip__facts { --fact-lines: 9; } }
-@media (min-width: 463px) and (max-width: 639px) { .strip__facts { --fact-lines: 6; } }
-@media (min-width: 490px) and (max-width: 639px) { .strip__facts { --fact-lines: 5; } }
-/* second-watch sets the sentences in its own faces, which wrap at other widths */
-@media (max-width: 388px) { [data-theme="second-watch"] .strip__facts { --fact-lines: 8; } }
-@media (max-width: 352px) { [data-theme="second-watch"] .strip__facts { --fact-lines: 9; } }
-@media (min-width: 463px) and (max-width: 467px) { [data-theme="second-watch"] .strip__facts { --fact-lines: 7; } }
-@media (min-width: 490px) and (max-width: 509px) { [data-theme="second-watch"] .strip__facts { --fact-lines: 6; } }
 
 /* ------------------------------------------------------------ wide: the mark is the map */
 @media (min-width: 1180px) {
@@ -376,7 +533,7 @@ body {
     --lab-w: clamp(264px, 21vw, 312px);
     --run: clamp(48px, 4.4vw, 68px);
     --left-min: 360px;
-    --strip-h: 168px;
+    --strip-h: 176px;
     --vpad: clamp(16px, 3.4svh, 40px);
     /* One module: one cell of the mark's 16 by 16 grid, as large as the height and the width both allow. */
     --u: clamp(18px, min(calc((100svh - var(--so-bar-h) - var(--strip-h) - 2 * var(--vpad)) / 16), calc((100vw - 2 * var(--pad-x) - var(--lab-w) - 2 * var(--run) - var(--left-min)) / 16)), 40px);
@@ -392,7 +549,7 @@ body {
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--F) var(--lab-w);
     /* three even rows as tall as the mark; they never grow for their content, so the right-hand labels stay evenly
-       spaced (js/map.js drops the four words, then lets the rows grow, if the left column ever needs more room) */
+       spaced (js/map.js lets the rows grow if the left column ever needs more room) */
     grid-template-rows: repeat(3, minmax(0, 1fr));
     column-gap: var(--run);
     gap: 0 var(--run);
@@ -405,8 +562,9 @@ body {
   [data-fit="grow"] .stage { height: auto; grid-template-rows: repeat(3, 1fr); }
   .pages, .pages ul { display: contents; }
   .intro { grid-column: 1; grid-row: 1 / 3; align-self: start; }
-  .intro__title { font-size: clamp(26px, min(2.05vw, 3.6svh), 32px); max-width: 24ch; }
-  .intro__lead, .intro__words { margin-top: clamp(12px, 2svh, 20px); line-height: 1.5; max-width: 46ch; }
+  /* the heading as large as the left column's narrowest (360px) lets its longest word be */
+  .intro__title { font-size: clamp(36px, min(3.1vw, 5.6svh), 52px); }
+  .intro__lead { margin-top: clamp(14px, 2.2svh, 22px); max-width: 26ch; font-size: var(--step-1); line-height: 1.4; }
   .mark { grid-column: 2; grid-row: 1 / 4; align-self: center; }
   .pg { position: relative; z-index: 3; }
   .pg a { padding: 14px 0 0; border: 0; }
@@ -460,17 +618,16 @@ body {
     animation-delay: calc(var(--i) * 90ms);
   }
 
-  /* The strip: the notice and the link on the first row, the three facts under it, side by side. */
-  .strip { padding: 16px var(--pad-x) 20px; }
-  .strip__head { flex-direction: row; align-items: center; justify-content: space-between; gap: var(--space-6); }
+  /* The strip: the notice and the links on the first row, the four fields under it, side by side. */
+  .strip { padding: 4px var(--pad-x) 22px; border-top: 0; }
+  .strip__head { flex-direction: row; align-items: center; gap: var(--space-5); }
   .strip__head .so-notice { max-width: none; }
-  .strip__links { order: 0; flex: none; }
-  .strip__facts {
-    margin-top: 6px;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    column-gap: clamp(28px, 3.4vw, 64px);
-  }
-  .fact { max-width: none; }
+  .strip__links { order: 0; flex: none; margin-left: auto; }
+  .fields { margin-top: 2px; }
+  .fld { padding: 12px 18px 14px; }
+  .fld__value { font-size: 24px; white-space: nowrap; }
+  .fld__sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fld__go { top: 16px; right: 16px; }
 }
 
 /* ------------------------------------------------------------ arrival of the labels (only when the script runs) */
@@ -490,5 +647,5 @@ body {
   .js .pg { transition: none; }
   .leaders.is-drawing .ld,
   .leaders.is-drawing .dot { animation: none; stroke-dashoffset: 0; opacity: 1; }
-  .arrow, .mark__live { transition: none; }
+  .arrow, .mark__live, .fld { transition: none; }
 }
