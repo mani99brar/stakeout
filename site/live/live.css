@@ -631,3 +631,16 @@
 @media (prefers-reduced-motion: reduce) {
   .lb-x > summary::after, .lb-case__chev .lb-chev { transition: none; }
 }
+
+/* The on-chain leash demo's card, on the test network's view only. The card brings its own look; on a wide screen
+   it becomes one row: what it is, its two figures, and the link. */
+.lb-gov { margin-top: var(--space-5); }
+.lb-gov:empty, .lb-gov[hidden] { display: none; }
+@media (min-width: 1000px) {
+  .lb-gov .gvc { display: grid; grid-template-columns: minmax(220px, 0.8fr) minmax(0, 2fr) auto; align-items: start; column-gap: var(--space-6); row-gap: var(--space-1); }
+  .lb-gov .gvc__title { grid-column: 1; grid-row: 1; }
+  .lb-gov .gvc__line { grid-column: 1; grid-row: 2; }
+  .lb-gov .gvc__fields { grid-column: 2; grid-row: 1 / span 2; }
+  .lb-gov .gvc__fields > div { border-top: 0; padding-top: 0; }
+  .lb-gov .gvc__link { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
+}

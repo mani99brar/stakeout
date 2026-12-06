@@ -397,10 +397,17 @@ export function renderView(d, ui = {}) {
     ${strip(d)}
     ${trialField(d)}
     <div class="lb-mid" data-key="mid">${pools(d)}${leash(d)}</div>
+    ${governedSlot(d)}
     ${day(d)}
     ${dayPhone(d)}
     ${history(d, ui)}
   </div>`;
+}
+
+/** The place for the on-chain leash demo's card. It is a test demo, so only the test network's view carries it.
+ *  The card draws itself and reads by itself (data-own: a redraw of the page leaves it alone). */
+function governedSlot(d) {
+  return d.set && d.set.network === 'testnet' ? '<div class="lb-gov" data-key="governed" data-governed-card data-own></div>' : '';
 }
 
 const EMPTY = { state: 'loading' };
