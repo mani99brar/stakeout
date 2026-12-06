@@ -11,590 +11,85 @@
   <link rel="icon" type="image/svg+xml" href="../shared/mark.svg">
   <script type="module" src="../shared/shell.js"></script>
   <title>Shop · stakeout</title>
-  <meta name="description" content="Buy the Stakeout agent's own risk reads on Hedera mainnet over x402: 0.02 USDC a call, paid into the agent's own account. A venue's read, a check before a deposit and a token's key scan, plus a free account X-ray and the shop's own list.">
+  <meta name="description" content="Buy the Stakeout agent's risk reads over x402, one call at a time: a venue's read, a check before a deposit and a token's key scan for 0.02 USDC on Hedera mainnet, plus a free account X-ray and the shop's own list. A test shop sells the same calls for test HBAR.">
   <link rel="stylesheet" href="css/shop.css">
-  <!-- Without script the page shows every part open, as on a wide screen, and no open/close controls. -->
-  <noscript><style>.fold-toggle, .points__q, .try__q, .jump, .fold-close { display: none !important; } [data-fold-body], .points__h, .try__h { display: revert !important; } .call__send, .hero__more, .try__print, .try__body { display: contents !important; } .code-panel[data-copy-wrap] { padding-top: var(--space-4) !important; }</style></noscript>
-  <!-- The shared modules shop.js imports, fetched at once rather than one after another, so the words the shared
-       glossary adds to the first screen arrive sooner. -->
-  <link rel="modulepreload" href="../shared/config.js">
-  <link rel="modulepreload" href="../shared/status.js">
-  <link rel="modulepreload" href="../shared/ids.js">
-  <link rel="modulepreload" href="../shared/glossary.js">
+  <link rel="modulepreload" href="js/samples.js">
+  <link rel="modulepreload" href="js/net.js">
+  <link rel="modulepreload" href="js/panel.js">
+  <link rel="modulepreload" href="js/products.js">
   <script type="module" src="js/shop.js"></script>
-  <script type="module" src="js/parts.js"></script>
 </head>
 <body>
   <header data-site-bar></header>
 
-  <main id="main">
-    <!-- On phones and tablets: a pinned control at the bottom that names the part on screen and opens a list of
-         the page's parts. Hidden on wide screens, where the page reads as one spread. -->
-    <nav class="jump is-tucked" aria-label="On this page" data-jump>
-      <button type="button" class="jump__btn" aria-expanded="false" aria-controls="jump-sheet">
-        <svg class="jump__icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5h2M8 5h9M3 10h2M8 10h9M3 15h2M8 15h9"/></svg>
-        <span class="sr-only">On this page: </span><span class="jump__now" data-jump-now>The parts of this page</span>
-        <svg class="jump__chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 10 8 5.5 12.5 10"/></svg>
-      </button>
-      <div class="jump__scrim" data-jump-scrim hidden></div>
-      <div class="jump__sheet" id="jump-sheet" hidden>
-        <ul class="jump__list">
-          <li><a href="#top" data-jump-link="top">Top: what it sells</a></li>
-          <li><a href="#read" data-jump-link="read"><span class="jump__n">1</span> A venue’s risk read</a></li>
-          <li><a href="#check" data-jump-link="check"><span class="jump__n">2</span> A check before you deposit</a></li>
-          <li><a href="#external" data-jump-link="external"><span class="jump__n">3</span> Reads on other chains</a></li>
-          <li><a href="#scan" data-jump-link="scan"><span class="jump__n">4</span> A token’s key scan</a></li>
-          <li><a href="#xray" data-jump-link="xray"><span class="jump__n">5</span> An account’s X-ray</a></li>
-          <li><a href="#discovery" data-jump-link="discovery"><span class="jump__n">6</span> The shop’s own list</a></li>
-          <li><a href="#pay-title" data-jump-link="pay">How paying works</a></li>
-          <li class="jump__sub"><a href="#try" data-jump-link="try">The price, in one command</a></li>
-          <li class="jump__sub"><a href="#client" data-jump-link="client">The client in JavaScript</a></li>
-          <li><a href="#trust-title" data-jump-link="trust">Why an agent can trust the read</a></li>
-          <li><a href="#onward" data-jump-link="onward">Next: the Live and Agent pages</a></li>
+  <main id="main" class="sp">
+    <!-- The offer, and which shop the page shows: the shared network switch with one plain line beside it. -->
+    <section class="sp-top sp-wrap" aria-labelledby="sp-title">
+      <div class="sp-top__words">
+        <h1 id="sp-title">Ask the agent before you put money in</h1>
+        <p class="sp-top__lead">Stakeout is an AI agent on Hedera that grades the places money can sit and moves its own money by those grades. Its shop sells the same reads to other agents: <span data-offer>0.02 USDC a call, paid over x402, with no account</span>.</p>
+      </div>
+      <div class="sp-top__net">
+        <div class="sp-top__switch" data-network-switch></div>
+        <p class="sp-top__netline" data-net-line aria-live="polite">The mainnet shop: real USDC.</p>
+      </div>
+    </section>
+
+    <!-- The shelf: one card per call. A card opens the panel with everything about it. -->
+    <section class="sp-shelf sp-wrap" aria-labelledby="sp-shelf-title">
+      <h2 id="sp-shelf-title" class="sp-sr">What the shop sells</h2>
+      <ul class="sp-shelf__grid" data-shelf></ul>
+    </section>
+
+    <!-- Three parts that are not for sale: what is in stock, the kit for agents, and why the read can be trusted. -->
+    <div class="sp-more sp-wrap">
+      <section class="sp-band sp-band--stock" aria-labelledby="sp-stock-title">
+        <h2 id="sp-stock-title">In stock now</h2>
+        <p data-stock-intro>The venues the mainnet shop sells reads and checks for right now. Standing alarms come with the paid read.</p>
+        <ul class="sp-stock" data-stock aria-busy="true"></ul>
+        <p class="sp-band__note" data-stock-note>Asking the shop for its list.</p>
+        <p class="sp-band__do"><button type="button" class="sp-btn sp-btn--quiet" data-open-list aria-haspopup="dialog">Open the shop’s whole list</button></p>
+      </section>
+
+      <section class="sp-band sp-band--kit" aria-labelledby="sp-kit-title">
+        <h2 id="sp-kit-title">The agent kit</h2>
+        <p>For AI agents: a skill that says when to use each call and how to pay, and one small client that does the buying.</p>
+        <ul class="sp-kit">
+          <li><a class="sp-kit__a" href="https://stakeout-rho.vercel.app/skill/stakeout-shop/SKILL.md"><span class="sp-kit__name">SKILL.md</span><span class="sp-kit__what">The skill: each call, how to pay, how to read the answer</span></a></li>
+          <li><a class="sp-kit__a" href="https://stakeout-rho.vercel.app/skill/stakeout-shop/buy.mjs"><span class="sp-kit__name">buy.mjs</span><span class="sp-kit__what">The client: checks the price, pays, asks again</span></a></li>
+          <li><a class="sp-kit__a" href="https://stakeout-rho.vercel.app/llms.txt"><span class="sp-kit__name">llms.txt</span><span class="sp-kit__what">The whole site in brief, for a model to read</span></a></li>
+          <li><a class="sp-kit__a" href="https://stakeout-rho.vercel.app/openapi.json"><span class="sp-kit__name">openapi.json</span><span class="sp-kit__what">The calls as tools, for agent frameworks</span></a></li>
+          <li><a class="sp-kit__a" href="https://github.com/mani99brar/stakeout/blob/main/docs/fresh-agent-proof.md" target="_blank" rel="noopener noreferrer"><span class="sp-kit__name">fresh-agent-proof.md</span><span class="sp-kit__what">A fresh agent’s transcript: on 6 Dec 2026 an AI agent given only the skill and a funded test account bought a read and a check for two pools on the test shop, paid in test HBAR, and explained both answers</span><span class="sp-sr"> (opens in a new tab)</span></a></li>
         </ul>
-      </div>
-    </nav>
+      </section>
 
-    <!-- ============================================================ first screen: what the shop is -->
-    <section class="hero wrap" id="top" aria-labelledby="shop-title">
-      <div class="hero__text">
-        <h1 id="shop-title">Buy the agent’s risk read, two cents a call</h1>
-        <p class="hero__lead">Stakeout is an AI agent that puts its own money to work on Hedera. Its shop sells the risk read the agent itself acts on, one web request at a time, to other agents and apps. Each read is about one <span data-term="venue">venue</span>.</p>
-        <button type="button" class="fold-toggle hero__toggle" aria-expanded="false" aria-controls="hero-more"><span>Who it is for, where the money goes</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button>
-        <div class="hero__more" id="hero-more" data-fold-body>
-          <p>It is for an agent or an app about to put money into a pool on Hedera that wants a second opinion first. For 0.02 USDC you get one venue’s scores and findings, each finding with a link to the public record it rests on, whether the agent’s own money is in that venue right now, and its <span data-term="grade">grade</span>.</p>
-          <p>Every payment goes straight into the agent’s own account and nowhere else. <span data-accounts>The agent’s mainnet account is <a class="so-id" href="https://hashscan.io/mainnet/account/0.0.10978595" target="_blank" rel="noopener noreferrer">0.0.10978595</a>.</span></p>
-        </div>
-        <p class="so-notice hero__notice">The shop’s list, its price and the X-ray on this page are real answers of the mainnet shop, saved on 5 Dec 2026. The paid answers shown are a real read and a real check bought from the test shop on testnet during a rehearsal, or examples of the shape; each one says which.</p>
-      </div>
-
-      <nav class="menu" aria-labelledby="menu-title">
-        <h2 id="menu-title" class="menu__title">What it sells</h2>
-        <p class="menu__intro">Four paid calls, each 0.02 USDC on Hedera mainnet, and two free ones.</p>
-        <ul class="menu__list">
-          <li><a href="#read"><span class="menu__name">A venue’s risk read<svg class="menu__go" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5v10M3.5 8.5 8 13l4.5-4.5"/></svg></span><span class="menu__what">One venue’s grade, scores and findings. Paid.</span></a></li>
-          <li><a href="#check"><span class="menu__name">A check before you deposit<svg class="menu__go" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5v10M3.5 8.5 8 13l4.5-4.5"/></svg></span><span class="menu__what">Yes or no to putting a sum into one venue now. Paid.</span></a></li>
-          <li><a href="#external"><span class="menu__name">Reads on other chains<svg class="menu__go" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5v10M3.5 8.5 8 13l4.5-4.5"/></svg></span><span class="menu__what">Grades of a protocol outside Hedera. Paid, with nothing on sale yet.</span></a></li>
-          <li><a href="#scan"><span class="menu__name">A token’s key scan<svg class="menu__go" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5v10M3.5 8.5 8 13l4.5-4.5"/></svg></span><span class="menu__what">Who holds a Hedera token’s keys, its fees, and what changed in 7 days. Paid.</span></a></li>
-          <li><a href="#xray"><span class="menu__name">An account’s X-ray<svg class="menu__go" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5v10M3.5 8.5 8 13l4.5-4.5"/></svg></span><span class="menu__what">Who controls the tokens in any account’s pools. Free.</span></a></li>
-          <li><a href="#discovery"><span class="menu__name">The shop’s own list<svg class="menu__go" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5v10M3.5 8.5 8 13l4.5-4.5"/></svg></span><span class="menu__what">What it sells, at what price, and where payments go. Free.</span></a></li>
+      <section class="sp-band sp-band--trust" aria-labelledby="sp-trust-title">
+        <h2 id="sp-trust-title">Why trust it</h2>
+        <p>Each point can be checked, in the answers themselves or on Hedera’s public record.</p>
+        <ul class="sp-trust">
+          <li>The agent’s own money follows the same grades: a venue graded D gets none of it.</li>
+          <li>The check’s yes or no comes from six fixed rules, never a model.</li>
+          <li data-trust-paid>Every payment goes straight to the agent’s public account.</li>
+          <li>A request the shop turns away is never charged, and one payment buys one answer.</li>
         </ul>
-        <p class="menu__where">The shop’s web address is <a class="so-data" data-shop-link href="https://stakeout-rho.vercel.app/x402/">https://stakeout-rho.vercel.app/x402</a>.</p>
-      </nav>
-    </section>
+        <p class="sp-band__note">So far the team has bought paid answers from the test shop only. A read is one agent’s risk read, not advice.</p>
+        <p class="sp-trust__links"><a class="sp-go" data-page-link="live">See it live</a><span data-log-link></span></p>
+      </section>
+    </div>
 
-    <!-- ============================================================ the six calls -->
-    <section class="calls wrap" id="calls" aria-labelledby="calls-title">
-      <div class="sec-head">
-        <h2 id="calls-title">The six calls</h2>
-        <p>Each call is one web request to the shop. Four are paid and two are free. A request the shop cannot answer, such as one about a venue it has not graded, is turned away before any price is asked, so it costs nothing.</p>
+    <!-- The panel: one native dialog for every call. It comes in from the right on a wide screen and up from the
+         bottom on a phone. Esc closes it and the focus goes back to the card that opened it. -->
+    <dialog class="sp-panel" data-panel aria-labelledby="sp-panel-title">
+      <div class="sp-panel__head">
+        <span class="sp-panel__grab" aria-hidden="true"></span>
+        <h2 class="sp-panel__title" id="sp-panel-title" data-panel-title tabindex="-1"></h2>
+        <button type="button" class="sp-close sp-panel__x" data-panel-close>Close</button>
       </div>
-
-      <!-- ---------- a venue's risk read -->
-      <article class="call" id="read" aria-labelledby="read-title">
-        <div class="call__words">
-          <h3 id="read-title">A venue’s risk read</h3>
-          <dl class="call__facts">
-            <div>
-              <dt>What you ask</dt>
-              <dd>Send a GET request to <code>/read/</code> followed by a venue’s id. The ids come from the shop’s free list: a pool on Hedera reads <code>hedera:saucerswap-v2:</code> and the pool’s id, a held token <code>hedera:token:</code> and the token’s id.</dd>
-            </div>
-            <div>
-              <dt>What you get back</dt>
-              <dd>The venue’s grade and its four scores from 0 to 100, a short summary, each finding with links to the public records behind it, when the venue was graded, its alarms, and whether the agent’s own money is in it now.</dd>
-            </div>
-            <div>
-              <dt>Its alarms</dt>
-              <dd>Every warning the agent’s own monitors raised about this venue that still stands, newest first: what they saw, the records behind it, and when it stops standing. A warning stands for as long as the agent itself would keep its own money out after one. Routine notes and warnings about the whole network are left out. An empty list means none stands.</dd>
-            </div>
-            <div>
-              <dt>What it costs</dt>
-              <dd>0.02 USDC. A venue the agent has not graded gets a “not found” answer and costs nothing.</dd>
-            </div>
-          </dl>
-          <button type="button" class="fold-toggle call__toggle" aria-expanded="false" aria-controls="read-send read-answer"><span>Example request and answer</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button>
-          <div class="call__send" id="read-send" data-fold-body>
-            <h4 class="call__h">Example: what you send</h4>
-            <pre class="code">GET <span data-shop-base>https://stakeout-rho.vercel.app/x402</span>/read/hedera:saucerswap-v2:0.0.3964804
-PAYMENT-SIGNATURE: &lt;your signed transfer&gt;</pre>
-          </div>
-        </div>
-        <div class="call__answer" id="read-answer" data-fold-body>
-          <h4 class="call__h">What came back for a read bought from the test shop on testnet on 5 Dec 2026, shortened where you see …</h4>
-          <pre class="code">{
-  "kind": "venue-read",
-  "venueId": "hedera:saucerswap-v2:0.0.11746080",
-  "venue": { "id": "hedera:saucerswap-v2:0.0.11746080", "chain": "hedera", "network": "testnet", "kind": "saucerswap-v2-pool", "name": "SaucerSwap V2 HBAR/CRVN 0.30%", … },
-  "gradedAt": "2026-12-05T21:48:16.334Z",
-  "servedAt": "2026-12-05T21:49:41.798Z",
-  "grade": "B",
-  "scores": { "security": 80, "price": 70, "profit": 60, "sentiment": 80 },
-  "summary": "DRILL (a rehearsal, not a real finding): For this staged run the venue starts at grade B, …",
-  "evidence": [ …, { "key": "token-admin-keys", "finding": "CRVN (0.0.11746078) has no keys at all: nobody can freeze, wipe, pause, mint or change it.", … }, …],
-  "alarms": [{
-    "watcher": "swap-activity",
-    "severity": "unusual",
-    "reportedAt": "2026-12-05T21:30:54.918Z",
-    "standsUntil": "2026-12-06T03:30:54.918Z",
-    "summary": "In the 60 minutes to 2026-12-05T21:30:54.918Z, the pool account 0.0.11746080 … took 10 swaps, paid for by 2 accounts …",
-    …
-  }],
-  "hasStake": false,
-  "stakeNote": "I have no money there; this is a read, not a stake.",
-  "drill": "Staged on Hedera testnet, on contracts the team deployed, 5 Dec 2026",
-  "payment": { "transaction": "<span data-trim>0.0.7162784@1796507374.605295981</span>", "payer": "0.0.11718522", "network": "hedera:testnet", … }
-}</pre>
-        </div>
-      </article>
-
-      <!-- ---------- the check before a deposit -->
-      <article class="call" id="check" aria-labelledby="check-title">
-        <div class="call__words">
-          <h3 id="check-title">A check before you deposit</h3>
-          <dl class="call__facts">
-            <div>
-              <dt>What you ask</dt>
-              <dd>Send a POST request to <code>/check</code> with a small JSON body: the venue’s id as <code>venueId</code>, and the dollars you plan to put in as <code>amountUsd</code>, a number above 0.</dd>
-            </div>
-            <div>
-              <dt>What you get back</dt>
-              <dd>A plain yes or no with its reasons, and the six checks it ran, each passed or failed: the venue is not graded D, its security score is at least the floor, no finding is marked blocking, nothing in it is paused or frozen now, no alarm stands for it, and your sum is at most 20% of all the money in the venue. Fixed rules decide, not a model. With no leash in force the floor is 60; otherwise it is the floor set in the agent’s <span data-term="leash">leash</span>. While an alarm stands the answer is no, its reasons name each alarm with its time and what it says, and it carries the same alarms as the read.</dd>
-            </div>
-            <div>
-              <dt>What it costs</dt>
-              <dd>0.02 USDC. A malformed body, a venue it has not graded, or a moment when the venue’s size or the agent’s alarms cannot be read is turned away first, at no cost.</dd>
-            </div>
-          </dl>
-          <button type="button" class="fold-toggle call__toggle" aria-expanded="false" aria-controls="check-send check-answer"><span>Example request and answer</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button>
-          <div class="call__send" id="check-send" data-fold-body>
-            <h4 class="call__h">Example: what you send</h4>
-            <pre class="code">POST <span data-shop-base>https://stakeout-rho.vercel.app/x402</span>/check
-content-type: application/json
-PAYMENT-SIGNATURE: &lt;your signed transfer&gt;
-
-{ "venueId": "hedera:saucerswap-v2:0.0.3964804", "amountUsd": 1000 }</pre>
-          </div>
-        </div>
-        <div class="call__answer" id="check-answer" data-fold-body>
-          <h4 class="call__h">What came back for a check bought from the test shop on testnet on 5 Dec 2026, shortened where you see …</h4>
-          <pre class="code">{
-  "kind": "pre-deposit-check",
-  "venueId": "hedera:saucerswap-v2:0.0.11746080",
-  "amountUsd": 10,
-  "answer": "no",
-  "reasons": [
-    "1 alarm the agent's watchers reported for this venue stands now.",
-    "swap-activity (unusual), reported 2026-12-05T21:30:54.918Z, stands until 2026-12-06T03:30:54.918Z: In the 60 minutes …",
-    …
-  ],
-  "checks": [
-    { "rule": "grade", "pass": true, "detail": "The venue is graded B." },
-    { "rule": "security-floor", "pass": true, "detail": "Security scores 80 against a floor of 60." },
-    { "rule": "blocking-finding", "pass": true, "detail": "No finding is marked blocking." },
-    { "rule": "paused-now", "pass": true, "detail": "Nothing in the venue is reported paused or frozen." },
-    { "rule": "standing-alarm", "pass": false, "detail": "1 alarm the agent's watchers reported for this venue stands now." },
-    { "rule": "size", "pass": true, "detail": "$10 would be 10.90% of the $92 in the venue; the limit is 20%." }
-  ],
-  "decidedBy": { "by": "rule", "rules": { "securityFloor": 60, "maxShareOfVenuePct": 20 } },
-  "grade": "B",
-  …
-  "alarms": [{ "watcher": "swap-activity", "severity": "unusual", "reportedAt": "2026-12-05T21:30:54.918Z", … }],
-  "hasStake": false,
-  "stakeNote": "I have no money there; this is a read, not a stake.",
-  "drill": "Staged on Hedera testnet, on contracts the team deployed, 5 Dec 2026",
-  "payment": { … }
-}</pre>
-        </div>
-      </article>
-
-      <!-- ---------- reads on other chains -->
-      <article class="call" id="external" aria-labelledby="external-title">
-        <div class="call__words">
-          <h3 id="external-title">Reads on other chains</h3>
-          <dl class="call__facts">
-            <div>
-              <dt>What you ask</dt>
-              <dd>Send a GET request to <code>/read/external/</code> followed by a protocol’s name, such as <code>aave-v3</code>.</dd>
-            </div>
-            <div>
-              <dt>What you get back</dt>
-              <dd>Every read the agent holds for that protocol on a chain other than Hedera, in one answer, each in the same form as a venue read, with a note on whether the agent has money in any of them.</dd>
-            </div>
-            <div>
-              <dt>What it costs</dt>
-              <dd>0.02 USDC, once there is something to sell. Today there is nothing: the agent grades venues on Hedera only, so every name gets a “not found” answer and costs nothing. The shop’s free list shows what is on sale.</dd>
-            </div>
-          </dl>
-          <button type="button" class="fold-toggle call__toggle" aria-expanded="false" aria-controls="external-send external-answer"><span>Example request and answer</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button>
-          <div class="call__send" id="external-send" data-fold-body>
-            <h4 class="call__h">Example: what you send</h4>
-            <pre class="code">GET <span data-shop-base>https://stakeout-rho.vercel.app/x402</span>/read/external/aave-v3
-PAYMENT-SIGNATURE: &lt;your signed transfer&gt;</pre>
-          </div>
-        </div>
-        <div class="call__answer" id="external-answer" data-fold-body>
-          <h4 class="call__h">An example of the shape, for when there is something to sell, shortened where you see …</h4>
-          <pre class="code">{
-  "kind": "external-read",
-  "protocol": "aave-v3",
-  "servedAt": "…",
-  "reads": [{
-    "kind": "venue-read",
-    "venueId": "base:aave-v3:USDC",
-    "venue": { "id": "base:aave-v3:USDC", "chain": "base", … },
-    "grade": "…",
-    "scores": { … },
-    …
-    "alarms": [],
-    "hasStake": false,
-    "stakeNote": "I have no money there; this is a read, not a stake."
-  }],
-  "note": "The agent has no money in these venues: these are reads, not stakes.",
-  "payment": { … }
-}</pre>
-        </div>
-      </article>
-
-      <!-- ---------- a token's key scan -->
-      <article class="call" id="scan" aria-labelledby="scan-title">
-        <div class="call__words">
-          <h3 id="scan-title">A token’s key scan</h3>
-          <dl class="call__facts">
-            <div>
-              <dt>What you ask</dt>
-              <dd>Send a GET request to <code>/scan/token/</code> followed by a Hedera token’s id, such as <code>0.0.456858</code>, which is USDC.</dd>
-            </div>
-            <div>
-              <dt>What you get back</dt>
-              <dd>Who holds each of the token’s seven keys (admin, supply, wipe, freeze, pause, KYC and fee schedule) and what that lets them do, whether it is paused or deleted, its supply and fees, what changed in its keys or supply in the last 7 days, and plain findings, each with a level of concern. It reads only Hedera’s public records. It is a scan, not a grade: a token is not a venue.</dd>
-            </div>
-            <div>
-              <dt>What it costs</dt>
-              <dd>0.02 USDC. An id that is not a token id, or a token the network does not have, is turned away first, at no cost. The token is looked up before the price is asked, so one address may ask up to 30 times a minute.</dd>
-            </div>
-          </dl>
-          <button type="button" class="fold-toggle call__toggle" aria-expanded="false" aria-controls="scan-send scan-answer"><span>Example request and answer</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button>
-          <div class="call__send" id="scan-send" data-fold-body>
-            <h4 class="call__h">Example: what you send</h4>
-            <pre class="code">GET <span data-shop-base>https://stakeout-rho.vercel.app/x402</span>/scan/token/0.0.456858
-PAYMENT-SIGNATURE: &lt;your signed transfer&gt;</pre>
-          </div>
-        </div>
-        <div class="call__answer" id="scan-answer" data-fold-body>
-          <h4 class="call__h">An example of the shape for a made-up token, shortened where you see …</h4>
-          <pre class="code">{
-  "kind": "token-scan",
-  "network": "mainnet",
-  "at": "…",
-  "token": {
-    "id": "&lt;token id&gt;",
-    "symbol": "TST",
-    "canFreeze": { "held": true, "kind": "threshold", "by": "any 2 of 4 keys", … },
-    "canWipe": { "held": false, "by": "nobody" },
-    "canMint": { "held": true, "kind": "single-key", "by": "one ED25519 key", … },
-    …
-    "admin": { "held": true, "kind": "contract", "by": "contract &lt;contract id&gt;", … },
-    "pausedNow": false,
-    …
-  },
-  "deleted": false,
-  "supply": { "type": "INFINITE", "total": "1000", … },
-  "chargesFees": true,
-  "fees": [{ "kind": "fixed", "collector": "&lt;account id&gt;", "amount": "5", "token": "HBAR" }, …],
-  "changedLately": { "since": "…", "existedThen": true, "keys": [], "supply": { "then": "1000", "now": "1000", "changed": false }, … },
-  "findings": [
-    { "concern": "medium", "finding": "The admin key is held by contract &lt;contract id&gt;, so it can replace the other keys or delete the token." },
-    { "concern": "low", "finding": "The freeze key is held by any 2 of 4 keys, so it can lock the token in any account." },
-    …
-  ],
-  "notes": [ …, "This is a scan, not a grade: a token is not a venue."],
-  "payment": { … }
-}</pre>
-        </div>
-      </article>
-
-      <!-- ---------- the X-ray, free -->
-      <article class="call" id="xray" aria-labelledby="xray-title">
-        <div class="call__words">
-          <h3 id="xray-title">An account’s X-ray</h3>
-          <dl class="call__facts">
-            <div>
-              <dt>What you ask</dt>
-              <dd>Send a GET request to <code>/xray/</code> followed by any Hedera account id, such as the agent’s own, <code>0.0.10978595</code>.</dd>
-            </div>
-            <div>
-              <dt>What you get back</dt>
-              <dd>The account’s SaucerSwap positions and, for every token in them, who can freeze it, wipe it from an account, mint more of it, pause it, require approval to hold it, change its fees or replace those keys, and whether it is paused now. It reads only Hedera’s public records and SaucerSwap’s public data, on the network the shop runs on.</dd>
-            </div>
-            <div>
-              <dt>What it costs</dt>
-              <dd>Nothing. Up to 30 requests a minute from one address; after that, wait a minute. It lists up to 40 positions held in the account itself, not tokens staked in farms, vaults or auto pools.</dd>
-            </div>
-          </dl>
-          <button type="button" class="fold-toggle call__toggle" aria-expanded="false" aria-controls="xray-send xray-answer"><span>Example request and answer</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button>
-          <div class="call__send" id="xray-send" data-fold-body>
-            <h4 class="call__h">Example: what you send</h4>
-            <pre class="code">GET <span data-shop-base>https://stakeout-rho.vercel.app/x402</span>/xray/0.0.10978595</pre>
-          </div>
-        </div>
-        <div class="call__answer" id="xray-answer" data-fold-body>
-          <h4 class="call__h">What the mainnet shop answered on 5 Dec 2026, shortened where you see …</h4>
-          <pre class="code">{
-  "kind": "xray",
-  "account": "0.0.10978595",
-  "network": "mainnet",
-  "at": "2026-12-05T23:25:16.014Z",
-  "positions": [{
-    "kind": "saucerswap-v2",
-    "tokens": ["0.0.456858", "0.0.1456986"],
-    "holding": { "token": "0.0.4054027", "serial": 78377 },
-    "feePips": 1500,
-    …
-  }],
-  "tokens": [{
-    "id": "0.0.456858", "symbol": "USDC",
-    "canFreeze": { "held": true, "kind": "threshold", "by": "any 2 of 4 keys", … },
-    "canWipe": { "held": false, "by": "nobody" },
-    "canMint": { "held": true, "kind": "threshold", "by": "any 2 of 4 keys", … },
-    …
-    "pausedNow": false,
-    …
-  }, {
-    "id": "0.0.1456986", "symbol": "WHBAR",
-    …
-    "canMint": { "held": true, "kind": "contract", "by": "contract 0.0.1456985", … },
-    …
-  }],
-  "notes": ["Covers SaucerSwap V2 positions and V1 liquidity tokens held in the account itself. Tokens staked in farms, vaults or auto pools are not listed."]
-}</pre>
-        </div>
-      </article>
-
-      <!-- ---------- the discovery document, free -->
-      <article class="call call--wide" id="discovery" aria-labelledby="discovery-title">
-        <div class="call__words">
-          <h3 id="discovery-title">The shop’s own list</h3>
-          <dl class="call__facts">
-            <div>
-              <dt>What you ask</dt>
-              <dd>Send a GET request to <code>/</code> at the shop’s address.</dd>
-            </div>
-            <div>
-              <dt>What you get back</dt>
-              <dd>What the shop sells and at what price, the network, the account payments go to, what the alarms in its answers hold, and the venues it can read right now.</dd>
-            </div>
-            <div>
-              <dt>Why ask it first</dt>
-              <dd>The venue ids for the paid calls come from it. And a careful client checks that every price it is asked to pay goes to the account named here: in the shop the agent runs, the agent’s own.</dd>
-            </div>
-            <div>
-              <dt>What it costs</dt>
-              <dd>Nothing.</dd>
-            </div>
-          </dl>
-          <button type="button" class="fold-toggle call__toggle" aria-expanded="false" aria-controls="discovery-send discovery-answer"><span>Example request and answer</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button>
-          <div class="call__send" id="discovery-send" data-fold-body>
-            <h4 class="call__h">Example: what you send</h4>
-            <pre class="code">GET <span data-shop-base>https://stakeout-rho.vercel.app/x402</span>/</pre>
-          </div>
-        </div>
-        <div class="call__answer" id="discovery-answer" data-fold-body>
-          <h4 class="call__h">What the mainnet shop answered on 5 Dec 2026, shortened where you see …</h4>
-          <pre class="code">{
-  "name": "Stakeout shop",
-  "about": "Risk reads from an agent that puts its own money into venues it grades. Each read says whether its money is in that venue now.",
-  "x402Version": 2,
-  "network": "hedera:mainnet",
-  "payTo": "0.0.10978595",
-  "paymentFlow": "upfront",
-  "price": { "asset": "0.0.456858", "token": "USDC", "amount": "20000", "decimals": 6, "display": "0.02 USDC" },
-  "paid": [
-    { "method": "GET", "path": "/read/:venueId", "price": "0.02 USDC", … },
-    { "method": "POST", "path": "/check", "price": "0.02 USDC", … },
-    { "method": "GET", "path": "/read/external/:protocol", "price": "0.02 USDC", … },
-    { "method": "GET", "path": "/scan/token/:tokenId", "price": "0.02 USDC", … }
-  ],
-  "fields": { "alarms": { "holds": "Every signal of the agent's watchers that is not routine, names this venue and still stands, …", … } },
-  "free": [
-    { "method": "GET", "path": "/xray/:accountId", … },
-    { "method": "GET", "path": "/", "description": "This document." }
-  ],
-  "venues": [
-    { "id": "hedera:saucerswap-v2:0.0.3964804", "name": "SaucerSwap V2 USDC/HBAR 0.15%", "chain": "hedera", "kind": "saucerswap-v2-pool" },
-    { "id": "hedera:saucerswap-v2:0.0.10418141", "name": "SaucerSwap V2 USDC/USDT0 0.05%", "chain": "hedera", "kind": "saucerswap-v2-pool" }
-  ]
-}</pre>
-        </div>
-      </article>
-    </section>
-
-    <!-- ============================================================ how paying works -->
-    <section class="pay wrap" id="pay" aria-labelledby="pay-title">
-      <div class="sec-head">
-        <h2 id="pay-title">How paying works</h2>
-        <p>The shop is paid with x402, an open way to charge for a single web request: the price comes back in the answer, and the payment goes along with the next request. Any client that speaks x402 on Hedera can buy, in three steps. To try a paid call with test money first, the test shop at <code>https://stakeout-rho.vercel.app/x402-testnet</code> sells the same calls on Hedera testnet for 0.4 HBAR each, paid to the test agent <code>0.0.11726336</code>.</p>
+      <div class="sp-panel__body" data-panel-body></div>
+      <div class="sp-panel__foot">
+        <button type="button" class="sp-close sp-panel__fbtn" data-panel-close>Close</button>
       </div>
-
-      <ol class="steps">
-        <li class="step">
-          <span class="step__n" aria-hidden="true">1</span>
-          <h3>Ask, and read the price</h3>
-          <p>Send the request as usual. The shop answers 402 Payment Required. Its <code>PAYMENT-REQUIRED</code> header names the price, the token, the network and the account to pay, which is the agent’s own. Nothing is served yet.</p>
-        </li>
-        <li class="step">
-          <span class="step__n" aria-hidden="true">2</span>
-          <h3>Sign a transfer</h3>
-          <p>Your client signs a Hedera transfer of exactly that amount to that account. It is not sent on its own, and you do not pay the network fee: the service that settles it does.</p>
-        </li>
-        <li class="step">
-          <span class="step__n" aria-hidden="true">3</span>
-          <h3>Ask again with it</h3>
-          <p>Send the same request with the signed transfer in a <code>PAYMENT-SIGNATURE</code> header. Blocky402, a service that puts x402 payments on the network, settles it on Hedera first; only then does the shop answer, naming the transaction that paid. One transfer buys one answer.</p>
-        </li>
-      </ol>
-
-      <div class="try" id="try">
-        <div class="try__words">
-          <h3 class="try__h">See the price yourself</h3>
-          <div class="try__q" role="heading" aria-level="3"><button type="button" class="fold-toggle try__open" aria-expanded="false" aria-controls="try-body try-answer"><span>See the price yourself, with one command</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button></div>
-          <div class="try__body" id="try-body" data-fold-body>
-          <p>Step 1 from a terminal, with <code>curl</code>: it asks for a read of the USDC/HBAR pool without paying, and prints the price the shop asks, decoded.</p>
-          <div class="code-panel" data-copy-wrap>
-            <pre class="code" data-copyable aria-label="Shell command: see the price">curl -si '<span data-shop-base>https://stakeout-rho.vercel.app/x402</span>/read/hedera:saucerswap-v2:0.0.3964804' \
-  | grep -i '^payment-required:' \
-  | cut -d' ' -f2 | tr -d '\r' | base64 -d</pre>
-          </div>
-          <p>Check that <code>payTo</code> is the account the shop’s free list names, the agent’s own. The amount is in the token’s smallest unit: the asset is USDC, token <span data-id="mainnet token 0.0.456858">0.0.456858</span>, which has 6 decimals, so 20000 is 0.02 USDC. The <code>feePayer</code> is the service that settles the payment, so you pay no network fee.</p>
-          </div>
-        </div>
-        <div class="try__answer" id="try-answer" data-fold-body>
-          <button type="button" class="fold-toggle try__toggle" aria-expanded="false" aria-controls="try-print"><span>What it prints</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button>
-          <div class="try__print" id="try-print" data-fold-body>
-          <h4 class="call__h">What it printed on 5 Dec 2026, shortened where you see …</h4>
-          <div class="code-panel">
-            <pre class="code">{
-  "x402Version": 2,
-  "error": "Payment required",
-  "resource": { … },
-  "accepts": [{
-    "scheme": "exact",
-    "network": "hedera:mainnet",
-    "amount": "20000",
-    "asset": "0.0.456858",
-    "payTo": "0.0.10978595",
-    "maxTimeoutSeconds": 180,
-    "extra": { "paymentFlow": "upfront", "feePayer": "0.0.10571514" }
-  }]
-}</pre>
-          </div>
-          </div>
-        </div>
-      </div>
-
-      <details class="more" id="client">
-        <summary><span>The whole buying client, in JavaScript</span><svg class="more__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></summary>
-        <div class="more__body more__body--client">
-          <div class="more__words">
-            <p>Steps 2 and 3 with the x402 client packages for Hedera, written for the mainnet shop. Install them, save the file as <code>pay.mjs</code>, set <code>HEDERA_ACCOUNT</code> to a mainnet account that holds USDC and <code>HEDERA_KEY</code> to its ECDSA key, then run <code>node pay.mjs</code>.</p>
-            <div class="code-panel" data-copy-wrap>
-              <pre class="code" data-copyable aria-label="Shell command: install the packages">npm install @x402/fetch@2.33.0 @x402/hedera@2.33.0</pre>
-            </div>
-            <p>The client pays only in USDC on mainnet, and never more than 0.02 USDC a request. Take the venue id from the shop’s free list.</p>
-            <p>For the test shop, set the network to <code>hedera:testnet</code>, the asset to <code>0.0.0</code> (HBAR) and the cap to <code>40000000</code> (0.4 HBAR), and ask <code>https://stakeout-rho.vercel.app/x402-testnet</code> for a venue from its own list.</p>
-          </div>
-          <div class="code-panel" data-copy-wrap>
-            <pre class="code" data-copyable aria-label="JavaScript: pay.mjs">// pay.mjs: buys one venue read from the shop on Hedera mainnet
-import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
-import { createClientHederaSigner, PrivateKey } from '@x402/hedera';
-import { ExactHederaScheme } from '@x402/hedera/exact/client';
-
-const network = 'hedera:mainnet';
-const { HEDERA_ACCOUNT, HEDERA_KEY } = process.env;
-if (!HEDERA_ACCOUNT || !HEDERA_KEY) throw new Error('Set HEDERA_ACCOUNT and HEDERA_KEY.');
-const key = PrivateKey.fromStringECDSA(HEDERA_KEY);
-const signer = createClientHederaSigner(HEDERA_ACCOUNT, key, { network });
-
-const client = x402Client.fromConfig({
-  schemes: [{ network, client: new ExactHederaScheme(signer) }],
-  // Pay in USDC (token 0.0.456858), at most 20000 of its smallest unit (0.02 USDC) a request.
-  spendControls: {
-    allowedAssets: [{ network, asset: '0.0.456858', maxAmountPerPayment: '20000' }],
-  },
-});
-const pay = wrapFetchWithPayment(fetch, client);
-
-const res = await pay('<span data-shop-base>https://stakeout-rho.vercel.app/x402</span>/read/hedera:saucerswap-v2:0.0.3964804');
-console.log(res.status, await res.json());</pre>
-          </div>
-        </div>
-      </details>
-
-      <details class="more">
-        <summary><span>Every answer that turns a request away</span><svg class="more__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></summary>
-        <div class="more__body">
-          <table class="refusals">
-            <thead>
-              <tr><th scope="col">Answer</th><th scope="col">What it means</th></tr>
-            </thead>
-            <tbody>
-              <tr><td><span class="so-data">400 bad_request</span></td><td>The check’s body is not a <code>venueId</code> and an <code>amountUsd</code> above 0, an X-ray was asked for something that is not an account id, or a scan for something that is not a token id. Nothing is charged.</td></tr>
-              <tr><td><span class="so-data">402 Payment required</span></td><td>No payment yet, or a payment that did not settle or was already used. No answer is served.</td></tr>
-              <tr><td><span class="so-data">404 unknown_venue, unknown_protocol, unknown_token, not_found</span></td><td>The agent has no read of that venue or protocol, the network has no such account or token, or the path does not exist. Nothing is charged.</td></tr>
-              <tr><td><span class="so-data">429 too_many_requests</span></td><td>More than 30 X-rays, or 30 token scans, in a minute from one address. Ask again after 60 seconds.</td></tr>
-              <tr><td><span class="so-data">502</span></td><td>The X-ray’s sources, the Hedera mirror node or SaucerSwap, did not answer just then.</td></tr>
-              <tr><td><span class="so-data">503 check_unavailable, alarms_unavailable, mirror_unavailable</span></td><td>The venue’s size, the agent’s alarms or, for a scan, the Hedera mirror node could not be read just then, so the call cannot be answered. Nothing is charged.</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </details>
-    </section>
-
-    <!-- ============================================================ why trust the read -->
-    <section class="trust wrap" id="trust" aria-labelledby="trust-title">
-      <div class="trust__top">
-        <div class="sec-head">
-          <h2 id="trust-title">Why an agent can trust the read</h2>
-          <p>The read you buy is the grade the agent acts on itself: its own money follows that same grade. Everything it does with that money is written to public Hedera logs, so you can check its record before you rely on its word.</p>
-        </div>
-        <figure class="quote">
-          <blockquote><p>“I have no money there; this is a read, not a stake.”</p></blockquote>
-          <figcaption>What every read and every check says when the agent’s own money is not in that venue. When it is, the read says so instead.</figcaption>
-        </figure>
-      </div>
-
-      <ul class="points">
-        <li>
-          <h3 class="points__h">The grade its own money follows</h3>
-          <div class="points__q" role="heading" aria-level="3"><button type="button" class="fold-toggle points__toggle" aria-expanded="false" aria-controls="point-grade"><span>The grade its own money follows</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button></div>
-          <p id="point-grade" data-fold-body>The shop sells the grades from the agent’s latest round, the same ones it moves its own money by. A venue graded D gets none of its money, and the read you buy says D.</p>
-        </li>
-        <li>
-          <h3 class="points__h">Fixed rules for the check</h3>
-          <div class="points__q" role="heading" aria-level="3"><button type="button" class="fold-toggle points__toggle" aria-expanded="false" aria-controls="point-rules"><span>Fixed rules for the check</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button></div>
-          <p id="point-rules" data-fold-body>The yes or no of a check comes from six plain rules, and the answer names each rule and whether it passed. No model decides it. Even a yes lists every finding a depositor should read, with the records behind it.</p>
-        </li>
-        <li>
-          <h3 class="points__h">Paid to the agent, in its public accounts</h3>
-          <div class="points__q" role="heading" aria-level="3"><button type="button" class="fold-toggle points__toggle" aria-expanded="false" aria-controls="point-paid"><span>Paid to the agent, in its public accounts</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button></div>
-          <p id="point-paid" data-fold-body>Every payment goes to the agent’s own account and is entered in its <span data-term="books">books</span>. A sale counts as revenue only once the payment shows on the public record, and a payment from the team’s own wallets is booked as a test, never as revenue.</p>
-        </li>
-        <li>
-          <h3 class="points__h">Nothing served unpaid, nothing charged for nothing</h3>
-          <div class="points__q" role="heading" aria-level="3"><button type="button" class="fold-toggle points__toggle" aria-expanded="false" aria-controls="point-unpaid"><span>Nothing served unpaid, nothing charged for nothing</span><svg class="fold-toggle__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"/></svg></button></div>
-          <p id="point-unpaid" data-fold-body>The transfer settles on Hedera before the answer is handed over. A request it cannot answer is turned away before any price is asked, and one transfer buys exactly one answer.</p>
-        </li>
-      </ul>
-
-      <div class="onward" id="onward">
-        <p>See the record for yourself: what the agent holds and does right now, and everything it has done so far.</p>
-        <p class="onward__links">
-          <a class="button" data-page-link="live">See it live<svg class="button__arrow" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1 6h9M6.5 2.5 10 6l-3.5 3.5"/></svg></a>
-          <a class="button button--quiet" data-page-link="agent"><span><span class="wide-only">Its</span><span class="narrow-only">The agent’s</span> rules and history</span></a>
-          <a class="button button--quiet" data-page-link="how">How it works</a>
-          <a class="button button--quiet" data-repo-link hidden href="#">The code</a>
-        </p>
-      </div>
-    </section>
+    </dialog>
   </main>
 </body>
 </html>
