@@ -1,5 +1,5 @@
 {
-  "_about": "Mainnet shop (hedera:mainnet), 6 Dec 2026. The output of `node buy.mjs read hedera:saucerswap-v2:0.0.3964804 --network mainnet --max 20000 --dry-run`: the terms only. Nothing was signed or paid. The team has made no paid call to the mainnet shop.",
+  "_about": "Mainnet shop (hedera:mainnet), 6 Dec 2026. The output of `node buy.mjs read hedera:saucerswap-v2:0.0.3964804 --network mainnet --max 20000 --dry-run`: the terms only. Nothing was signed or paid. When this dry run was made the team had made no paid call to the mainnet shop; it made one later that day, as its own test.",
   "ok": true,
   "command": "read",
   "dryRun": true,
