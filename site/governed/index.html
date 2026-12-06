@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en" data-page="governed" data-root="../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="../shared/theme/boot.js"></script>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@400;700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@600;700&family=Public+Sans:wght@400;600&family=Reddit+Mono:wght@400;600&display=swap">
+  <link rel="stylesheet" href="../shared/theme/tokens.css">
+  <link rel="stylesheet" href="../shared/shell.css">
+  <link rel="icon" type="image/svg+xml" href="../shared/mark.svg">
+  <script type="module" src="../shared/shell.js"></script>
+  <title>stakeout · The leash on-chain</title>
+  <meta name="description" content="A test demo on Arbitrum Sepolia: the Stakeout agent's leash and its heir handover held by a governed account built on the Bloxchain Protocol's official contracts, read live.">
+  <link rel="stylesheet" href="governed.css">
+  <script type="module">
+    import { startGovernedPage } from './governed.js';
+    startGovernedPage();
+  </script>
+</head>
+<body>
+  <header data-site-bar></header>
+
+  <main id="main" class="gv">
+    <!-- A quick look first: the answer, a strip of fields, one list and the leash beside it. Every field and row is a
+         button that opens the drawer, where the sentences and the links live. -->
+    <div class="gv-head gv-wrap">
+      <h1>The leash, held on-chain</h1>
+      <p class="gv-lead" data-gv="lead">The agent can cut its own leash at once. A raise or a new judgement waits a day on hold, where the owner can stop it.</p>
+      <p class="gv-test">
+        <span data-gv="test">A test demo, test money. Not the live agent’s results.</span>
+        <span class="gv-status" data-gv="status" data-state="reading"><span class="gv-dot" aria-hidden="true"></span><span data-gv="status-text">Reading the chain…</span></span>
+      </p>
+    </div>
+
+    <div class="gv-wrap">
+      <h2 class="gv-sr">The account now</h2>
+      <div class="gv-strip" data-gv="strip">
+        <div class="gv-f gv-f--wait"><span class="gv-f__label">Leash in the book</span><span class="gv-f__value">Reading…</span></div>
+        <div class="gv-f gv-f--wait"><span class="gv-f__label">On hold</span><span class="gv-f__value">Reading…</span></div>
+        <div class="gv-f gv-f--wait"><span class="gv-f__label">Court</span><span class="gv-f__value">Reading…</span></div>
+        <div class="gv-f gv-f--wait"><span class="gv-f__label">Judgement in the seat</span><span class="gv-f__value">Reading…</span></div>
+        <div class="gv-f gv-f--wait"><span class="gv-f__label">From Hedera</span><span class="gv-f__value">Reading…</span></div>
+      </div>
+
+      <div class="gv-mid">
+        <section class="gv-col" aria-labelledby="gv-list-title">
+          <div class="gv-thead">
+            <h2 id="gv-list-title">What the agent tried, and what the account did</h2>
+            <p class="gv-counts" data-gv="counts"></p>
+          </div>
+          <ul class="gv-rows" data-gv="list"></ul>
+        </section>
+        <section class="gv-col gv-col--leash" aria-labelledby="gv-leash-title">
+          <div class="gv-thead"><h2 id="gv-leash-title">The leash now</h2></div>
+          <div class="gv-lfs" data-gv="leash-now"></div>
+        </section>
+      </div>
+
+      <section class="gv-foot" aria-labelledby="gv-foot-title">
+        <h2 id="gv-foot-title" class="gv-sr">More about the account</h2>
+        <ul class="gv-rows gv-rows--foot">
+          <li><button type="button" class="gv-row gv-row--plain" data-k="who" aria-haspopup="dialog"><span class="gv-row__what">Who may do what</span><svg class="gv-chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></li>
+          <li><button type="button" class="gv-row gv-row--plain" data-k="addresses" aria-haspopup="dialog"><span class="gv-row__what">The addresses</span><svg class="gv-chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></li>
+          <li><button type="button" class="gv-row gv-row--plain" data-k="setup" aria-haspopup="dialog"><span class="gv-row__what">How it was set up</span><svg class="gv-chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></li>
+        </ul>
+        <p class="gv-end">More about the agent: <a data-page-link="how">How it works</a>. What it holds right now on Hedera: <a data-page-link="live">Live</a>.</p>
+      </section>
+    </div>
+
+    <!-- The drawer: one native dialog for every detail. It slides in from the right on a wide screen and up from the
+         bottom on a phone, its Close then in the foot by the thumb. Esc closes it, and the focus goes back to the field or row
+         that opened it. -->
+    <dialog class="gv-drawer" data-gv="drawer" aria-labelledby="gv-drawer-title">
+      <div class="gv-drawer__head">
+        <h2 class="gv-drawer__title" id="gv-drawer-title" data-gv="drawer-title"></h2>
+        <button type="button" class="gv-close" data-gv="drawer-close">Close</button>
+      </div>
+      <div class="gv-drawer__body" data-gv="drawer-body"></div>
+      <div class="gv-drawer__foot">
+        <button type="button" class="gv-close gv-drawer__fbtn" data-gv="drawer-close">Close</button>
+      </div>
+    </dialog>
+
+    <p class="gv-sr" role="status" aria-live="polite" data-gv="announce"></p>
+  </main>
+</body>
+</html>

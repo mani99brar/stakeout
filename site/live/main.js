@@ -47,6 +47,15 @@ function ribbon() {
   const el = view.querySelector('[data-ribbon]');
   if (el && state.data && state.mode === 'view') drawRibbon(el, state.data, { fresh: state.fresh });
 }
+// The on-chain leash demo's card, on the test network's view: its code is fetched only when its place is on the
+// page, and it is drawn once per place. It stops reading by itself when its place leaves the page.
+const governedDrawn = new WeakSet();
+function governedCard() {
+  const el = view.querySelector('[data-governed-card]');
+  if (!el || governedDrawn.has(el)) return;
+  governedDrawn.add(el);
+  import('../governed/governed.js').then((m) => m.drawGovernedCard(el)).catch(() => { el.hidden = true; });
+}
 const sizer = new ResizeObserver(() => ribbon());
 sizer.observe(view);
 
@@ -112,6 +121,7 @@ function draw() {
   state.trialSig = trialSig(state.data);
   for (const k of state.fresh) view.querySelector(`[data-key="tl-${CSS.escape(k)}"]`)?.classList.add('is-new');
   ribbon();
+  governedCard();
   tick();
   return out;
 }
