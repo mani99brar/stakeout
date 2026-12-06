@@ -176,10 +176,13 @@ function tick() {
     const bar = el.firstElementChild;
     if (bar && bar.style.width !== w) bar.style.width = w;
   }
-  // A trial also moves on with the clock alone (its run ends, its settling hour runs out, its day on the page is
-  // over): the field and an open sheet are drawn again when it does.
+  // A trial also moves on with the clock alone (its run ends, its comparison falls due and passes): the page and an
+  // open sheet are drawn again when it does, so the field comes or goes. When it goes, the rows below move up once;
+  // on a phone or a tablet the row being read is kept where it was, as on a re-read.
   if (state.mode === 'view' && state.data && trialSig(state.data, now) !== state.trialSig) {
+    const keep = scrollY > 0 && matchMedia(SHEET_MQ).matches ? readingPlace(true) : null;
     draw();
+    if (keep) holdPlace(keep);
     refreshDrawer();
   } else if (dlg.open && drawer.kind === 'trial') refreshDrawer();
 }
