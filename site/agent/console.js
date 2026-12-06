@@ -1,9 +1,9 @@
-// The console: the first screen. The watch lamp with three readouts, and six instruments, each a label, a value and a
-// drawn gauge whose reading is printed beside it. Each instrument is a button that opens its drawer. A gauge moves
-// only when the record changes (a short settle as a value arrives); nothing on it moves for show.
+// The console: the first screen. The agent's character and its heir with four readouts, and six instruments, each a
+// label, a value and a drawn gauge whose reading is printed beside it. Each instrument is a button that opens its
+// drawer. A gauge moves only when the record changes (a short settle as a value arrives); nothing on it moves for show.
 import { trialNow } from '../shared/data/heir.js';
 import { esc, ok, usd, usdCap, shortAgo, clock, stamp, wordHtml, WORDS, WORD_TONE, CHEVRON, SKEL, heirOf, agentWrites, plural, ms } from './util.js';
-import { setFace, faceWords } from './face.js';
+import { moodOf, heirMood, petOf } from './pet.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const unread = (why) => `<span class="cr-unread">Could not be read</span>${why ? `<span class="cr-sr"> ${esc(why)}</span>` : ''}`;
@@ -61,18 +61,25 @@ export function beatWindow(d, now = Date.now()) {
   return { t0: t1 - span, t1, toNow, writes: writes.filter((e) => ms(e.at) >= t1 - span && ms(e.at) <= t1) };
 }
 
-/** The look of the watch lamp, from the record alone. */
-export function faceState(d, mode) {
-  if (mode === 'waiting') return { mood: 'waiting', guarded: false, heir: false };
-  if (!d || mode === 'loading') return { mood: 'reading', guarded: false, heir: false };
-  const heir = heirOf(d).drafts.length > 0;
-  const guarded = ok(d.leash) && d.leash.exitOnly === true;
-  if (mode === 'outage' || (d.now && d.now.state === 'not-read' && d.timeline && d.timeline.state === 'not-read')) return { mood: 'unread', guarded, heir };
-  if (!ok(d.timeline) && d.timeline && d.timeline.state === 'loading') return { mood: 'reading', guarded, heir };
-  return { mood: d.set && d.set.ended ? 'asleep' : 'awake', guarded, heir };
+/** How the character looks, from the record alone: its mood (pet.js) and its heir (null when there is none). The
+ *  page's own states map onto its moods: not started, still reading (the log not read yet), and not read (the record,
+ *  or both its account and its log, could not be read). */
+export function petLook(d, mode, now = Date.now()) {
+  if (mode === 'waiting') return { mood: moodOf(d || {}, 'empty', now), heir: null };
+  if (!d || mode === 'loading') return { mood: moodOf(null, 'loading', now), heir: null };
+  if (mode === 'outage' || (d.now && d.now.state === 'not-read' && d.timeline && d.timeline.state === 'not-read')) return { mood: moodOf(d, 'outage', now), heir: null };
+  if (!ok(d.timeline) && d.timeline && d.timeline.state === 'loading') return { mood: moodOf(null, 'loading', now), heir: null };
+  return { mood: moodOf(d, 'view', now), heir: heirMood(d) };
 }
 
-// ------------------------------------------------------------------ the readouts beside the lamp
+/** The look in words, for the button's label and the head of its drawer. */
+export function petWords(look) {
+  const m = look.mood;
+  const line = m.line ? `${m.line}${/[.…]$/.test(m.line) ? '' : '.'}` : '';
+  return [`${m.title}.`, line, look.heir ? 'Its heir stands beside it: a draft new version of its judgement is on the record.' : null].filter(Boolean);
+}
+
+// ------------------------------------------------------------------ the readouts beside the character
 
 export function readouts(d, mode) {
   const rows = [];
@@ -93,10 +100,6 @@ export function readouts(d, mode) {
     rows.push(['Watching', esc(net || '—')], ['First entry', since], ['Tier', tier], ['Heir', heir]);
   }
   return rows.map(([k, v]) => `<div class="cr-ro"><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join('');
-}
-
-export function faceLabel(d, mode) {
-  return `What its lamp shows. ${faceWords(faceState(d, mode)).join(' ')}`;
 }
 
 // ------------------------------------------------------------------ instrument 1: the leash used (an arc dial)
@@ -383,10 +386,11 @@ function inst(el, { value, sub, extra }) {
 export function drawConsole(root, d, mode) {
   const q = (k) => root.querySelector(`[data-k="${k}"]`);
   const face = root.querySelector('[data-face]');
-  const fs = faceState(d, mode);
-  setFace(face, fs);
+  const look = petLook(d, mode);
+  const pet = petOf(face);
+  if (pet) { pet.set(look.mood); pet.heir(look.heir); }
   const faceBtn = root.querySelector('[data-k="face"]');
-  if (faceBtn) faceBtn.setAttribute('aria-label', faceLabel(d, mode));
+  if (faceBtn) faceBtn.setAttribute('aria-label', `Why it looks this way. ${petWords(look).join(' ')}`);
   const ro = root.querySelector('[data-slot="readouts"]');
   const roHtml = readouts(d, mode);
   if (ro && ro.innerHTML !== roHtml) ro.innerHTML = roHtml;

@@ -3,9 +3,8 @@
 import { h, p, lead, big, quiet, ul, ol, sec, dl, note, go, here, words } from './kit.js';
 import { ok, usd, usdCap, when, stamp, clock, shortAgo, linkEl, lcfirst, ucfirst, list, numberWord, times, plural, heirOf, agentWrites } from './util.js';
 import { WHO, MONEY, NEVER, LEAVE, STOP, COURT, LADDER, HEIR, RHYTHM } from './copy.js';
-import { stopReading, deciders, wordCounts, beatWindow, faceState } from './console.js';
+import { stopReading, deciders, wordCounts, beatWindow, petLook, petWords } from './console.js';
 import { breakerReadings } from './bays.js';
-import { faceWords } from './face.js';
 import { meaning, GLOSSARY } from '../shared/glossary.js';
 import { TRIALS } from '../shared/trials.js';
 import { plainDate } from '../shared/sets.js';
@@ -30,7 +29,7 @@ function trialStopLine() {
   return p('In the trial ', here(t.id, t.title), `${dayText ? `, of ${dayText},` : ','} ${lcfirst(t.line)}`);
 }
 
-// ------------------------------------------------------------------ the lamp, and who it is
+// ------------------------------------------------------------------ the character, and who it is
 
 function whoAnswer(d) {
   const w = d.who;
@@ -40,23 +39,29 @@ function whoAnswer(d) {
 }
 
 function face(d, mode) {
-  const fs = faceState(d, mode);
-  const looks = [
-    ['Grey and still', 'The page is still reading the record.'],
-    ['Grey, eyes half shut', 'The record could not be read.'],
-    ['Coral, blinking now and then', 'Awake: the agent writes to this record.'],
-    ['Coral, eyes shut', 'Asleep: a test run that has ended, whose topics are no longer written.'],
-    ['Top slat drawn halfway down', 'Exit-only is on: it may only take money out.'],
-    ['Hollow square in coral', 'A draft new version of its judgement is on the record.'],
-    ['A look aside', 'A new entry reached its log while this page was open.'],
+  const look = petLook(d, mode);
+  const wrote = !!(d && d.now && d.now.lastWriteAt);
+  // Its mood's own line, unless it only says when it last wrote: the line after the head says that, to the second.
+  const words = petWords(look).slice(1).filter((s) => !(wrote && /^Last wrote /.test(s)));
+  const read = [
+    ['Watching', 'It wrote to its log in the last two hours, and its newest call is a STAY, or older than three hours.'],
+    ['On alert', 'Its newest call, in the last three hours, took money out: a LEAVE or a PARTIAL. Also while exit-only is on.'],
+    ['Busy', 'Its newest call, in the last three hours, was a RE-ENTER: it put money in.'],
+    ['Quiet', 'Nothing on its log for more than two hours. Its books alone come about every 55 minutes.'],
+    ['Run over', 'A staged run whose topics are no longer written.'],
+    ['Reading', 'The page is still reading the record.'],
+    ['Not read', 'The record could not be read.'],
+    ['A hop and a blink', 'A new entry reached its log while this page was open.'],
+    ['Its heir', 'A second, hollow face appears beside it when its record holds a draft of its heir or the heir’s trial calls.'],
   ];
   return {
-    title: 'What its lamp shows',
+    title: 'Why it looks this way',
     body: [
-      lead(...faceWords(fs).map((s) => `${s} `)),
-      d && d.now && d.now.lastWriteAt ? p(`It last wrote to its log ${shortAgo(d.now.lastWriteAt)}, at ${when(d.now.lastWriteAt)}. `, L_(d, d.now.lastWriteLink, 'The message')) : null,
-      sec('Its looks, and what each one means', dl(looks)),
-      sec('What it is drawn from', p(HEIR.mark), p('The lamp is drawn from those parts. Every look it takes comes from the public record, and it never moves for show.')),
+      big(look.mood.title),
+      words.length ? lead(...words.map((s) => `${s} `)) : null,
+      wrote ? p(`It last wrote to its log ${shortAgo(d.now.lastWriteAt)}, at ${when(d.now.lastWriteAt)}. `, L_(d, d.now.lastWriteLink, 'The message')) : null,
+      sec('How to read it', dl(read)),
+      sec('What it is drawn from', p(HEIR.mark), p('Here the blind is its face, and the two squares are its eyes. Its mood follows the public record only.')),
       d ? sec('Who it is', whoAnswer(d)) : null,
     ],
   };
