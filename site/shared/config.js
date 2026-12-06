@@ -46,5 +46,5 @@ export const SITE = {
     testnet: { label: 'Testnet', sets: ['staged-5dec', 'testnet', 'staged-4dec'] },
   },
   sets: SETS,
-  links: { repo: '', video: '', shop: 'https://stakeout-rho.vercel.app/x402' },
+  links: { repo: 'https://github.com/mani99brar/stakeout', video: '', shop: 'https://stakeout-rho.vercel.app/x402' },
 };
