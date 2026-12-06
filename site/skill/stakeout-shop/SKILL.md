@@ -346,8 +346,9 @@ was sent and no clean answer came back: look at the account on HashScan before p
 
 ## 5. Limits
 
-- **Testnet only, so far.** The team has bought paid answers from the test shop only (5-6 Dec 2026). The
-  mainnet shop's paid path is live and answers 402 with its terms, but the team has made no paid mainnet call.
+- **Mostly testnet, so far.** The team has bought paid answers from the test shop (5-6 Dec 2026), and one
+  read from the mainnet shop as its own test (6 Dec 2026, 0.02 USDC). No outside buyer has paid the mainnet
+  shop yet.
 - **Mainnet charges real USDC** (token `0.0.456858`). The paying account must hold enough USDC and be associated
   with that token first; buy.mjs checks this and refuses, but does not associate it for you.
 - **30 free lookups a minute, shared by every caller.** All callers reach the shop through one address, so one
