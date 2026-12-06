@@ -1,0 +1,33 @@
+# Stakeout
+
+> One AI agent on Hedera that grades venues, places its own money in them inside a leash its owner signs, says each call on Hedera's public log before its money moves, and sells its risk reads to other agents over x402.
+
+Its own code enforces the leash today. An exit may go ahead of a slow log; the agent then reports the late call.
+
+Start here: GET a shop address (free) for its discovery document: every call, its price, the asset and account to pay, what the fields mean, the venues. Then follow the skill: call, read the terms in the 402's PAYMENT-REQUIRED header, pay, call again with the proof. x402 version 2; each path below goes after a shop address.
+
+- GET /read/:venueId, 0.02 USDC (test shop: 0.4 HBAR): a venue's grade, four scores, evidence, the alarms of the agent's watchers that stand for it, and whether the agent's own money is there.
+- POST /check with { venueId, amountUsd }, 0.02 USDC (test shop: 0.4 HBAR): yes or no on putting that amount in that venue, with the grade and the reasons; no while an alarm stands.
+- GET /scan/token/:tokenId, 0.02 USDC (test shop: 0.4 HBAR): who holds a Hedera token's admin, supply, wipe, freeze, pause, KYC and fee-schedule keys, its fees, and which keys or supply changed in the last 7 days.
+- GET /read/external/:protocol, 0.02 USDC (test shop: 0.4 HBAR): a protocol on a chain other than Hedera. Neither shop lists one (6 Dec 2026), so it answers 404 and cannot be bought.
+- GET /xray/:accountId, free: an account's SaucerSwap positions and who can freeze, wipe or mint their tokens; 30 lookups a minute, shared by every caller.
+
+Limits: so far the team has bought paid answers from the test shop only, and has made no paid call to the mainnet shop.
+
+A risk read is information, not advice.
+
+## Links
+
+- [Mainnet shop](https://stakeout-rho.vercel.app/x402): discovery document; hedera:mainnet, real money (USDC).
+- [Test shop](https://stakeout-rho.vercel.app/x402-testnet): discovery document; hedera:testnet, test HBAR; a grade stated for a labelled rehearsal, not earned, comes with a `drill` note.
+- [Skill](https://stakeout-rho.vercel.app/skill/stakeout-shop/SKILL.md): when to use each call, the exact requests and replies, how to pay step by step, how to read the answer.
+- [Client](https://stakeout-rho.vercel.app/skill/stakeout-shop/buy.mjs): a small buyer an agent can run; install it with the package.json beside it, as the skill shows.
+- [OpenAPI](https://stakeout-rho.vercel.app/openapi.json): the four paid calls and the free X-ray, for agent frameworks to import as tools.
+- [Repository](https://github.com/mani99brar/stakeout): the code, SPEC.md and POLICY.md.
+
+## Optional
+
+- [Live](https://stakeout-rho.vercel.app/live/): the agent right now, read from Hedera's public record: its money against its leash, its pools, its newest call.
+- [Agent](https://stakeout-rho.vercel.app/agent/): eight questions about the agent, each answered from its public record.
+- [How it works](https://stakeout-rho.vercel.app/how/): the watchers, the leash, the public log, the heir and the court.
+- [Shop page](https://stakeout-rho.vercel.app/shop/): the mainnet shop's calls and price, for people.

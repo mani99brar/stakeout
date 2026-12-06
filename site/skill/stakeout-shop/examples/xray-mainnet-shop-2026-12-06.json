@@ -1,0 +1,113 @@
+{
+  "_about": "Mainnet shop (hedera:mainnet), 6 Dec 2026 07:18 UTC. The shop's free answer to GET /xray/0.0.10978595: one SaucerSwap V2 position. On the test network the X-ray finds no positions, because SaucerSwap's test API returns none.",
+  "kind": "xray",
+  "account": "0.0.10978595",
+  "network": "mainnet",
+  "at": "2026-12-06T07:18:57.555Z",
+  "positions": [
+    {
+      "kind": "saucerswap-v2",
+      "tokens": [
+        "0.0.456858",
+        "0.0.1456986"
+      ],
+      "holding": {
+        "token": "0.0.4054027",
+        "serial": 78377
+      },
+      "feePips": 1500,
+      "ticks": {
+        "lower": 74760,
+        "upper": 76800
+      },
+      "liquidity": "125356802122",
+      "url": "https://hashscan.io/mainnet/token/0.0.4054027/78377"
+    }
+  ],
+  "tokens": [
+    {
+      "id": "0.0.456858",
+      "name": "USD Coin",
+      "symbol": "USDC",
+      "canFreeze": {
+        "held": true,
+        "kind": "threshold",
+        "by": "any 2 of 4 keys",
+        "needed": 2,
+        "of": 4
+      },
+      "canWipe": {
+        "held": false,
+        "by": "nobody"
+      },
+      "canMint": {
+        "held": true,
+        "kind": "threshold",
+        "by": "any 2 of 4 keys",
+        "needed": 2,
+        "of": 4
+      },
+      "canPause": {
+        "held": false,
+        "by": "nobody"
+      },
+      "canGrantKyc": {
+        "held": false,
+        "by": "nobody"
+      },
+      "canChangeFees": {
+        "held": false,
+        "by": "nobody"
+      },
+      "admin": {
+        "held": true,
+        "kind": "threshold",
+        "by": "any 2 of 4 keys",
+        "needed": 2,
+        "of": 4
+      },
+      "pausedNow": false,
+      "url": "https://hashscan.io/mainnet/token/0.0.456858"
+    },
+    {
+      "id": "0.0.1456986",
+      "name": "Wrapped Hbar",
+      "symbol": "WHBAR",
+      "canFreeze": {
+        "held": false,
+        "by": "nobody"
+      },
+      "canWipe": {
+        "held": false,
+        "by": "nobody"
+      },
+      "canMint": {
+        "held": true,
+        "kind": "contract",
+        "by": "contract 0.0.1456985",
+        "contract": "0.0.1456985"
+      },
+      "canPause": {
+        "held": false,
+        "by": "nobody"
+      },
+      "canGrantKyc": {
+        "held": false,
+        "by": "nobody"
+      },
+      "canChangeFees": {
+        "held": false,
+        "by": "nobody"
+      },
+      "admin": {
+        "held": false,
+        "by": "nobody"
+      },
+      "pausedNow": false,
+      "url": "https://hashscan.io/mainnet/token/0.0.1456986"
+    }
+  ],
+  "notes": [
+    "Covers SaucerSwap V2 positions and V1 liquidity tokens held in the account itself. Tokens staked in farms, vaults or auto pools are not listed."
+  ]
+}

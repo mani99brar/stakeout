@@ -29,6 +29,7 @@ import {
 import { entriesOf } from './topics.js';
 import { consensusToIso, msOf } from './time.js';
 import { txKey } from './chain.js';
+import { buildTrials } from './heir.js';
 
 const ID = /^\d+\.\d+\.\d+$/;
 
@@ -198,6 +199,7 @@ export function build(S) {
       books: notRead(why, { series: [], newest: null, sentence: null, chart: null }),
       governance: notRead(why, empty),
       timeline: notRead(why, empty),
+      heir: notRead(why, { trials: [], current: null }),
       health: { readAt: new Date(nowMs).toISOString(), requests: S.mirror ? S.mirror.stats.requests : 0, firstScreenRequests: 0, failures: 0, notRead: [{ part: 'all', why }], skipped: [], pending: 0, mirror: net.mirror, lastError: null },
     };
   }
@@ -883,6 +885,7 @@ export function build(S) {
       whyNotCounted: whyNot,
       staged: e.msg.drill === true,
       link: L.message(e.ref),
+      target: e.msg.type === 'bypass' ? e.msg.target : null,
     };
   });
   for (const s of skipped.filter((x) => x.topic === 'governance')) {
@@ -912,6 +915,22 @@ export function build(S) {
   const anyRead = topic.calls.read || topic.books.read || topic.governance.read;
   const timelinePart = anyRead ? ok({ list: events, complete: ['calls', 'books', 'governance'].every((n) => !topic[n].read || topic[n].complete) }) : S.phase === 'first' ? loading({ list: [] }) : notRead('none of the three topics could be read', { list: [] });
 
+  // ---- the heir's trials (heir.js): drafts of a new version, their ghost runs, the comparison and the handover
+  let heirPart;
+  if (!topic.calls.read || !gov) {
+    const missing = !topic.calls.read
+      ? S.stores.calls.error ? `the calls topic could not be read: ${topic.calls.why}` : null
+      : S.stores.governance.error || topic.governance.read ? `the owner's orders and the proposals are not known: ${govWhy || 'the governance topic could not be read'}` : null;
+    heirPart = missing ? notRead(missing, { trials: [], current: null }) : loading({ trials: [], current: null });
+  } else {
+    try {
+      const h = buildTrials({ calls: topic.calls.entries, gov, liveCalls: calls, venue, L, nowMs });
+      heirPart = ok({ ...h, complete: !!topic.calls.complete && !!topic.governance.complete, sentence: h.trials.length ? null : 'The agent has drafted no new version of its judgement on this record.' });
+    } catch (err) {
+      heirPart = notRead(`the trials of a new version could not be put together (${err.message})`, { trials: [], current: null });
+    }
+  }
+
   // ---- what could not be read
   for (const name of ['calls', 'books', 'governance']) if (!topic[name].read && S.phase !== 'first') note(name, topic[name].why || 'not read');
   if (S.accountError) note('now', S.accountError);
@@ -936,6 +955,7 @@ export function build(S) {
     books: booksPart,
     governance: governancePart,
     timeline: timelinePart,
+    heir: heirPart,
     health: {
       readAt: new Date(nowMs).toISOString(),
       requests: S.mirror.stats.requests,
@@ -1070,6 +1090,7 @@ function govLine(e, set, arbitrator, venue, gov) {
     case 'ruling':
       return { title: `${arbitrator && e.payer === arbitrator ? 'The arbitrator' : Who} ruled on request ${m.proposalId}: ${m.upheld ? 'it stands' : 'it does not stand'}.`, detail: `Note: “${m.note}”` };
     case 'bypass':
+      if (m.target === 'ghost-run') return { title: `${Who} ended the trial run early.`, detail: `Note: “${m.note}”` };
       return { title: `${Who} ended a waiting period early for request ${m.proposalId}.`, detail: `Note: “${m.note}”` };
     default:
       return { title: `${Who} posted a ${m.type} message.`, detail: null };

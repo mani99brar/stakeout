@@ -1,0 +1,44 @@
+{
+  "_about": "Mainnet shop (hedera:mainnet), 6 Dec 2026. The output of `node buy.mjs read hedera:saucerswap-v2:0.0.3964804 --network mainnet --max 20000 --dry-run`: the terms only. Nothing was signed or paid. The team has made no paid call to the mainnet shop.",
+  "ok": true,
+  "command": "read",
+  "dryRun": true,
+  "signed": false,
+  "shop": "https://stakeout-rho.vercel.app/x402",
+  "network": "hedera:mainnet",
+  "request": {
+    "method": "GET",
+    "path": "/read/hedera:saucerswap-v2:0.0.3964804"
+  },
+  "wouldPay": {
+    "amount": "20000",
+    "display": "0.02 USDC",
+    "asset": "0.0.456858",
+    "token": "USDC",
+    "to": "0.0.10978595",
+    "feePayer": "0.0.10571514",
+    "max": "20000"
+  },
+  "terms": {
+    "x402Version": 2,
+    "error": "Payment required",
+    "accepts": [
+      {
+        "scheme": "exact",
+        "network": "hedera:mainnet",
+        "amount": "20000",
+        "asset": "0.0.456858",
+        "payTo": "0.0.10978595",
+        "maxTimeoutSeconds": 180,
+        "extra": {
+          "paymentFlow": "upfront",
+          "feePayer": "0.0.10571514"
+        }
+      }
+    ],
+    "resource": {
+      "description": "A venue's risk read: grade, four scores, evidence, the alarms of the agent's watchers that stand for the venue, and whether the agent's own money is there.",
+      "mimeType": "application/json"
+    }
+  }
+}

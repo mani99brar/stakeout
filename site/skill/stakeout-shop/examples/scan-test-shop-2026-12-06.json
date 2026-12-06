@@ -1,0 +1,85 @@
+{
+  "_about": "Test shop (hedera:testnet), 6 Dec 2026 07:27 UTC. The shop's answer to GET /scan/token/0.0.11739876 (TAVO), paid 0.4 test HBAR. A scan carries no grade and no drill field.",
+  "kind": "token-scan",
+  "network": "testnet",
+  "at": "2026-12-06T07:18:35.489Z",
+  "token": {
+    "id": "0.0.11739876",
+    "name": "Tavo",
+    "symbol": "TAVO",
+    "canFreeze": {
+      "held": false,
+      "by": "nobody"
+    },
+    "canWipe": {
+      "held": false,
+      "by": "nobody"
+    },
+    "canMint": {
+      "held": true,
+      "kind": "single-key",
+      "by": "one ECDSA_SECP256K1 key",
+      "algorithm": "ECDSA_SECP256K1",
+      "publicKey": "03bd97e447cbd74a87275915491e2bf442d18a35967e6ffce245ca4a4d2c78b342"
+    },
+    "canPause": {
+      "held": false,
+      "by": "nobody"
+    },
+    "canGrantKyc": {
+      "held": false,
+      "by": "nobody"
+    },
+    "canChangeFees": {
+      "held": false,
+      "by": "nobody"
+    },
+    "admin": {
+      "held": true,
+      "kind": "threshold",
+      "by": "any 2 of 3 keys",
+      "needed": 2,
+      "of": 3
+    },
+    "pausedNow": false,
+    "url": "https://hashscan.io/testnet/token/0.0.11739876"
+  },
+  "deleted": false,
+  "supply": {
+    "type": "INFINITE",
+    "total": "61000000000000",
+    "max": "0",
+    "decimals": "6",
+    "treasury": "0.0.11717771"
+  },
+  "chargesFees": false,
+  "fees": [],
+  "changedLately": {
+    "since": "2026-11-29T07:18:35.489Z",
+    "existedThen": false,
+    "keys": [],
+    "supply": null,
+    "note": "The token did not exist 7 days ago, so there is nothing to compare. This compares the token as it stood 7 days ago with now. A key changed and changed back in between, a mint offset by a burn, and anything older than that do not show. It does not list accounts that were frozen, wiped or had KYC revoked."
+  },
+  "findings": [
+    {
+      "concern": "medium",
+      "finding": "The admin key is held by any 2 of 3 keys, so it can replace the other keys or delete the token."
+    },
+    {
+      "concern": "low",
+      "finding": "The supply key is held by one ECDSA_SECP256K1 key, so it can mint more at any time, or burn."
+    }
+  ],
+  "notes": [
+    "Reads the mirror node only. A key held by a contract is named, but the contract itself is not read: who controls it, and whether it can be upgraded, is not checked here.",
+    "Fees are listed as the token record states them; amounts are in the smallest unit of the token they are paid in.",
+    "This is a scan, not a grade: a token is not a venue."
+  ],
+  "payment": {
+    "transaction": "0.0.7162784@1796542032.622280152",
+    "payer": "0.0.11718522",
+    "network": "hedera:testnet",
+    "url": "https://hashscan.io/testnet/transactionsById/0.0.7162784-1796542032-622280152"
+  }
+}
