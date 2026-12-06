@@ -12,7 +12,7 @@ Start here: GET a shop address (free) for its discovery document: every call, it
 - GET /read/external/:protocol, 0.02 USDC (test shop: 0.4 HBAR): a protocol on a chain other than Hedera. Neither shop lists one (6 Dec 2026), so it answers 404 and cannot be bought.
 - GET /xray/:accountId, free: an account's SaucerSwap positions and who can freeze, wipe or mint their tokens; 30 lookups a minute, shared by every caller.
 
-Limits: so far the team has bought paid answers from the test shop only, and has made no paid call to the mainnet shop.
+Limits: so far the team has bought paid answers from the test shop, and one from the mainnet shop as its own test (6 Dec 2026); no outside buyer has paid the mainnet shop yet.
 
 A risk read is information, not advice.
 

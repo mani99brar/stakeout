@@ -132,8 +132,10 @@ price is asked, so it costs nothing. A buyer client is in `scripts/shop-buy.ts`.
 
 On 6 December 2026 an AI agent that had never seen this repository, given only the skill and a funded testnet
 account, bought a read and a check for two pools on the test shop and explained both answers, a standing alarm
-included: [the transcript](docs/fresh-agent-proof.md). Paid answers have been bought on the test shop only; no
-paid call has been made to the mainnet shop yet.
+included: [the transcript](docs/fresh-agent-proof.md). On the mainnet shop the paid path has run once: the
+team's own test purchase of one read on 6 December 2026, for 0.02 USDC
+([the payment](https://hashscan.io/mainnet/transaction/1796556838.653694104)). That is a test by the builders, not a
+sale: no outside buyer has paid the mainnet shop yet.
 
 ## The leash on chain: a governed account (testnet demo)
 

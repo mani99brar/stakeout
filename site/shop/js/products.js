@@ -267,7 +267,7 @@ const PAID_AFTER = () => p('Two answers can follow a payment that did go through
 function savedPaid(ctx, sample, words) {
   const day = dayTime(sample.at);
   const lead = ctx.net === 'mainnet'
-    ? `The team has made no paid call to the mainnet shop, so this ${words.what} was bought from the test shop on ${day}`
+    ? `This ${words.what} was bought from the test shop on ${day}`
     : `Bought from this test shop on ${day}`;
   return [p({ class: 'sp-label' }, `${lead}${words.how}`), answerBlock(sample.body, words.label)];
 }
