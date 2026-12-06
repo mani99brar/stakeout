@@ -8,27 +8,32 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execSync } from 'node:child_process';
-import { LIMITS, NETWORKS } from '../src/config.js';
+import { featuresFromEnv, LIMITS, NETWORKS } from '../src/config.js';
 import { Agent, type RoundReport } from '../src/app/agent.js';
 import { answersFile, type AnswerRecord } from '../src/app/answers.js';
 import type { Parts, Tuning } from '../src/app/parts.js';
+import { readPolicy, tuningFromEnv } from '../src/app/wire.js';
+import type { Runner } from '../src/brain/runner.js';
 import { settingsFromEnv } from '../src/brain/settings.js';
 import { BRAINS_DIR } from '../src/heir/active.js';
 import { Books } from '../src/log/books.js';
+import { DEFAULT_CHALLENGE_PERIOD_MS } from '../src/log/governance.js';
 import { HcsLog } from '../src/log/hcs-log.js';
 import { Mirror } from '../src/log/mirror.js';
 import { firstLeash } from '../src/log/samples.js';
 import { teamWallets } from '../src/log/team-wallets.js';
 import { makeReaders } from '../src/profile/profile.js';
-import { bookValueUsd, ghostLine, holdLine, positionAmounts, stepFees, twinLine, type Book, type SeriesPoint, type TokenTable } from '../src/score/index.js';
+import { bookValueUsd, ghostLine, holdLine, positionAmounts, twinLine, type Book, type PoolPlacement, type SeriesPoint, type TokenTable } from '../src/score/index.js';
 import { rangeAroundTick } from '../src/venues/v3-math.js';
 import type { Call } from '../src/types.js';
 import { Http } from '../src/watch/http.js';
 import { FakeHedera } from '../test/log/fake-hedera.js';
 import { FakeWorld } from '../test/venues/fakes.js';
-import { AnswerBook, type ModelMode } from './sim/answers.js';
+import { AnswerBook, modelCostUsd, shownOf, type ModelMode } from './sim/answers.js';
 import { writeChart } from './sim/chart.js';
+import { decisionRows } from './sim/decisions.js';
 import { History, POOLS, USDT0 } from './sim/history.js';
+import { creditFees, PoolBalances, type StandInPool, type StandInPosition } from './sim/stand-in.js';
 
 const arg = (name: string): string | undefined => {
   const i = process.argv.indexOf(name);
@@ -77,13 +82,16 @@ class SimDate extends RealDate {
 globalThis.Date = SimDate as DateConstructor;
 const now = (): Date => new Date(clockMs);
 
-// ----- the chain: a stand-in that follows the pools' recorded prices -----
+// ----- the chain: a stand-in that follows the pools' recorded prices and balances -----
 const world = new FakeWorld('mainnet');
 world.addToken(USDT0, 'USDT0', 6);
+const poolBalances = new PoolBalances(world);
+const standInPool = (pool: string): StandInPool => ({ id: pool, ...POOL_META[pool]! });
 for (const pool of POOLS) {
   const m = POOL_META[pool]!;
   const s = history.poolAt(pool, FROM);
-  world.addPool({ id: pool, address: m.address, token0: m.token0, token1: m.token1, fee: m.fee, spacing: m.spacing, tick: s.tick, liquidity: s.liquidity }, [10n ** 15n, 10n ** 15n]);
+  world.addPool({ id: pool, address: m.address, token0: m.token0, token1: m.token1, fee: m.fee, spacing: m.spacing, tick: s.tick, liquidity: s.liquidity }, [0n, 0n]);
+  poolBalances.follow(standInPool(pool), history.poolBalancesAt(pool, FROM, [m.token0, m.token1]));
 }
 const FEE_HBAR = 30n; // HBAR for network fees, beside the $500
 const account = world.addAccount('0.0.5001', '0x' + 'a1'.repeat(20), FEE_HBAR * HBAR_TINY);
@@ -116,6 +124,8 @@ function followHistory(t: number): void {
     const p = world.poolOf(pool);
     p.sqrtPriceX96 = s.sqrtPriceX96;
     p.liquidity = s.liquidity;
+    const m = POOL_META[pool]!;
+    poolBalances.follow(standInPool(pool), history.poolBalancesAt(pool, t, [m.token0, m.token1]));
   }
   world.rate = history.rateAt(t);
   world.nowSeconds = t;
@@ -144,39 +154,35 @@ const readers = makeReaders('mainnet', { http, now: () => clockMs });
 const work = mkdtempSync(join(tmpdir(), 'stakeout-sim-'));
 const brainsDir = join(work, 'brains');
 cpSync(BRAINS_DIR, brainsDir, { recursive: true });
-const policyText = readFileSync('POLICY.md', 'utf8');
-const policy = { text: policyText, hash: `sha256:${createHash('sha256').update(policyText).digest('hex')}` };
-const tune: Tuning = {
-  publishDeadlineMs: LIMITS.publishDeadlineMs,
-  lateWaitMs: 2_000,
-  hourlyMs: LIMITS.hourlyMs,
-  feeReserveTinybar: 5n * HBAR_TINY,
-  minMoveUsd: 1,
-  collectMinUsd: 1,
-  marketWindowMs: LIMITS.marketWindowMs,
-  marketChallengeSec: 4 * 3600,
-  marketLeavePct: 60,
-  minBetTinybar: 10_000_000n,
-  maxBetTinybar: 10_000_000_000n,
-  costlyFalseAlarmUsd: LIMITS.costlyFalseAlarmUsd,
-  assumeCapitalUsd: 500,
-  leashRaise: 1.5,
-  callFreshMs: 15 * 60_000,
-};
+// The policy, the waits and the money thresholds come from the same place the live wiring takes them for mainnet
+// (src/app/wire.ts), read with an empty environment: a replay of mainnet runs on mainnet's own numbers.
+const policy = readPolicy({});
+const tune: Tuning = tuningFromEnv('mainnet', {});
 // A replay of past dates never looks anything up: a lookup would read today's web, not the day being replayed.
 // Both modes read the same settings from the environment and differ only in the login, which is not part of a
 // question. A recorded answer is found again by the arguments of its call, and those name the model, so the
 // replay must ask on the same models the recording did.
 const fromEnv = settingsFromEnv({ ...process.env, STAKEOUT_LOOKUPS: 'none' });
 const settings = mode === 'record' ? fromEnv : { ...fromEnv, login: 'own-login' as const };
+// What the model is shown, call by call: the records each prompt carries, read back from the prompt itself.
+// With the model off the prompt is still written and handed over, so a free run shows the same input.
+const shownLines: string[] = [];
+function showing(runner: Runner): Runner {
+  return async (req) => {
+    const shown = shownOf(req.stdin);
+    if (shown) shownLines.push(JSON.stringify({ label, at: now().toISOString(), check: shown.check, records: shown.records }));
+    return runner(req);
+  };
+}
+
 const parts: Parts = {
   network: 'mainnet',
   dryRun: false,
-  features: new Set(), // market, heir, shop and leash requests: off
+  features: featuresFromEnv('mainnet', {}), // mainnet's default: market, heir, shop and leash requests off
   dataDir: join(work, 'data'),
   agentAccount: account.id,
   roles: { owner: OWNER, arbitrator: ARBITRATOR, agent: account.id },
-  challengePeriodMs: 4 * 3_600_000,
+  challengePeriodMs: DEFAULT_CHALLENGE_PERIOD_MS,
   policy,
   chain: world,
   sender: world.sender(account),
@@ -184,7 +190,7 @@ const parts: Parts = {
   draftLeash: null,
   readers,
   http,
-  brain: { settings, runner: answers.runner(), parentEnv: mode === 'record' ? (process.env as Record<string, string>) : {} },
+  brain: { settings, runner: showing(answers.runner()), parentEnv: mode === 'record' ? (process.env as Record<string, string>) : {} },
   brainsDir,
   market: null,
   books: new Books({ file: join(work, 'data', 'books.jsonl'), team: teamWallets({ list: [] }) }),
@@ -212,11 +218,13 @@ await ownerLog.publish({ v: 1, type: 'policy', hash: policy.hash, at: now().toIS
 await ownerLog.publish({ v: 1, type: 'leash', leash: firstLeash('mainnet') });
 
 // ----- the agent's book, as the stand-in chain holds it -----
+function placementOf(p: StandInPosition): PoolPlacement {
+  const pool = world.poolOf(p.pool);
+  return { kind: 'pool', venueId: venueOf(p.pool), token0: pool.token0, token1: pool.token1, tickLower: p.tickLower, tickUpper: p.tickUpper, liquidity: p.liquidity, fees0: p.owed[0], fees1: p.owed[1] };
+}
+
 function agentBook(): Book {
-  const placements = world.positionsOf(account.evm).map((p) => {
-    const pool = world.poolOf(p.pool);
-    return { kind: 'pool' as const, venueId: venueOf(p.pool), token0: pool.token0, token1: pool.token1, tickLower: p.tickLower, tickUpper: p.tickUpper, liquidity: p.liquidity, fees0: p.owed[0], fees1: p.owed[1] };
-  });
+  const placements = world.positionsOf(account.evm).map(placementOf);
   const idle = [
     { token: usdc, amount: world.tokenOf(usdc, account.evm) },
     { token: USDT0, amount: world.tokenOf(USDT0, account.evm) },
@@ -259,10 +267,18 @@ const t0 = performance.now();
 const agent = new Agent(parts);
 for (let t = FROM; t < TO && reports.length < maxRounds; t += STEP) {
   setClock(t);
+  const point = (t - FROM) % HOUR === 0 ? seriesPoint(t) : null;
+  if (point && prevPoint) {
+    // The fees the agent's positions earned over the hour from other people's trades, by the pool's recorded
+    // counters, wait in the positions on the stand-in chain as they would on mainnet: the agent reads them as
+    // unclaimed, counts them in a position's value, and can collect them.
+    const earned = creditFees(world.positionsOf(account.evm), placementOf, prevPoint, point);
+    earnedBook = { placements: [], idle: [...earnedBook.idle, ...earned] };
+  }
   const before = readAnswerRecords().length;
   const report = await agent.round();
   reports.push(report);
-  for (const r of readAnswerRecords().slice(before)) modelUsd += r.costUsd ?? 0;
+  modelUsd += modelCostUsd(readAnswerRecords().slice(before));
   if (answers.missing) {
     stoppedAt = now().toISOString();
     stopWhy = `no recorded model answer for a question at ${stoppedAt}: record it first (--model record)`;
@@ -279,17 +295,13 @@ for (let t = FROM; t < TO && reports.length < maxRounds; t += STEP) {
       startNote = 'the first round placed nothing: the allocator\'s targets for that round, placed at the first prices over the default range';
     }
   }
-  if ((t - FROM) % HOUR === 0) {
-    const point = seriesPoint(t);
-    // Fees the agent's own positions earned over the hour, from the pool's counters.
+  if (point) {
+    // The book holds the fees: those still owed in the positions, and those collected in the account.
+    // `feesUsd` is what was earned, collected or not, at this hour's prices.
     const book = agentBook();
-    if (prevPoint) {
-      const step = stepFees({ placements: book.placements.map((p) => (p.kind === 'pool' ? { ...p, fees0: 0n, fees1: 0n } : p)), idle: [] }, prevPoint, point);
-      earnedBook = { placements: [], idle: [...earnedBook.idle, ...step.earned.filter((e) => e.amount > 0n)] };
-    }
     series.push(point);
     const feesUsd = bookValueUsd(earnedBook, point, tokens);
-    agentRows.push({ at: point.at, valueUsd: bookValueUsd(book, point, tokens) + feesUsd - modelUsd, feesUsd, networkFeesUsd, modelUsd });
+    agentRows.push({ at: point.at, valueUsd: bookValueUsd(book, point, tokens) - modelUsd, feesUsd, networkFeesUsd, modelUsd });
     prevPoint = point;
     if ((t - FROM) % (24 * HOUR) === 0) console.log(`${point.at}: agent $${agentRows[agentRows.length - 1]!.valueUsd.toFixed(2)}, ${reports.length} rounds, ${Math.round((performance.now() - t0) / 1000)} s`);
   }
@@ -359,12 +371,8 @@ write('grades.csv', csv([['label', 'at', 'venue', 'grade_acted', 'grade_raw', 'w
 const calls: Call[] = (await log.read('calls')).flatMap((e) => (e.msg.type === 'call' ? [e.msg.call] : []));
 const records = readAnswerRecords();
 write('decisions.csv', csv([
-  ['label', 'at', 'round', 'venue', 'why_asked', 'word', 'fraction_bps', 'kind', 'decided_by', 'model', 'reason', 'input_hash', 'cost_usd'],
-  ...calls.map((c) => {
-    const rec = records.find((r) => r.at === c.at && r.venueId === c.venueId);
-    const by = c.decidedBy as { by: string; rule?: string; model?: string };
-    return [label, c.at, reports.findIndex((r) => r.at === c.at), c.venueId, rec?.asked ?? '', c.word, c.fractionBps ?? '', c.kind, by.by === 'rule' ? `rule:${by.rule}` : by.by, rec?.answeredBy || rec?.model || by.model || '', c.reason, (rec as { inputHash?: string } | undefined)?.inputHash ?? '', rec?.costUsd ?? 0];
-  }),
+  ['label', 'at', 'round', 'venue', 'why_asked', 'word', 'fraction_bps', 'kind', 'decided_by', 'check', 'model', 'reason', 'check_cost_usd', 'round_model_cost_usd'],
+  ...decisionRows(calls, records).map((d) => [label, d.at, reports.findIndex((r) => r.at === d.at), d.venueId, d.asked, d.word, d.fractionBps, d.kind, d.decidedBy, d.check, d.model, d.reason, d.checkCostUsd, d.roundCostUsd]),
 ]));
 
 const moveRows: (string | number)[][] = [];
@@ -377,6 +385,12 @@ for (const r of reports) {
   }
 }
 write('moves.csv', csv([['label', 'at', 'venue', 'action', 'call_round', 'tokens_in', 'tokens_out', 'network_fee_hbar', 'sale_cost_usd', 'value_before_usd', 'value_after_usd'], ...moveRows]));
+
+// Each round's own notes, as the agent wrote them (why it asked, what it read and could not read, what it did),
+// and the signals the watchers raised in it.
+write('notes.jsonl', reports.map((r) => JSON.stringify({ label, at: r.at, notes: r.notes, signals: r.signals.map((x) => ({ id: x.id, at: x.at, watcher: x.watcher, severity: x.severity, summary: x.summary })) })).join('\n') + '\n');
+// What the model was shown in each call, as the prompt carried it (written with the model off too).
+write('shown.jsonl', shownLines.map((l) => l + '\n').join(''));
 
 write('rules.csv', csv([
   ['label', 'at', 'venue', 'rule', 'value_usd'],
@@ -403,6 +417,11 @@ const commit = (() => {
 })();
 const signalsPerWatcher: Record<string, number> = {};
 for (const r of reports) for (const s of r.signals) signalsPerWatcher[s.watcher] = (signalsPerWatcher[s.watcher] ?? 0) + 1;
+// Rounds in which a watcher could not read all it asked for (src/app/agent.ts notes each one).
+const watcherFailures: Record<string, number> = {};
+for (const r of reports) {
+  for (const n of new Set(r.notes.flatMap((x) => /^watcher (\S+) could not read/.exec(x)?.[1] ?? []))) watcherFailures[n] = (watcherFailures[n] ?? 0) + 1;
+}
 const last = agentRows.length - 1;
 const summary = {
   label,
@@ -429,6 +448,7 @@ const summary = {
   moves: moveRows.length,
   network_fees_usd: networkFeesUsd,
   signals_per_watcher: signalsPerWatcher,
+  rounds_a_watcher_could_not_read: watcherFailures,
   held_inputs: [...history.heldUsed].sort(),
   unread_inputs: [...history.refused.entries()].map(([shape, n]) => `${shape} (refused ${n} times: not pinned)`).sort(),
   input_file_hashes: Object.fromEntries(['held', 'held-extra', 'candles', 'slots', 'slot0', 'balances', 'tokens', 'rates', 'llama', 'watch'].map((n) => [`${n}.jsonl`, fileHash(join(histDir, `${n}.jsonl`))])),

@@ -64,6 +64,8 @@ export class History {
   readonly slot0Rest = new Map<string, string>(); // pool -> words 2.. of slot0() at the period's start
   tvl: { date: number; tvl: number }[] = [];
   readonly watch = new Map<string, WatchRow[]>();
+  /** The stretch of time each list was read over: a question outside it has no pinned answer. */
+  readonly watchCover = new Map<string, { from: string; fromStrict: boolean; to: string }>();
   watchPinned = false;
   /** Every URL refused, by its shape, with a count. */
   readonly refused = new Map<string, number>();
@@ -144,12 +146,14 @@ export class History {
       }
       this.held.set(heldKey(r.url, r.body), row);
     }
-    // The watchers' lists, one per kind: all rows over the period, oldest first.
+    // The watchers' lists, one per kind: all rows over the period, in the mirror node's own order (by
+    // timestamp, then by log index), and the stretch of time each list was read over.
     if (existsSync(join(dir, 'watch.jsonl'))) {
       this.watchPinned = true;
       const seen = new Map<string, Set<string>>();
       for (const r of readRows(join(dir, 'watch.jsonl'))) {
-        const key = watchKey(new URL(r.url));
+        const u = new URL(r.url);
+        const key = watchKey(u);
         if (!key) continue;
         const body = JSON.parse(r.text) as { transactions?: WatchRow[]; logs?: WatchRow[] };
         const list = this.watch.get(key) ?? [];
@@ -162,8 +166,15 @@ export class History {
         }
         this.watch.set(key, list);
         seen.set(key, ids);
+        // Each day was read whole; a day's first page names its stretch and later pages only narrow it.
+        const b = bounds(u.searchParams.getAll('timestamp'));
+        if (!b) continue;
+        const c = this.watchCover.get(key);
+        const earlier = !c || cmpTs(b.lower, c.from) < 0 || (cmpTs(b.lower, c.from) === 0 && !b.lowerStrict);
+        const later = !c || cmpTs(b.upper, c.to) > 0;
+        this.watchCover.set(key, { from: earlier ? b.lower : c.from, fromStrict: earlier ? b.lowerStrict : c.fromStrict, to: later ? b.upper : c.to });
       }
-      for (const list of this.watch.values()) list.sort((a, b) => cmpTs(stampOf(a), stampOf(b)));
+      for (const list of this.watch.values()) list.sort(byMirrorOrder);
     }
     const llama = readRows(join(dir, 'llama.jsonl'))[0];
     if (llama) {
@@ -186,6 +197,21 @@ export class History {
     const rawTick = Number((s0.value >> 160n) & 0xffffffn);
     const tick = rawTick >= 0x800000 ? rawTick - 0x1000000 : rawTick;
     return { sqrtPriceX96, tick, liquidity: s4.value };
+  }
+
+  /**
+   * What a pool account held of each of its two tokens, from the hourly balance snapshot asked for at or before
+   * t (the mirror node's snapshot itself is up to about 15 minutes older than the moment asked for).
+   */
+  poolBalancesAt(pool: string, t: number, tokens: [string, string]): [bigint, bigint] {
+    const snap = asOf(this.balances.get(pool), t);
+    if (!snap) throw new Error(`no pinned balance for ${pool} at ${new Date(t * 1000).toISOString()}`);
+    const of = (id: string): bigint => {
+      const v = snap.tokens.get(id);
+      if (v === undefined) throw new Error(`the balance pinned for ${pool} at ${new Date(snap.at * 1000).toISOString()} has no ${id}`);
+      return BigInt(v);
+    };
+    return [of(tokens[0]), of(tokens[1])];
   }
 
   feeGrowthAt(pool: string, t: number): [bigint, bigint] | undefined {
@@ -278,6 +304,7 @@ export class History {
       }
       // A pool account's balance of one token, from the hourly balance snapshots.
       const rel = /^\/accounts\/(0\.0\.\d+)\/tokens$/.exec(p);
+      if (rel && POOLS.includes(rel[1]!) && !u.searchParams.has('token.id')) return this.poolTokens(rel[1]!, u, t);
       if (rel && POOLS.includes(rel[1]!) && u.searchParams.get('token.id')) {
         const token = u.searchParams.get('token.id')!;
         const snap = asOf(this.balances.get(rel[1]!), t);
@@ -303,31 +330,9 @@ export class History {
       }
       if (/^\/contracts\/0\.0\.\d+$/.test(p)) return this.held1(url, undefined, 'contract records: bytecode and admin keys (read on the fetch day)');
       if (/^\/accounts\/0\.0\.\d+$/.test(p)) return this.held1(url, undefined, 'key holder account records (read on the fetch day)');
-      // The watchers' windows, a page of 100 at a time, as the mirror node pages them.
+      // The watchers' windows, a page at a time, as the mirror node pages them.
       const key = watchKey(u);
-      if (key && this.watchPinned) {
-        const bounds = u.searchParams.getAll('timestamp');
-        const lower = bounds.find((b) => b.startsWith('gt:') || b.startsWith('gte:'));
-        const upper = bounds.find((b) => b.startsWith('lte:'))?.slice(4);
-        if (!lower || !upper || Number(upper) > t + 1) return undefined; // no look-ahead
-        const strict = lower.startsWith('gt:');
-        const lo = lower.replace(/^gte?:/, '');
-        const all = (this.watch.get(key) ?? []).filter((x) => {
-          const s = stampOf(x);
-          return (strict ? cmpTs(s, lo) > 0 : cmpTs(s, lo) >= 0) && cmpTs(s, upper) <= 0;
-        });
-        const page = all.slice(0, 100);
-        const field = p.endsWith('/logs') ? 'logs' : 'transactions';
-        let next: string | null = null;
-        if (all.length > 100) {
-          const n = new URL(url);
-          n.searchParams.delete('timestamp');
-          n.searchParams.append('timestamp', `gt:${stampOf(page[page.length - 1]!)}`);
-          n.searchParams.append('timestamp', `lte:${upper}`);
-          next = `${n.pathname}${n.search}`;
-        }
-        return ok({ [field]: page, links: { next } });
-      }
+      if (key && this.watchPinned) return this.list(u, key, t);
       return undefined;
     }
 
@@ -426,15 +431,170 @@ export class History {
 
     return undefined; // news feeds: unread in a replay
   }
+
+  /**
+   * One page of a watcher's list, answered as the mirror node answers it (each point checked on mainnet,
+   * 5 Dec 2026):
+   *  - rows in the node's order: by consensus timestamp and, for logs, then by index;
+   *  - `limit` rows at most (25 when not given, never more than 100);
+   *  - a next link whenever the page is full, even when nothing follows, in the node's own form: the lower bound
+   *    becomes the last row's timestamp, `gt:` for transactions, and for logs `gte:` with `index=gt:<its index>`,
+   *    so that the logs of one transaction that a page break splits are all read;
+   *  - logs filtered on topic0 to topic3, compared without regard to case;
+   *  - the node's own refusals: `index` without a timestamp or without `gte`, and a topic filter without a range
+   *    of both bounds, with the bounds reversed, or 7 days or more wide.
+   * Any other parameter, operator or order, a list that was not read, or a range outside what was read is refused
+   * as not pinned rather than ignored.
+   */
+  private list(u: URL, key: string, t: number): Answer | undefined {
+    const logs = key.startsWith('logs:');
+    const allowed = logs ? ['timestamp', 'index', 'order', 'limit', ...TOPICS] : [key.startsWith('type:') ? 'transactiontype' : 'account.id', 'timestamp', 'order', 'limit'];
+    const names = [...new Set(u.searchParams.keys())];
+    if (names.some((n) => !allowed.includes(n) || (n !== 'timestamp' && u.searchParams.getAll(n).length !== 1))) return undefined;
+    const stamps = u.searchParams.getAll('timestamp');
+    const ops = stamps.map((s) => /^(gt|gte|lt|lte|eq|ne):/.exec(s)?.[1] ?? 'eq');
+    const topics = TOPICS.flatMap((n, i) => (u.searchParams.has(n) ? [[i, u.searchParams.get(n)!] as const] : []));
+    const index = u.searchParams.get('index');
+    if (index !== null) {
+      if (stamps.length === 0) return refuse('index without a timestamp parameter filter');
+      if (!ops.some((o) => o === 'gte' || o === 'eq')) return refuse('timestamp must have gte or eq operator');
+    }
+    if (topics.length > 0) {
+      if (stamps.length === 0) return refuse(`${TOPIC_RANGE}: No timestamp range or eq operator provided`);
+      const closed = ops.some((o) => o === 'gt' || o === 'gte') && ops.some((o) => o === 'lt' || o === 'lte');
+      if (!closed && !ops.includes('eq')) return refuse(`${TOPIC_RANGE}: Timestamp range must have gt (or gte) and lt (or lte), or eq operator`);
+    }
+    const b = bounds(stamps);
+    if (!b) return undefined;
+    if (topics.length > 0) {
+      const width = nanos(b.upper) + 1n - (nanos(b.lower) + (b.lowerStrict ? 1n : 0n));
+      if (width <= 0n || width > SEVEN_DAYS_NS) return refuse(`${TOPIC_RANGE}: Timestamp range by the lower and upper bounds must be positive and within 7d`);
+      if (topics.some(([, v]) => !/^0x[0-9a-fA-F]{64}$/.test(v))) return undefined;
+    }
+    const idx = index === null ? undefined : /^(gt|gte):(\d+)$/.exec(index);
+    if (idx === null) return undefined;
+    if (u.searchParams.get('order') !== 'asc') return undefined; // the node's default order is newest first
+    const limit = parseLimit(u.searchParams.get('limit'));
+    if (limit === undefined) return undefined;
+    if (Number(b.upper) > t + 1) return undefined; // no look-ahead
+    const rows = this.watch.get(key);
+    const cover = this.watchCover.get(key);
+    if (!rows || !cover) return undefined;
+    const lowerIn = cmpTs(b.lower, cover.from) > 0 || (cmpTs(b.lower, cover.from) === 0 && (b.lowerStrict || !cover.fromStrict));
+    if (!lowerIn || cmpTs(b.upper, cover.to) > 0) return undefined;
+
+    // The first row past the lower bound (and, on its timestamp, past the index), by bisection: rows are in order.
+    const past = (x: WatchRow): boolean => {
+      const c = cmpTs(stampOf(x), b.lower);
+      if (c !== 0) return c > 0;
+      if (b.lowerStrict) return false;
+      if (!idx) return true;
+      return idx[1] === 'gt' ? x.index! > Number(idx[2]) : x.index! >= Number(idx[2]);
+    };
+    let lo = 0;
+    let hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (past(rows[mid]!)) hi = mid;
+      else lo = mid + 1;
+    }
+    const page: WatchRow[] = [];
+    for (let i = lo; i < rows.length && page.length < limit; i++) {
+      const x = rows[i]!;
+      if (cmpTs(stampOf(x), b.upper) > 0) break;
+      if (topics.every(([n, v]) => x.topics?.[n]?.toLowerCase() === v.toLowerCase())) page.push(x);
+    }
+    const next = page.length === limit ? nextLink(u, page[page.length - 1]!, logs) : null;
+    return { status: 200, text: JSON.stringify({ [logs ? 'logs' : 'transactions']: page, links: { next } }) };
+  }
+
+  /**
+   * A pool account's whole token list (`/accounts/<pool>/tokens` without `token.id`), built like its one-token
+   * rows: each held row (read on the fetch day) with the balance of the hourly snapshot, in the node's order by
+   * token id. A token in the snapshot with no held row, or a list longer than one page, is not pinned.
+   */
+  private poolTokens(pool: string, u: URL, t: number): Answer | undefined {
+    if ([...u.searchParams.keys()].some((n) => n !== 'limit') || u.searchParams.getAll('limit').length > 1) return undefined;
+    const limit = parseLimit(u.searchParams.get('limit'));
+    const snap = asOf(this.balances.get(pool), t);
+    if (limit === undefined || !snap) return undefined;
+    const ids = [...snap.tokens.keys()].sort((a, b) => Number(a.split('.')[2]) - Number(b.split('.')[2]));
+    if (ids.length >= limit) return undefined;
+    const rows: string[] = [];
+    for (const id of ids) {
+      const held = this.held.get(heldKey(`${MIRROR}/accounts/${pool}/tokens?token.id=${id}&limit=2`, undefined));
+      const one = held ? /^\{"tokens":\[(\{[^[\]]*\})\],"links":\{"next":null\}\}$/.exec(held.text) : null;
+      if (!one) return undefined;
+      rows.push(one[1]!.replace(/"balance":\d+/, `"balance":${snap.tokens.get(id)}`));
+    }
+    this.heldUsed.add('the pool accounts\' freeze and KYC states (read on the fetch day)');
+    return { status: 200, text: `{"tokens":[${rows.join(',')}],"links":{"next":null}}` };
+  }
 }
+
+type Answer = { status: number; text: string };
 
 interface WatchRow {
   consensus_timestamp?: string;
   timestamp?: string;
   transaction_id?: string;
   index?: number;
+  topics?: string[];
 }
 const stampOf = (x: WatchRow): string => (x.consensus_timestamp ?? x.timestamp)!;
+/** The mirror node's order for a list: by consensus timestamp, then by log index. */
+const byMirrorOrder = (a: WatchRow, b: WatchRow): number => cmpTs(stampOf(a), stampOf(b)) || (a.index ?? 0) - (b.index ?? 0);
+
+const TOPICS = ['topic0', 'topic1', 'topic2', 'topic3'];
+const TOPIC_RANGE = 'Cannot search topics without a valid timestamp range';
+const SEVEN_DAYS_NS = 7n * 86_400n * 1_000_000_000n;
+/** The mirror node's own refusal, with its words. */
+const refuse = (message: string): Answer => ({ status: 400, text: JSON.stringify({ _status: { messages: [{ message }] } }) });
+const nanos = (ts: string): bigint => {
+  const [s, n = ''] = ts.split('.');
+  return BigInt(s!) * 1_000_000_000n + BigInt(n.padEnd(9, '0'));
+};
+/** `limit` as the node reads it: 25 when not given, at most 100. Undefined for a value that is not a count. */
+function parseLimit(raw: string | null): number | undefined {
+  if (raw === null) return 25;
+  return /^[1-9]\d{0,5}$/.test(raw) ? Math.min(Number(raw), 100) : undefined;
+}
+
+/** A list's time range as the watchers ask for it: one lower bound (gt or gte) and one upper bound (lte). Anything else is undefined. */
+function bounds(stamps: string[]): { lower: string; lowerStrict: boolean; upper: string } | undefined {
+  const parsed = stamps.map((s) => /^(gt|gte|lte):(\d{1,10}(?:\.\d{1,9})?)$/.exec(s));
+  if (parsed.some((m) => !m)) return undefined;
+  const lower = parsed.filter((m) => m![1] !== 'lte');
+  const upper = parsed.filter((m) => m![1] === 'lte');
+  if (lower.length !== 1 || upper.length !== 1) return undefined;
+  return { lower: lower[0]![2]!, lowerStrict: lower[0]![1] === 'gt', upper: upper[0]![2]! };
+}
+
+/**
+ * The next link in the mirror node's own form: the query's parameters in their order, the timestamp's lower bound
+ * dropped and the new one put after its upper bound (or at the end when no other bound was left), and for logs
+ * `index=gt:<last index>` at the end. As mainnet gave it on 5 Dec 2026:
+ *   ?topic0=…&timestamp=lte:U&timestamp=gte:<last>&order=asc&limit=100&index=gt:<last index>
+ *   ?account.id=…&timestamp=lte:U&timestamp=gt:<last>&order=asc&limit=100
+ */
+function nextLink(u: URL, last: WatchRow, logs: boolean): string {
+  const params: [string, string[]][] = [];
+  for (const k of u.searchParams.keys()) if (!params.some(([x]) => x === k)) params.push([k, u.searchParams.getAll(k)]);
+  const lower = `${logs ? 'gte' : 'gt'}:${stampOf(last)}`;
+  const at = params.findIndex(([k]) => k === 'timestamp');
+  const kept = at >= 0 ? params[at]![1].filter((v) => !/^gte?:/.test(v)) : [];
+  if (kept.length > 0) params[at] = ['timestamp', [...kept, lower]];
+  else {
+    if (at >= 0) params.splice(at, 1);
+    params.push(['timestamp', [lower]]);
+  }
+  if (logs) {
+    const i = params.findIndex(([k]) => k === 'index');
+    if (i >= 0) params.splice(i, 1);
+    params.push(['index', [`gt:${last.index}`]]);
+  }
+  return `${u.pathname}?${params.flatMap(([k, vs]) => vs.map((v) => `${k}=${v}`)).join('&')}`;
+}
 /** Compares two "seconds.nanos" stamps exactly. */
 function cmpTs(a: string, b: string): number {
   const [as, an = '0'] = a.split('.');
