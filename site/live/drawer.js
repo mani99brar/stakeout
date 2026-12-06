@@ -5,8 +5,9 @@ import { idLink, hashCopy } from '../shared/ids.js';
 import { meaning } from '../shared/glossary.js';
 import { pageHref } from '../shared/pages.js';
 import { plain } from '../shared/data/index.js';
+import { trialNow } from '../shared/data/heir.js';
 import { drawChart } from './chart.js';
-import { usd, shortAgo, WORD_TONE, laneOf, LANE_NAME, index, msgOf, trimIds, trialOfRecord, shortTitle } from './util.js';
+import { usd, shortAgo, clock, WORD_TONE, laneOf, LANE_NAME, index, msgOf, trimIds, trialOfRecord, shortTitle, casesText, trialOfEntry } from './util.js';
 
 // Phones, tablets and touch screens get a few sheets told differently (the answer to the field tapped first, labelled
 // links, the explorer before raw data, short titles). From 1180px up with a mouse the drawer is as approved. Set for
@@ -336,6 +337,8 @@ const KINDS = {
     const to = { owner: 'stop', trial: 'history', grades: 'leave' }[lane] || 'history';
     // On a phone or tablet the sheet's title is the entry's short name, and its sentence opens the sheet.
     const short = compact ? shortTitle(e, d, ix) : e.title;
+    // An entry of a trial of a new version (its draft, a case, the owner's order or early end) leads to the trial.
+    const tr = trialOfEntry(d, e);
     return {
       title: short,
       body: [
@@ -344,7 +347,76 @@ const KINDS = {
         e.detail ? (e.kind === 'order' || /“/.test(e.detail) ? h('figure', { class: 'lb-quote' }, h('blockquote', null, p(e.detail))) : p(e.detail)) : null,
         e.staged ? p('The log marks it as a drill, a rehearsal.') : null,
         h('p', { class: 'lb-links' }, (e.links || []).map((L) => link(net, L, L.kind === 'message' ? 'the message on the log' : compact && L.kind === 'transaction' ? L.text : null))),
+        tr ? sec(null, open('trial', tr.key, 'The trial of this version: its cases and its score')) : null,
         sec(null, agentLink(to, lane === 'owner' ? 'Who can stop it, on the Agent page' : 'The whole record, on the Agent page')),
+      ],
+    };
+  },
+
+  trial(d, key) {
+    const H = d.heir;
+    if (!H || H.state !== 'ok') return why('The trial of a new version', H || {});
+    const t = H.trials.find((x) => x.key === key);
+    if (!t) return { title: 'The trial of a new version', body: [p('This trial is no longer in what was read.')] };
+    const net = d.set.network;
+    const now = Date.now();
+    const s = trialNow(t, now);
+    const running = s.state === 'running';
+    const utc = (iso) => plain.utcText(iso);
+    const others = H.trials.filter((x) => x !== t);
+    // The cases' times carry their day when the run is not all of today, so every row reads alike.
+    const today = (iso) => plain.dayText(iso) === plain.dayText(now);
+    const dated = !(today(t.startsAt) && today(t.endsAt));
+    return {
+      title: s.open ? 'Heir on trial' : `Heir trial of ${clock(t.startsAt, now)}`,
+      body: [
+        // 1. Where it stands, and its times.
+        running
+          ? h('p', { class: 'lb-dbig', 'data-trial-left': t.endsAt }, s.value)
+          : h('p', { class: 'lb-dbig lb-dbig--sm' }, s.value),
+        running ? h('span', { class: 'lb-gauge lb-gauge--big', role: 'img', 'aria-label': `Started ${utc(t.startsAt)}, ends ${utc(t.endsAt)}`, 'data-trial-bar': '', 'data-start': t.startsAt, 'data-end': t.endsAt }, h('i', { style: `width:${(s.fraction * 100).toFixed(1)}%` })) : null,
+        p(s.sentence),
+        facts([
+          ['Started', [utc(t.startsAt), t.startExact ? null : q(' · about: the draft’s time on the log')]],
+          t.endedEarly ? ['Ended early', [utc(t.endedEarly.at), ' ', link(net, t.endedEarly.link, 'the owner’s message')]] : [now < Date.parse(t.endsAt) ? 'Ends' : 'Ended', utc(t.endsAt)],
+          ['Length', t.lengthText],
+          ['Run', t.runId ? hashCopy(t.runId, 'the run’s id') : q('its id reaches the log with its first case')],
+        ]),
+        t.endedEarly ? h('figure', { class: 'lb-quote' }, h('blockquote', null, p(`“${t.endedEarly.note}”`)), h('figcaption', null, 'The owner’s note when he ended it')) : null,
+
+        // 2. The two versions.
+        tsec('The two versions', facts([
+          ['Live version', hashCopy(t.live.hash, 'the live version’s fingerprint')],
+          ['New version', hashCopy(t.next.hash, 'the new version’s fingerprint')],
+          ['What changed', t.changedText],
+        ])),
+
+        // 3. The owner's direction.
+        tsec('The owner’s direction',
+          t.order ? [long(t.order.note, 'the direction'), p(link(net, t.order.link, 'the order on the log'), q(` · ${utc(t.order.at)}`))]
+            : t.byOwner ? p(`Drafted on the owner’s order, message ${t.orderSeq} on the governance topic.`)
+              : p('None: the agent drafted this version by itself, from its own record.')),
+
+        // 4. What the agent says it changed.
+        tsec('What the agent says it changed',
+          more('Read the agent’s own words', h('figure', { class: 'lb-quote' }, h('blockquote', null, p(`“${t.why}”`)))),
+          p(t.recordText),
+          p(link(net, t.drafted.link, 'the draft on the log'), q(` · ${utc(t.drafted.publishedAt)}`)),
+          t.staged ? p('The log marks this draft as a drill, a rehearsal.') : null),
+
+        // 5. The cases, newest first.
+        tsec('The cases',
+          t.cases.length ? [p(`${casesText(t, s)}, newest first.`), h('ul', { class: 'lb-cases' }, t.cases.map((c) => h('li', null, caseRow(net, c, dated))))]
+            : p(running ? 'No case yet. A case appears each time the live version asks its model.' : 'No case reached the log during this run.')),
+
+        // 6. The score.
+        tsec('The score', score(net, t, s)),
+
+        // 7. Every other trial on the record.
+        others.length ? tsec(t === H.trials[0] ? 'Earlier trials' : 'Other trials', h('ul', { class: 'lb-dlist' }, others.map((o) => {
+          const so = trialNow(o, now);
+          return h('li', null, open('trial', o.key, h('span', { class: 'lb-dtrial' }, h('strong', null, so.value), q(`Started ${clock(o.startsAt, now)} · ${casesText(o, so)}`))));
+        }))) : null,
       ],
     };
   },
@@ -406,6 +478,82 @@ const KINDS = {
 
 function why(title, part) {
   return { title, body: [p(part.state === 'loading' ? 'Still being read.' : part.why || 'This part could not be read.')] };
+}
+
+// ------------------------------------------------------------------ the heir's trial: its parts
+
+/** A section of the trial's sheet: the page's section, with room between its heading and a box under it. */
+const tsec = (title, ...kids) => h('section', { class: 'lb-dsec lb-tsec' }, title ? h('h3', null, title) : null, ...kids);
+
+/** Depth behind a plain expand: a native <details> with a summary that says what opens. */
+function more(label, ...kids) {
+  return h('details', { class: 'lb-x' }, h('summary', null, h('span', { class: 'lb-x__open' }, label), h('span', { class: 'lb-x__shut' }, 'Show less')), h('div', { class: 'lb-x__body' }, ...kids));
+}
+
+/** A quote in full when it is short; when long, its start, and the whole of it behind an expand. */
+function long(text, what) {
+  const t = String(text || '');
+  const quote = (s) => h('figure', { class: 'lb-quote' }, h('blockquote', null, p(`“${s}”`)));
+  if (t.length <= 280) return quote(t);
+  const cut = t.slice(0, 200).replace(/\s+\S*$/, '');
+  return h('div', { class: 'lb-long' }, h('figure', { class: 'lb-quote lb-long__cut' }, h('blockquote', null, p(`“${cut} …”`))), more(`Read ${what} in full (${t.length} characters)`, quote(t)));
+}
+
+/** The page's arrow, turned down when its case is open (live.css). */
+function chev() {
+  const s = h('span', { class: 'lb-case__chev', 'aria-hidden': 'true' });
+  s.innerHTML = '<svg class="lb-chev" viewBox="0 0 16 16" focusable="false"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg>';
+  return s;
+}
+
+const LIVE_NOT_ON_LOG ='Its answer to this round is not on the public log: the live version publishes a STAY only where it holds money, and an entry only when it goes through.';
+
+/** One case: its time, venue and both words in the row; both reasons and the links behind it. */
+function caseRow(net, c, dated) {
+  const side = (who, a, kids) => h('div', { class: 'lb-case__side' }, h('p', { class: 'lb-case__who' }, who, a ? [' ', word(a.word), a.share && a.word === 'PARTIAL' ? q(` · ${a.share}`) : null] : null), kids);
+  const liveWord = c.live ? word(c.live.word) : q('not published');
+  return h('details', { class: 'lb-case', 'data-differ': c.differ === true ? 'yes' : 'no' },
+    h('summary', { class: 'lb-case__sum' },
+      h('span', { class: 'lb-case__t' }, plain.utcText(c.at, { date: dated })),
+      h('span', { class: 'lb-case__v' }, c.venueName, c.replay ? q(' · a replay') : null),
+      h('span', { class: 'lb-case__pair' },
+        h('span', { class: 'lb-case__w' }, q('Live:'), liveWord),
+        h('span', { class: 'lb-case__w' }, q('New:'), word(c.next.word)),
+        c.differ === true ? h('span', { class: 'lb-case__diff' }, h('i', { 'aria-hidden': 'true' }), 'Differs') : null),
+      chev()),
+    h('div', { class: 'lb-case__body' },
+      side('Live version', c.live, c.live
+        ? [h('figure', { class: 'lb-quote' }, h('blockquote', null, p(`“${c.live.reason}”`)), h('figcaption', null, `${c.pairedBy === 'replay' ? 'A replay of a past incident, asked of both versions' : `Its call in the same round on ${c.venueName}`} · decided by ${c.live.decidedBy}`)), p(link(net, c.live.link, c.pairedBy === 'replay' ? 'its answer on the log' : `call ${c.live.seq} on the log`), q(` · ${plain.utcText(c.live.at)}`))]
+        : [p(LIVE_NOT_ON_LOG), c.nearest ? p(c.nearest.sameRound ? 'Its call in the same round, on another venue: ' : 'Its newest call before this case: ', link(net, c.nearest.link, `call ${c.nearest.seq}, ${c.nearest.word} on ${c.nearest.venueName}`), q(` · ${plain.utcText(c.nearest.at)}`)) : p('It has no call on the log before this case.')]),
+      side('New version', c.next, [h('figure', { class: 'lb-quote' }, h('blockquote', null, p(`“${c.next.reason}”`)), h('figcaption', null, `Decided by ${c.next.decidedBy} · no money moves on it`)), p(link(net, c.next.link, 'its answer on the log'), q(` · ${plain.utcText(c.next.at)}`))])));
+}
+
+const PROPOSAL_STATE = { waiting: 'waiting for objections', challenged: 'objected to; waiting for the arbitrator', 'in-force': 'in force', rejected: 'rejected' };
+const scoreText = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toFixed(2) : '');
+
+/** The score: from the proposal only (it carries the comparison); before one, what decides it. */
+function score(net, t, s) {
+  const P = t.proposal;
+  if (P) {
+    return [
+      facts([
+        ['Live version', h('strong', null, scoreText(P.scoreFrom))],
+        ['New version', h('strong', null, scoreText(P.scoreTo))],
+        ['Cases scored', [q('only their fingerprint is on the log: '), hashCopy(P.casesFingerprint.id, 'the scored cases’ fingerprint')]],
+        ['The proposal', [PROPOSAL_STATE[P.state] || P.state, P.state === 'rejected' && P.why ? q(`: ${P.why}`) : null]],
+        ['Objections until', plain.utcText(P.challengeEndsAt)],
+        t.handover ? ['Took the seat', [plain.utcText(t.handover.publishedAt), ' ', link(net, t.handover.link, 'the handover on the log')]] : null,
+      ]),
+      p(q('Higher is better. '), link(net, P.link, 'the proposal on the log')),
+      ...P.challenges.map((c) => p('Objection: ', `“${c.reason}”`, ' ', link(net, c.link, 'on the log'))),
+      P.ruling ? p(`The arbitrator ruled that it ${P.ruling.upheld ? 'stands' : 'does not stand'}: “${P.ruling.note}” `, link(net, P.ruling.link, 'the ruling on the log')) : null,
+    ];
+  }
+  if (t.handover) return facts([['Took the seat', [plain.utcText(t.handover.publishedAt), ' ', link(net, t.handover.link, 'the handover on the log')]]]);
+  if (s.state === 'running' || s.state === 'settling') return p('The score is worked out when the run ends. A handover is proposed only if the new version scored higher.');
+  if (!t.cases.length) return p('Nothing was scored: no case reached the log.');
+  // The log does not say which of these held; only that no proposal came within the hour after the run.
+  return p('No handover was proposed. One is proposed only when the new version scored higher than the live one on the cases whose outcome is known, and answered each of them with its own model.');
 }
 
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
@@ -493,6 +641,8 @@ export function signature(kind, arg, d) {
     tl: () => [d.timeline && d.timeline.list && d.timeline.list.find((x) => x.key === arg), String(arg).startsWith('closed:') && d.closed && d.closed.list],
     moves: () => d.timeline && d.timeline.list && d.timeline.list.filter((x) => x.kind === 'move'),
     cluster: () => arg,
+    // The trial without its clock-made status (the time left moves on in place), with the state it stands in now.
+    trial: () => { const H = d.heir; const t = H && H.trials && H.trials.find((x) => x.key === arg); return t ? [{ ...t, status: undefined }, trialNow(t).state, H.trials.map((x) => x.key)] : H && H.state; },
   }[kind];
   try { return JSON.stringify(pick ? pick() : kind); } catch { return kind; }
 }

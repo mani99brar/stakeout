@@ -89,7 +89,35 @@ export function shortTitle(e, d, ix = index(d)) {
   }
   if (e.kind === 'leash') { const v = ((d.leash && d.leash.history) || []).find(same); return v ? `Leash v${v.version}${usd(v.totalUsd) ? ` · ${usd(v.totalUsd)}` : ''}` : 'Leash signed'; }
   if (e.kind === 'order') { const o = [...((d.leash && d.leash.orders) || []), ...((d.leash && d.leash.notes) || [])].find(same); return (o && ORDER_NAME[o.what]) || 'Owner’s order'; }
+  if (e.kind === 'bypass') { const g = id && ix.gov.get(id); if (g && g.target === 'ghost-run') return 'Trial ended early'; }
   return KIND_NAME[e.kind] || e.title;
+}
+
+// ------------------------------------------------------------------ the heir's trial (the layer's part `heir`)
+
+/** "06:11 to 06:21 UTC", or "5 Dec, 18:09 to 6 Dec, 00:09 UTC" when the run was not all today: its span. */
+export function trialSpan(t, s, nowMs = Date.now()) {
+  const end = t.endedEarly ? t.endedEarly.at : t.endsAt;
+  const today = (iso) => plain.dayText(iso) === plain.dayText(nowMs);
+  const date = !(today(t.startsAt) && today(end));
+  return `${plain.utcText(t.startsAt, { date }).replace(/ UTC$/, '')} to ${plain.utcText(end, { date })}`;
+}
+
+/** "No case yet", "3 cases", "3 cases, 1 differs": how many cases the run has on the log. */
+export function casesText(t, s) {
+  const n = t.cases.length;
+  if (!n) return s && s.state === 'running' ? 'No case yet' : 'No case';
+  const k = t.cases.filter((c) => c.differ === true).length;
+  return `${n}\u00a0${n === 1 ? 'case' : 'cases'}${k ? `, ${k}\u00a0${k === 1 ? 'differs' : 'differ'}` : ''}`;
+}
+
+/** The trial a record entry belongs to (its draft, a case, the owner's order or early end), or null. */
+export function trialOfEntry(d, e) {
+  const H = d && d.heir;
+  if (!H || H.state !== 'ok' || !e) return null;
+  const id = msgOf(e)?.id;
+  if (!id) return null;
+  return H.trials.find((t) => t.drafted.link.id === id || (t.order && t.order.link.id === id) || (t.endedEarly && t.endedEarly.link.id === id) || (t.proposal && t.proposal.link.id === id) || (t.handover && t.handover.link.id === id) || t.cases.some((c) => c.next.link.id === id)) || null;
 }
 
 /** The call a timeline entry of kind "call" is (its key is "call:<seq>"). */
