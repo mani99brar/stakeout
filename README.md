@@ -46,8 +46,9 @@ rules to stop it. The owner still outranks the court, and the demo's gate has li
 - From Hedera: [the agent's request on its test topic](https://hashscan.io/testnet/transaction/1796540141.022961444),
   [the same request on hold on the account](https://sepolia.arbiscan.io/tx/0x14a630feed62392b01d959b1403e68596e2a4fb60f9affc9255904b7ae095ddf),
   and [the decision back on the topic](https://hashscan.io/testnet/transaction/1796540175.582953878).
-- In court: [a challenged request](https://v2-testnet.kleros.builders/#/cases/248/overview), and
-  [a settle the court gate refused while the case ran](https://sepolia.arbiscan.io/tx/0x0dc0f6eb940fbfe9fa3b3114c917745a8ada87b76a992f4cc8c921dae3cb9053).
+- In court: [a challenged request](https://v2-testnet.kleros.builders/#/cases/248/overview),
+  [a settle the court gate refused while the case ran](https://sepolia.arbiscan.io/tx/0x0dc0f6eb940fbfe9fa3b3114c917745a8ada87b76a992f4cc8c921dae3cb9053),
+  and, after the court ruled to stop it, [the gate cancelling the request](https://sepolia.arbiscan.io/tx/0xff99956b606cd5a468ab275ac01a049eb8b87361fda83bf53a5600bfb7130f4d).
 
 Set-up, architecture and every transaction: [governed/README.md](governed/README.md). What building on the
 protocol was like: [FEEDBACK.md](FEEDBACK.md).

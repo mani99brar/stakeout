@@ -34,6 +34,13 @@
         "sequenceNumber": 4,
         "consensusAt": "2026-12-06T06:57:19.304889168Z",
         "url": "https://hashscan.io/testnet/transaction/1796540239.304889168"
+      },
+      {
+        "proposalId": "demo-leash-v4-349308fc4654",
+        "tier": 3,
+        "sequenceNumber": 6,
+        "consensusAt": "2026-12-06T08:46:19.663425104Z",
+        "url": "https://hashscan.io/testnet/transaction/1796546779.663425104"
       }
     ]
   },
@@ -67,6 +74,16 @@
       "txId": "9",
       "inner": "PENDING",
       "note": "The agent's leash request demo-leash-v4-c3c106db2f72 (topic message #4), carried by the relay: a raise of total, grade A, grade B, grade C, moving. On hold for the owner."
+    },
+    "relay-demo-leash-v4-349308fc4654": {
+      "tx": "0xed06f384c80b4d31209e45208462cd99cc45a536693efa72f2e59060dec1c388",
+      "block": 335449775,
+      "at": "2026-12-06T08:46:31.000Z",
+      "status": "success",
+      "gasUsed": 551802,
+      "txId": "11",
+      "inner": "PENDING",
+      "note": "The agent's leash request demo-leash-v4-349308fc4654 (topic message #6), carried by the relay: a raise of total, grade A, grade B, grade C, moving. On hold for the owner."
     }
   },
   "carried": [
@@ -138,6 +155,47 @@
         "block": 335427447,
         "at": "2026-12-06T06:57:27.000Z",
         "url": "https://sepolia.arbiscan.io/tx/0x61948048b9f76cf4a274e0565c339c76d94051609789075684dd708312ad3ace"
+      },
+      "decision": {
+        "status": "CANCELLED",
+        "tx": "0xff99956b606cd5a468ab275ac01a049eb8b87361fda83bf53a5600bfb7130f4d",
+        "at": "2026-12-06T08:45:49.000Z",
+        "url": "https://sepolia.arbiscan.io/tx/0xff99956b606cd5a468ab275ac01a049eb8b87361fda83bf53a5600bfb7130f4d"
+      },
+      "published": {
+        "type": "challenge",
+        "sequenceNumber": 5,
+        "consensusAt": "2026-12-06T08:45:58.603617104Z",
+        "url": "https://hashscan.io/testnet/transaction/1796546758.603617104"
+      }
+    },
+    {
+      "proposalId": "demo-leash-v4-349308fc4654",
+      "kind": "raise",
+      "digest": "66b748f78240fb2fe34aacf251727e9d532655012d993d654058b6aa473ba138",
+      "hedera": {
+        "sequenceNumber": 6,
+        "consensusAt": "2026-12-06T08:46:19.663425104Z",
+        "url": "https://hashscan.io/testnet/transaction/1796546779.663425104"
+      },
+      "step": "relay-demo-leash-v4-349308fc4654",
+      "params": "0x000000000000000000000000000000000000000000000000000000000003d090000000000000000000000000000000000000000000000000000000000003d09000000000000000000000000000000000000000000000000000000000000249f0000000000000000000000000000000000000000000000000000000000000c35000000000000000000000000000000000000000000000000000000000000249f0000000000000000000000000000000000000000000000000000000000000003c0000000000000000000000000000000000000000000000000000000000000258169024ac05a02c03c24d402b0da85155bff4ccbff625b9411eb180cd2b1f331c",
+      "args": {
+        "maxTotalCents": "250000",
+        "maxGradeACents": "250000",
+        "maxGradeBCents": "150000",
+        "maxGradeCCents": "50000",
+        "maxMovingCents": "150000",
+        "securityFloor": "60",
+        "lossStopBps": "600",
+        "venuesHash": "0x169024ac05a02c03c24d402b0da85155bff4ccbff625b9411eb180cd2b1f331c"
+      },
+      "account": {
+        "txId": "11",
+        "tx": "0xed06f384c80b4d31209e45208462cd99cc45a536693efa72f2e59060dec1c388",
+        "block": 335449775,
+        "at": "2026-12-06T08:46:31.000Z",
+        "url": "https://sepolia.arbiscan.io/tx/0xed06f384c80b4d31209e45208462cd99cc45a536693efa72f2e59060dec1c388"
       }
     }
   ],

@@ -154,9 +154,15 @@ The court gate adds it without any change to the account, because the protocol l
 | Challenged | A challenger (a wallet with no role on the account) files a case about request 9, the tier 3 request that came from Hedera. Grounds: the agent posted two leash requests 98 seconds apart, and it has no record that earned the tier. [Case 248](https://v2-testnet.kleros.builders/#/cases/248/overview) | [0x4dead9f5…](https://sepolia.arbiscan.io/tx/0x4dead9f55f8bc97647353407405f8aa5faf7285e299433fd6e29c9e42edf1c37) |
 | Set-up | The owner gives the gate its role on the account (request 10) | [0x98291b61…](https://sepolia.arbiscan.io/tx/0x98291b6192ef6ef4625546ae8db307ec54e345a6855d9bc66172bcf45804b69c) |
 | **Rejected** (reverts) | A settle of request 9 is sent while the case runs. The gate refuses it: `InCourt` | [0x0dc0f6eb…](https://sepolia.arbiscan.io/tx/0x0dc0f6eb940fbfe9fa3b3114c917745a8ada87b76a992f4cc8c921dae3cb9053) |
+| Ruled | The court rules "Stop it", 73 minutes after the filing (08:44 UTC) | [case 248](https://v2-testnet.kleros.builders/#/cases/248/overview) |
+| **Stopped** | A settle of request 9 is sent again. The gate cancels the request on the account; the leash stays at $1,000 | [0xff99956b…](https://sepolia.arbiscan.io/tx/0xff99956b606cd5a468ab275ac01a049eb8b87361fda83bf53a5600bfb7130f4d) |
 
 The challenge was filed by the demo's own challenger wallet, and says so in its text. The case page, the
-evidence and the jurors' votes are public on the court's site.
+evidence and the jurors' votes are public on the court's site. The relay then told the Hedera topic, and the
+test agent asked again: that request (number 11) is on hold and open to challenge, see the relay's table
+below. By the case page's rules it could be stopped on the same grounds; nobody has challenged it, and the
+court contract holds bond for one more case. The gate's other branch, an unchallenged request passing when its hold ends, was run only in the
+rehearsal on a local copy, where the clock can be moved: on the real account the hold is one day.
 
 ## The relay: a request from Hedera, the decision back
 
@@ -215,6 +221,10 @@ agent's wallets on Arbitrum Sepolia). The test agent holds no money and says so 
 | Arbitrum | The owner cancels request 7 of the first run ($500), which was out of date by then | [0xd1ee29d3…](https://sepolia.arbiscan.io/tx/0xd1ee29d317c0d0b32f35d8b9d48b886fdbfbf75576456827367b2eb20acbff23) |
 | Hedera | The test agent asks for tier 3 ($2,500) | [message 4](https://hashscan.io/testnet/transaction/1796540239.304889168) |
 | Arbitrum | The relay opens it on the account. Request 9 goes on hold | [0x61948048…](https://sepolia.arbiscan.io/tx/0x61948048b9f76cf4a274e0565c339c76d94051609789075684dd708312ad3ace) |
+| Arbitrum | Request 9 is challenged, the court rules to stop it, and the court gate cancels it ([the gate's run](#the-gates-real-run-6-december-2026)) | [0xff99956b…](https://sepolia.arbiscan.io/tx/0xff99956b606cd5a468ab275ac01a049eb8b87361fda83bf53a5600bfb7130f4d) |
+| Hedera | The relay posts the owner's `challenge`, so the request can never come into force on the topic by silence | [message 5](https://hashscan.io/testnet/transaction/1796546758.603617104) |
+| Hedera | The test agent asks for tier 3 ($2,500) again | [message 6](https://hashscan.io/testnet/transaction/1796546779.663425104) |
+| Arbitrum | The relay opens it on the account. Request 11 goes on hold until 7 December, 08:46 UTC, open to challenge | [0xed06f384…](https://sepolia.arbiscan.io/tx/0xed06f384c80b4d31209e45208462cd99cc45a536693efa72f2e59060dec1c388) |
 
 The record is [deployments/hedera-testnet.json](deployments/hedera-testnet.json). Anyone can read both sides
 now, with no key:

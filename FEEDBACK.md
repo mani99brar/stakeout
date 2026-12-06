@@ -13,7 +13,9 @@ request a `raise` or a `handover`; the owner cancels, approves after the hold, o
 every other call is rejected. The first run's fifteen transactions on Arbitrum Sepolia show each branch. The
 same day we added a relay that carries the agent's request from a Hedera test topic to the account and the
 decision back, and a court gate: a contract of ours that holds one narrow role on the account, lets an
-unchallenged request pass when its hold ends, and cancels a request a Kleros test court ruled against.
+unchallenged request pass when its hold ends, and cancels a request a Kleros test court ruled against. One
+request was challenged for real: the gate refused to settle it while the case ran, and cancelled it when the
+court ruled to stop it.
 
 ## What worked well
 

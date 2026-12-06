@@ -211,6 +211,16 @@
       "gasUsed": 113731,
       "error": "InCourt",
       "note": "The broadcaster asked the gate to settle request 9; refused, because a case about it is running in the court."
+    },
+    "gateSettle9": {
+      "tx": "0xff99956b606cd5a468ab275ac01a049eb8b87361fda83bf53a5600bfb7130f4d",
+      "block": 335449666,
+      "at": "2026-12-06T08:45:49.000Z",
+      "status": "success",
+      "gasUsed": 193693,
+      "txId": "9",
+      "inner": "CANCELLED",
+      "note": "The broadcaster asked the gate to settle request 9. The gate cancelled request 9 (0x098a081cd305419cc5e87b2d213f4182fee60b44-9); the court's latest case about it is dispute 248."
     }
   },
   "factory": "0xd0B7fb73518a6F02A06213c909EcB9F410C48Da8",

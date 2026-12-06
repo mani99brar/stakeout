@@ -34,9 +34,12 @@ interface Watch {
   tx: string;
   from: string;
   fromLink: string;
+  // Who decided it, once it is decided. The page still reads the request's state live; this only names the hand.
+  decided?: { by: 'owner' | 'court'; link: string; caseLink?: string };
 }
 
 const usd = (dollars: number): string => `$${dollars.toLocaleString('en-US')}`;
+const caseLink = (dispute: string): string => `https://v2-testnet.kleros.builders/#/cases/${dispute}/overview`;
 /** A Hedera consensus time ("2026-12-06T06:55:41.022961444Z") as a time JavaScript reads. */
 const iso = (consensusAt: string): string => consensusAt.replace(/\.(\d{3})\d*Z$/, '.$1Z');
 
@@ -46,6 +49,15 @@ const flag = (name: string): string | undefined => {
 };
 
 const run = JSON.parse(readFileSync(RECORD_FILE, 'utf8')) as RunRecord;
+
+/** The court's latest case about a request, from the recorded filings ("... filed dispute 248 about request 9 ..."). */
+function caseAbout(request: number): string | undefined {
+  let latest: string | undefined;
+  for (const [name, step] of Object.entries(run.steps)) {
+    if (new RegExp(`^gateCase${request}(-\\d+)?$`).test(name)) latest = /dispute (\d+)/.exec(step.note)?.[1] ?? latest;
+  }
+  return latest;
+}
 // The run record's own notes on unsettled sends and on the gate do not go to the page as they are: the page's
 // `court` part is written below, and only while the gate holds its role.
 const { sent: _unsettled, gate: _gate, court: _court, heldCourt: _heldCourt, ...first } = run as RunRecord & { gate?: string; court?: string; heldCourt?: string };
@@ -105,12 +117,14 @@ if (existsSync(relayFile)) {
       continue;
     }
 
+    // Who decided: the court gate, when the deciding transaction is its recorded settle; else the owner.
+    const byGate = run.steps[`gateSettle${number}`]?.tx === c.decision.tx;
+    const dispute = byGate ? caseAbout(number) : undefined;
+    entry.decided = { by: byGate ? 'court' : 'owner', link: c.decision.url, ...(dispute ? { caseLink: caseLink(dispute) } : {}) };
     decided.push(entry);
     const decision = { words: c.decision.status === 'COMPLETED' ? 'the approval' : c.decision.status === 'CANCELLED' ? 'the cancel' : 'the refused call', link: c.decision.url };
     const told = c.published && c.published.type !== 'none' ? { words: 'the decision on Hedera', link: c.published.url, at: iso(c.published.consensusAt), message: c.published.sequenceNumber } : null;
-    const refs = [decision, onAccount, onHedera, ...(told ? [{ words: told.words, link: told.link }] : [])];
-    // Who decided: the court gate, when the deciding transaction is its recorded settle; else the owner.
-    const byGate = run.steps[`gateSettle${number}`]?.tx === c.decision.tx;
+    const refs = [decision, ...(dispute ? [{ words: 'the case', link: caseLink(dispute) }] : []), onAccount, onHedera, ...(told ? [{ words: told.words, link: told.link }] : [])];
     if (c.decision.status === 'COMPLETED') {
       const early = Date.parse(c.decision.at) < Date.parse(c.account.at) + run.holdSeconds * 1000;
       const who = byGate ? 'Nobody stopped it: when its hold ended, the court gate approved it' : `The owner approved it${early ? ' early' : ''}`;
@@ -144,7 +158,6 @@ const count = (prefix: string): number => names.filter((n) => n === prefix || n.
 const seated = run.steps.gateRole !== undefined && count('gateUndo') <= count('gateReseat');
 if (withGate.gate && withGate.court && seated) {
   const tx = (hash: string): string => `${run.explorer}/tx/${hash}`;
-  const caseLink = (dispute: string): string => `https://v2-testnet.kleros.builders/#/cases/${dispute}/overview`;
   const entries: Entry[] = [];
   const add = (name: string, note: string, link?: string): void => {
     const step = run.steps[name];
