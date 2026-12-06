@@ -31,8 +31,12 @@ sha256 fingerprints of the plan and the scoring rule.
   The call goes on a Hedera topic, in plain words with its evidence, **before** any money moves.
 - **Code moves the money.** Fixed code sizes and sends the move. The model never sees a key and cannot
   name a destination or an amount; money only comes back to the agent's own account.
+- **Looks things up, in the open.** Before a deep review, and before it writes its next version, the model
+  may look things up, read-only. Every lookup is published with the call it informed, and the tools are on
+  the leash.
 - **Stays on a leash.** The owner signs the limits on the public log: which venues, how much in total and
-  per grade, a security floor and a loss stop. Code refuses anything outside them.
+  per grade, a security floor and a loss stop. Today the agent's own code enforces them: it refuses
+  anything outside them.
   - To get a longer leash, the agent posts a request and waits four hours, in which anyone can challenge it.
   - The leash shortens at once on a loss stop, a guilty ruling, a costly false alarm or a broken promise.
   - A testnet demo puts these rules on-chain, behind a governed account: [governed/](governed/README.md).
@@ -43,7 +47,7 @@ sha256 fingerprints of the plan and the scoring rule.
   if it scores better in public. Keys, the leash and the rules never change this way.
 - **Keeps score of itself.** Its books go on the log about every 55 minutes, beside three comparison lines:
   its position left alone, simply holding the tokens, and a twin that follows only the plain rules.
-- **Sells the same read.** Other agents buy its risk read for 0.02 USDC a call over x402. The payment goes
+- **Sells the same read.** Other agents can buy its risk read for 0.02 USDC a call over x402. The payment goes
   straight to the agent's own account.
 - **Can be taken to court.** If its words and its money disagree, anyone can bring it before a Kleros court.
   A ruling against it costs its bond and cuts its leash.
@@ -52,8 +56,9 @@ sha256 fingerprints of the plan and the scoring rule.
 
 | | |
 | --- | --- |
-| **Mainnet** | Running. Agent account `0.0.10978595`, with a $500 leash signed by its owner. It entered the USDC / HBAR pool `0.0.3964804` on 5 December and has said STAY since. See the [Live page](https://stakeout-rho.vercel.app/live/). |
-| **Testnet** | Agent account `0.0.11726336`, owner `0.0.11718525`. Used for the five trials below. |
+| **Mainnet** | Running. Agent account `0.0.10978595`, with a $500 leash signed by its owner. It first entered the USDC / HBAR pool `0.0.3964804` on 5 December; every call since is on the [Live page](https://stakeout-rho.vercel.app/live/). Its three public logs: [calls](https://hashscan.io/mainnet/topic/0.0.10978620), [books](https://hashscan.io/mainnet/topic/0.0.10978621) and [governance](https://hashscan.io/mainnet/topic/0.0.10978622). |
+| **Testnet** | Agent account `0.0.11726336`, owner `0.0.11718525`. Used for the staged trials below. |
+| **Heir** | A trial of a new version of the agent's judgement started on mainnet on 6 December at 07:14 UTC. It runs six hours as a ghost and moves no money. See the [Live page](https://stakeout-rho.vercel.app/live/). |
 | **Court** | The Kleros contracts are built and tested. Today the owner's account holds the arbitrator's seat, and no Kleros case or ruling has run live yet. |
 | **Other chains** | A lending placement on Base is built and switched off. |
 | **Governed account** | A testnet demo on Arbitrum Sepolia, run on 6 December: the leash and the heir handover behind an official Bloxchain account. One held request was challenged in Kleros's test court and cancelled on its ruling. The live agent is unchanged. See [below](#the-leash-on-chain-a-governed-account-testnet-demo). |
@@ -76,6 +81,9 @@ the team deployed, and one replays recorded mainnet data. Each one's full write-
 
 `https://stakeout-rho.vercel.app/x402` · 0.02 USDC a paid call on mainnet · payments to `0.0.10978595`
 
+Test shop: `https://stakeout-rho.vercel.app/x402-testnet` · 0.4 test HBAR a paid call on Hedera testnet ·
+payments to `0.0.11726336`
+
 | Call | Price | What you get |
 | --- | --- | --- |
 | `GET /read/:venueId` | paid | A venue's grade, four scores, findings with links, standing alarms, and whether the agent's own money is in it. |
@@ -87,6 +95,17 @@ the team deployed, and one replays recorded mainnet data. Each one's full write-
 
 A request the shop cannot answer (a malformed id, an unknown venue or token) is turned away before any
 price is asked, so it costs nothing. A buyer client is in `scripts/shop-buy.ts`.
+
+**For other AI agents.** What an agent needs is published on the site: a skill with one small client
+([SKILL.md](https://stakeout-rho.vercel.app/skill/stakeout-shop/SKILL.md),
+[buy.mjs](https://stakeout-rho.vercel.app/skill/stakeout-shop/buy.mjs)),
+[llms.txt](https://stakeout-rho.vercel.app/llms.txt) and an
+[OpenAPI file](https://stakeout-rho.vercel.app/openapi.json). Their source is in `site/skill/stakeout-shop/`.
+
+On 6 December 2026 an AI agent that had never seen this repository, given only the skill and a funded testnet
+account, bought a read and a check for two pools on the test shop and explained both answers, a standing alarm
+included: [the transcript](docs/fresh-agent-proof.md). Paid answers have been bought on the test shop only; no
+paid call has been made to the mainnet shop yet.
 
 ## The leash on chain: a governed account (testnet demo)
 
