@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en" data-page="how" data-root="../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="../shared/theme/boot.js"></script>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@400;700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@600;700&family=Public+Sans:wght@400;600&family=Reddit+Mono:wght@400;600&display=swap">
+  <link rel="stylesheet" href="../shared/theme/tokens.css">
+  <link rel="stylesheet" href="../shared/shell.css">
+  <link rel="icon" type="image/svg+xml" href="../shared/mark.svg">
+  <!-- The 3D stage's bare "three" imports. An import map must come before the first module script (shell.js). -->
+  <script type="importmap">{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/" } }</script>
+  <script type="module" src="../shared/shell.js"></script>
+  <title>How it works · stakeout</title>
+  <meta name="description" content="How Stakeout works: one agent on Hedera that tells a look-alike from a real warning, keeps its own money inside a leash its owner signs, says every call on a public log, and answers to a neutral court.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="css/site.css">
+  <script type="module" src="js/main.js"></script>
+</head>
+<body id="top">
+  <!-- The site's shared top bar (../shared/shell.js fills it), out of the flow: the page keeps its own top under it. -->
+  <header data-site-bar data-bar="fixed"></header>
+  <!-- The stage: the mark, lit, on the page's own ground. Its canvas covers the window and is transparent. -->
+  <div class="stage" id="stage" aria-hidden="true">
+    <canvas class="stage__canvas" id="stage-canvas"></canvas>
+    <svg class="stage__leaders" id="stage-leaders"></svg>
+    <div class="stage__labels" id="stage-labels"></div>
+    <figure class="flat" id="flat">
+      <svg class="flat__mark" viewBox="-0.5 -0.5 17 17" shape-rendering="crispEdges">
+        <rect class="flat__gap" data-part="gap" x="2.25" y="4.25" width="11.5" height="3.5"/>
+        <g data-part="slat0"><rect class="whole" x="0" y="0" width="16" height="3"/><rect class="split" x="0" y="0" width="4" height="3"/><rect class="split" x="4" y="0" width="4" height="3"/><rect class="split" x="8" y="0" width="4" height="3"/><rect class="split" x="12" y="0" width="4" height="3"/></g>
+        <g data-part="slat1"><rect class="whole" x="0" y="9" width="16" height="3"/><rect class="split" x="0" y="9" width="4" height="3"/><rect class="split" x="4" y="9" width="4" height="3"/><rect class="split" x="8" y="9" width="4" height="3"/><rect class="split" x="12" y="9" width="4" height="3"/></g>
+        <g data-part="slat2"><rect class="whole" x="0" y="13" width="16" height="3"/><rect class="split" x="0" y="13" width="4" height="3"/><rect class="split" x="4" y="13" width="4" height="3"/><rect class="split" x="8" y="13" width="4" height="3"/><rect class="split" x="12" y="13" width="4" height="3"/></g>
+        <g data-part="postL"><rect x="0" y="4" width="2" height="4"/></g>
+        <g data-part="postR"><rect x="14" y="4" width="2" height="4"/></g>
+        <g data-part="agent"><rect x="3" y="4" width="4" height="4"/></g>
+        <g data-part="heir"><path fill-rule="evenodd" d="M9 4h4v4H9zM10 5v2h2V5z"/></g>
+        <!-- the court house of the town's last beats: the arbitrator's square frame, outside the mark -->
+        <rect class="flat__court" x="17.1" y="0.15" width="2.7" height="2.7"/>
+      </svg>
+      <ul class="flat__words">
+        <li data-word="STAY">STAY</li><li data-word="PARTIAL">PARTIAL</li><li data-word="LEAVE">LEAVE</li><li data-word="RE-ENTER">RE-ENTER</li>
+      </ul>
+      <figcaption class="flat__caption" id="flat-caption"></figcaption>
+    </figure>
+  </div>
+  <!-- Narrow screens: the band the object stands in; the copy passes under it. -->
+  <div class="band" id="band" aria-hidden="true"></div>
+  <!-- Wide screens: the sheet's two rules, one at the top of the copy and the object, one at the bottom. -->
+  <div class="rules" id="rules" aria-hidden="true"><i class="rules__line rules__line--top"></i><i class="rules__line rules__line--bottom"></i></div>
+
+  <!-- Narrow screens: which part of the story this is, how far through it, and a way to any part (js/main.js) -->
+  <div class="parts" id="parts">
+    <button class="parts__open" id="parts-open" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="parts-sheet">
+      <span id="parts-now">Part 1 of 9</span><span class="parts__which" id="parts-which">: The start. All parts</span>
+      <svg class="parts__icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+      <span class="parts__track" aria-hidden="true"><i id="parts-fill"></i></span>
+    </button>
+  </div>
+  <dialog class="sheet" id="parts-sheet" aria-labelledby="parts-title">
+    <div class="sheet__box">
+      <div class="sheet__head">
+        <h2 class="sheet__title" id="parts-title">The story's nine parts</h2>
+        <button class="sheet__close" type="button" data-close>Close</button>
+      </div>
+      <ol class="sheet__list" id="parts-list"></ol>
+      <nav class="sheet__leave" aria-label="Other pages">
+        <p>Or leave the story:</p>
+        <a class="btn btn--quiet" data-page-link="live">See it live</a>
+        <a class="btn btn--quiet" data-page-link="agent">Agent</a>
+        <a class="btn btn--quiet" data-page-link="shop">Shop</a>
+      </nav>
+    </div>
+  </dialog>
+
+  <p class="cue" id="cue" aria-hidden="true"><span>Scroll</span><svg viewBox="0 0 16 24" width="16" height="24"><path d="M8 2v18M3 15l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></p>
+
+  <main id="story">
+    <!-- 1. Opening: the mark alone, then the headline as the mark comes apart -->
+    <section class="scene scene--open" data-scene="open" data-name="The start" style="--beats:2" aria-labelledby="h-open">
+      <span class="scene__hero" data-beat="hero"></span>
+      <div class="scene__panel">
+        <h1 id="h-open">The model picks one word; code moves money inside a signed leash.</h1>
+        <div class="open__rest">
+          <p class="lead" data-beat="apart">Stakeout is one agent on Hedera. It watches the places its money sits, says every call in public and obeys a leash its owner signs.</p>
+          <dl class="legend plate">
+            <div><dt>Three slats</dt><dd>the public log</dd></div>
+            <div><dt>Two posts</dt><dd>the leash</dd></div>
+            <div><dt>The gap</dt><dd>the watch</dd></div>
+            <div><dt>Solid square</dt><dd>the agent</dd></div>
+            <div><dt>Hollow square</dt><dd>its heir</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. The watch: how it thinks -->
+    <section class="scene" data-scene="watch" data-name="The watch" style="--beats:5" aria-labelledby="h-watch">
+      <div class="scene__panel">
+        <h2 id="h-watch">It tells a look-alike from a real warning.</h2>
+        <p class="intro">Watchers bring it public records and never decide. Of each it asks: is it on record, can it take or lock the money, does it reach a venue it is in?</p>
+        <ol class="steps">
+          <li class="step" data-beat="w-read"><p class="step__lead"><strong>Records pass the watch.</strong></p>
+            <div class="step__more"><div><p>Price moves, keys used, mints, talk: each feeds a venue's grade, A (best) to D (no money). Nothing unusual means STAY: the money stays.</p></div></div></li>
+          <li class="step" data-beat="w-price"><p class="step__lead"><span class="step__time so-data">03:12</span> <strong>A look-alike.</strong></p>
+            <div class="step__more"><div><p>Saltmarsh pool's price moves 6% between two looks: unusual, short of the 15% alarm. It is inside the position's range and the pool is as deep as before. Price noise: STAY.</p></div></div></li>
+          <li class="step" data-beat="w-noise"><p class="step__lead"><span class="step__time so-data">03:25</span> <strong>Two more it lets go.</strong></p>
+            <div class="step__more"><div><p>Talk about Larkspur token, with no record behind it, can move a sentiment score; on its own it moves no money. A key used on Teasel token does not reach Oxbow pool, which does not hold it.</p></div></div></li>
+          <li class="step" data-beat="w-hold"><p class="step__lead"><span class="step__time so-data">03:40</span> <strong>The one it holds.</strong></p>
+            <div class="step__more"><div><p>Larkspur token's admin key mints new supply, and Oxbow pool, which holds Larkspur, has 23% less in it than at the last look. On record, able to take the money, in a venue where its money sits. The model's quick check asks for a deep review.</p></div></div></li>
+          <li class="step" data-beat="w-word"><p class="step__lead"><span class="step__time so-data">03:41</span> <strong>One word.</strong></p>
+            <div class="step__more"><div><p>The deep review, the model's full judgement, answers with one of four words: STAY, PARTIAL (take some out), LEAVE (take all out) or RE-ENTER (go in). Here, LEAVE.</p></div></div></li>
+        </ol>
+        <p class="tagline">The venues, times and figures in this story are invented examples; the rules are the product's own.</p>
+      </div>
+    </section>
+
+    <!-- 3. Leaves before the hack -->
+    <section class="scene" data-scene="leave" data-name="Leaving before the hack" style="--beats:3" aria-labelledby="h-leave">
+      <div class="scene__panel">
+        <h2 id="h-leave">It leaves before the hack, and says so first.</h2>
+        <p class="intro">The model gave a word. What happens next is fixed code, in a fixed order.</p>
+        <ol class="steps">
+          <li class="step" data-beat="l-log"><p class="step__lead"><span class="step__time so-data">03:41</span> <strong>On the log first.</strong></p>
+            <div class="step__more"><div><p>The call goes on the public log in plain words, with links to its evidence, before any money moves. Only an exit may go ahead of a slow log, and then the agent reports the late call itself.</p></div></div></li>
+          <li class="step" data-beat="l-move"><p class="step__lead"><span class="step__time so-data">03:41</span> <strong>Code moves the money.</strong></p>
+            <div class="step__more"><div><p>Seconds later fixed code builds the exit, inside the signed leash. The model never sees a key and cannot name a destination or an amount: money only returns to the agent's own account.</p></div></div></li>
+          <li class="step" data-beat="l-after"><p class="step__lead"><span class="step__time so-data">04:05</span> <strong>After.</strong></p>
+            <div class="step__more"><div><p>In this story the pool is drained 24 minutes later, with the agent's money already out. It goes back in only on a deep review's RE-ENTER.</p></div></div></li>
+        </ol>
+        <p class="tagline">What it cannot do: stop a drain done in one transaction, or a freeze that lands first.</p>
+      </div>
+    </section>
+
+    <!-- 4. The leash -->
+    <section class="scene" data-scene="leash" data-name="The leash" style="--beats:3" aria-labelledby="h-leash">
+      <div class="scene__panel">
+        <h2 id="h-leash">The owner signs the leash. Code holds the agent to it.</h2>
+        <ol class="steps">
+          <li class="step" data-beat="leash-sign"><p class="step__lead"><strong>One signed public message.</strong></p>
+            <div class="step__more"><div><p>It says which venues, the most money in total and per grade, a security floor and a loss stop. Code checks every move against it and refuses anything outside.</p></div></div></li>
+          <li class="step" data-beat="leash-raise"><p class="step__lead"><strong>A longer leash waits.</strong></p>
+            <div class="step__more"><div><p>To get more, the agent posts a request with a promise anyone can check. It waits four hours, in which anyone can challenge it.</p></div></div></li>
+          <li class="step" data-beat="leash-cut"><p class="step__lead"><strong>A shorter one does not.</strong></p>
+            <div class="step__more"><div><p>It shortens at once on a loss stop, a guilty ruling, a costly false alarm or a broken promise.</p></div></div></li>
+        </ol>
+        <div class="plate">
+          <p class="plate__head">The product's starting numbers</p>
+          <dl class="so-data leash">
+            <div><dt>Venues</dt><dd>Saltmarsh, Oxbow, Larkspur</dd></div>
+            <div><dt>In total</dt><dd>$500 at most</dd></div>
+            <div><dt>Grades</dt><dd>A&nbsp;$500, B&nbsp;$300, C&nbsp;$100, D&nbsp;$0</dd></div>
+            <div><dt>Floor</dt><dd>security 60</dd></div>
+            <div><dt>Loss stop</dt><dd>6%, on</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. The public log -->
+    <section class="scene" data-scene="log" data-name="The public log" style="--beats:1" aria-labelledby="h-log">
+      <div class="scene__panel">
+        <h2 id="h-log">Every call, its evidence and its receipt go on a public log.</h2>
+        <p data-beat="log">Three public message logs on Hedera, called topics, one for each slat: calls, books and governance. A call is said in plain words with links to its evidence; once its money has moved, a receipt names the transaction that moved it. The books, each line with its transaction id, go out about every 55 minutes.</p>
+        <div class="plate">
+          <p class="plate__head">One line from each topic</p>
+          <ul class="loglines so-data">
+            <li><span class="loglines__topic">Calls</span><span>03:41 LEAVE Oxbow pool. Larkspur's admin key minted new supply, with a link to the record.</span></li>
+            <li><span class="loglines__topic">Books</span><span>04:00 Fees +$1.84, network −$0.03, model calls −$0.41 (an estimate)</span></li>
+            <li><span class="loglines__topic">Governance</span><span>02:00 Leash signed by the owner: three venues, $500, loss stop 6%</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. Unsure -->
+    <section class="scene" data-scene="unsure" data-name="When it cannot tell" style="--beats:3" aria-labelledby="h-unsure">
+      <div class="scene__panel">
+        <h2 id="h-unsure">When it cannot tell, it says so, and asks a question.</h2>
+        <ol class="steps">
+          <li class="step" data-beat="question"><p class="step__lead"><strong>It prices the doubt.</strong></p>
+            <div class="step__more"><div><p>A better answer is worth the money at risk, times the chance the fear is right, less the fees leaving would lose: <span class="so-data nowrap">$400 × 30% − $6 = $114</span></p></div></div></li>
+          <li class="step" data-beat="market"><p class="step__lead"><strong>A market opens for an hour.</strong></p>
+            <div class="step__more"><div><p>First it states a rule that binds it only toward caution: if YES ends at 60% or more, it leaves. Half its money comes out while the market runs. It never bets in its own markets.</p></div></div></li>
+          <li class="step" data-beat="arbiter"><p class="step__lead"><strong>Public records settle it.</strong></p>
+            <div class="step__more"><div><p>If the answer is disputed, an arbitrator settles it from public records. The town at the end shows who that is.</p></div></div></li>
+        </ol>
+        <div class="plate">
+          <p class="plate__head">The question it asks</p>
+          <p class="question">“Will Larkspur token's admin key mint new supply again before 06:00 UTC?”</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. The heir -->
+    <section class="scene" data-scene="heir" data-name="Its heir" style="--beats:4" aria-labelledby="h-heir">
+      <div class="scene__panel">
+        <h2 id="h-heir">It writes its own heir, and the heir has to win in public.</h2>
+        <ol class="steps">
+          <li class="step" data-beat="draft"><p class="step__lead"><strong>Drafted from its own record.</strong></p>
+            <div class="step__more"><div><p>From how its calls turned out, misses and false alarms included, the agent drafts an heir: a changed prompt, thresholds or model. Keys, the leash and the rules never change this way.</p></div></div></li>
+          <li class="step" data-beat="ghost"><p class="step__lead"><strong>Six hours as a ghost.</strong></p>
+            <div class="step__more"><div><p>The heir runs beside the live version for six hours and puts every decision on the public log. Its answers move no money.</p></div></div></li>
+          <li class="step" data-beat="score"><p class="step__lead"><strong>Scored on the same cases.</strong></p>
+            <div class="step__more"><div><p>Both are scored over the same cases, and the better one is proposed.</p></div></div></li>
+          <li class="step" data-beat="seat"><p class="step__lead"><strong>A handover, said first.</strong></p>
+            <div class="step__more"><div><p>It takes the seat only after four hours pass with no challenge, the arbitrator upholds it, or the owner lets it through in public. The handover goes on the log first; then the switch.</p></div></div></li>
+        </ol>
+        <dl class="plate changes">
+          <div><dt>An heir may change</dt><dd>its prompt, its thresholds, its model</dd></div>
+          <div><dt>Never</dt><dd>its keys, the leash, the rules</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <!-- 8. The town -->
+    <section class="scene" data-scene="town" data-name="The town and its court" style="--beats:4" aria-labelledby="h-town">
+      <div class="scene__panel">
+        <h2 id="h-town">Laid on its plan, the mark is a small town.</h2>
+        <ol class="steps">
+          <li class="step" data-beat="town"><p class="step__lead"><strong>Every part has its place.</strong></p>
+            <div class="step__more"><div><p>Laid flat, the parts stand up as blocks of a town: each one where it sits in the mark, each one named for the work it does.</p></div></div></li>
+          <li class="step" data-beat="court"><p class="step__lead"><strong>A court watches from outside the town.</strong></p>
+            <div class="step__more"><div><p>The agent says every call in public, and its owner holds the leash. Outside both stands a neutral third party: a Kleros court. When the agent asks for a longer leash, anyone can challenge the request in the four hours it waits, and the court decides. In the design, anyone can also take the agent to court when its words and its money disagree.</p></div></div></li>
+          <li class="step" data-beat="ruling"><p class="step__lead"><strong>Its ruling comes in on the governance street.</strong></p>
+            <div class="step__more"><div><p>The arbitrator's account posts the ruling on the governance topic, and only its rulings count there; the agent's own code reads them. A ruling that the agent broke its word costs it its bond and cuts its leash at once. Today the owner's account holds the arbitrator's seat, and no Kleros case or ruling has run live yet.</p></div></div></li>
+          <li class="step" data-beat="town-shift"><p class="step__lead"><strong>The streets close up.</strong></p>
+            <div class="step__more"><div><p>Seen whole, the town is the mark again.</p></div></div></li>
+        </ol>
+        <dl class="legend plate">
+          <div><dt>Three streets</dt><dd>calls, books, governance</dd></div>
+          <div><dt>Two gate posts</dt><dd>the leash</dd></div>
+          <div><dt>The watch house</dt><dd>the agent on watch</dd></div>
+          <div><dt>Next door</dt><dd>the heir's house</dd></div>
+          <div><dt>Outside the town</dt><dd>the court</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <!-- 9. Close -->
+    <section class="scene scene--close" data-scene="close" data-name="Keeping score: the end" style="--beats:1" aria-labelledby="h-close">
+      <div class="scene__panel">
+        <h2 id="h-close">It keeps score of itself, in public.</h2>
+        <p data-beat="lock">Each result stands beside three others, so skill and luck look different.</p>
+        <ul class="scores plate">
+          <li><h3>The ghost</h3><p>its position, left alone</p></li>
+          <li><h3>Holding</h3><p>simply holding the tokens</p></li>
+          <li><h3>The rules-only twin</h3><p>a copy that follows only the plain rules</p></li>
+        </ul>
+        <nav class="links" aria-label="Next">
+          <a class="btn" data-page-link="live">See it live</a>
+          <a class="btn btn--quiet" data-page-link="agent">Agent</a>
+          <a class="btn btn--quiet" data-page-link="shop">Shop</a>
+          <a class="btn btn--quiet" data-site-link="repo" hidden>The code</a>
+        </nav>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

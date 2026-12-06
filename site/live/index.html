@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en" data-page="live" data-root="../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="../shared/theme/boot.js"></script>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@400;700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@600;700&family=Public+Sans:wght@400;600&family=Reddit+Mono:wght@400;600&display=swap">
+  <link rel="stylesheet" href="../shared/theme/tokens.css">
+  <link rel="stylesheet" href="../shared/shell.css">
+  <link rel="icon" type="image/svg+xml" href="../shared/mark.svg">
+  <script type="module" src="../shared/shell.js"></script>
+  <title>stakeout · Live</title>
+  <meta name="description" content="The Stakeout agent right now, read live from Hedera's public record: its money against its leash, its pools, its newest call and its day, each one a click away from the detail.">
+  <link rel="stylesheet" href="live.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <header data-site-bar></header>
+
+  <main id="main" class="lb">
+    <h1 class="lb-sr">Live: what the Stakeout agent holds and does right now</h1>
+
+    <!-- Which data this is, the words on demand, and the network switch. -->
+    <div class="lb-top lb-wrap">
+      <p data-data-notice></p>
+      <div class="lb-top__end">
+        <button type="button" class="lb-quiet" data-open="words" data-key="open-words">What the words mean</button>
+        <div class="lb-top__switch" data-network-switch></div>
+      </div>
+    </div>
+
+    <!-- Everything below is drawn from the shared data layer and updated in place as the record changes.
+         Nothing on the page opens in place: every field opens the drawer. -->
+    <div class="lb-view lb-wrap" data-view aria-busy="true"></div>
+
+    <!-- The drawer: one native dialog for every detail. It slides in from the right on a wide screen, up from the
+         bottom on a phone. Esc closes it and the focus goes back to the field that opened it. On a phone its Back and
+         Close sit in the foot, by the thumb (the head's pair is hidden there), the phone's back gesture steps back
+         and closes it, and pulling its head down closes it. -->
+    <dialog class="lb-drawer" data-drawer aria-labelledby="lb-drawer-title">
+      <div class="lb-drawer__head">
+        <span class="lb-drawer__grab" aria-hidden="true"></span>
+        <button type="button" class="lb-quiet lb-drawer__back" data-drawer-back hidden>Back</button>
+        <h2 class="lb-drawer__title" id="lb-drawer-title" data-drawer-title></h2>
+        <button type="button" class="lb-close" data-drawer-close>Close</button>
+      </div>
+      <div class="lb-drawer__body" data-drawer-body></div>
+      <div class="lb-drawer__foot">
+        <button type="button" class="lb-close lb-drawer__fbtn" data-drawer-back hidden>Back</button>
+        <button type="button" class="lb-close lb-drawer__fbtn" data-drawer-close>Close</button>
+      </div>
+    </dialog>
+
+    <p class="lb-sr" role="status" aria-live="polite" data-announce></p>
+  </main>
+</body>
+</html>

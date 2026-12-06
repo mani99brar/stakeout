@@ -5,6 +5,8 @@ dist/
 !.env.example
 *.log
 data/
+# The website's data layer is code, not data.
+!site/shared/data/
 contracts/out/
 contracts/cache/
 contracts/broadcast/

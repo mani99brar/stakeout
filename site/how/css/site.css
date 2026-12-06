@@ -1,0 +1,661 @@
+/* The homepage: copy and object as one sheet. Every colour comes from the theme tokens.
+   --m is the module: one cell of the mark's 16 by 16 grid at the size the object's frame is drawn
+   (main.js sets it, with the frame's position). The copy's rhythm, corners and plates use it too. */
+
+:root {
+  --head: var(--so-bar-h, 72px);   /* the site's shared top bar (../shared/shell.css), fixed over the page's top */
+  --m: 46px;
+  --frame-top: 112px;
+  --frame-h: 748px;
+  --copy-x: 64px;
+  --copy-w: 520px;
+  --obj-x: 700px;
+  --obj-w: 700px;
+  --corner: calc(var(--m) * 0.1);   /* the parts' own bevel, at the module's size */
+  --hair: 1px;
+  /* One step from beat to beat (js/step.js): an ease-out quad over the kit's --dur-4. The pose blends on its own
+     smoothstep, so what the eye sees is a soft half-second turn that starts at once; the kit's --ease-out did the
+     whole change in ~180 ms. Reduced motion sets --dur-4 to 0, which makes every step a cut. */
+  --ease-step: cubic-bezier(0.5, 1, 0.89, 1);
+}
+
+html { scroll-behavior: auto; }
+/* One gesture, one beat (js/step.js adds .is-stepped; ?scroll=free does not): a vertical touch pan is the
+   script's to turn into one step, so the browser neither scrolls nor flings the page. Sideways pans and pinch zoom
+   stay the browser's, and a list that scrolls on its own still pans inside itself. */
+html.is-stepped { touch-action: pan-x pinch-zoom; }
+body {
+  overflow-x: clip;
+  text-rendering: optimizeLegibility;
+}
+
+h1 { font-size: max(17px, calc(clamp(34px, 2vw + 14px, 50px) * var(--title-scale))); }
+h2 { font-size: max(17px, calc(clamp(28px, 1.2vw + 16px, 36px) * var(--title-scale))); }
+h3 { font-size: max(17px, calc(var(--step-0) * var(--title-scale))); }
+h1, h2, h3, p { margin: 0; }
+strong { font-weight: 600; color: var(--ink); }
+.nowrap { white-space: nowrap; }
+::selection { background: var(--accent); color: var(--accent-ink); }
+
+.btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 2px; }
+
+/* the scroll cue on the first screen */
+.cue {
+  position: fixed;
+  left: 50%;
+  bottom: clamp(14px, 3vh, 28px);
+  z-index: 3;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--step--1);
+  pointer-events: none;
+}
+/* with the headline on the first screen, the headline is the invitation: no cue under it */
+.hero-headline .cue { display: none; }
+
+/* ------------------------------------------------------------ the stage: the whole window, transparent */
+.stage {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.stage__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.stage__leaders {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.stage__leaders g { transition: opacity var(--dur-3) var(--ease-out); }
+.stage__leaders line { stroke: var(--ink-2); stroke-width: var(--hair); }
+.stage__leaders circle { fill: var(--bg); stroke: var(--ink); stroke-width: 1.5; }
+.stage__leaders .link polyline { fill: none; stroke: var(--ink-2); stroke-width: var(--hair); }
+.stage__leaders .link rect { fill: var(--mark); }
+.stage__labels { position: absolute; inset: 0; }
+
+/* A label on a leader line: the copy's own text face, on a plate of the ground. */
+.lbl {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: nowrap;
+  font: 500 var(--step--1) / 1.3 var(--font-text);
+  color: var(--ink);
+  padding: 3px 9px;
+  border-radius: var(--corner);
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  opacity: 0;
+  transition: opacity var(--dur-3) var(--ease-out);
+  will-change: transform;
+}
+.lbl.is-on { opacity: 1; }
+
+/* The sheet's two rules: one line above the copy and the object, one below. */
+.rules { display: none; }
+
+/* The flat mark: the whole story still reads when WebGL cannot start. main.js places it in the object's frame. */
+.flat {
+  display: none;
+  position: absolute;
+  margin: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-5);
+}
+.no-gl .flat { display: flex; }
+.no-gl .stage__canvas, .no-gl .stage__labels, .no-gl .stage__leaders { display: none; }
+.flat__mark { width: auto; height: min(70%, 560px); max-width: 100%; overflow: visible; }
+.flat__mark [data-part] {
+  fill: var(--mark);
+  transition: opacity var(--dur-3) var(--ease-out);
+}
+.flat__mark [data-part] rect, .flat__mark [data-part] path {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform var(--dur-4) var(--ease-in-out);
+}
+.flat__mark .flat__gap { fill: none; stroke: var(--ink-2); stroke-width: 0.1; stroke-dasharray: 0.4 0.3; opacity: 0; }
+.flat[data-focus] [data-part] { opacity: 0.2; }
+.flat[data-focus] [data-part].is-focus { opacity: 1; }
+.flat[data-focus] .flat__gap.is-focus { opacity: 1; }
+/* the town, in plain 2D: every block of the plan stands apart with a street round it; then they close up */
+.flat__mark .split { opacity: 0; }
+.flat[data-town="1"] .split, .flat[data-town="0.5"] .split { opacity: 1; }
+.flat[data-town="1"] .whole, .flat[data-town="0.5"] .whole { opacity: 0; }
+.flat[data-town="1"] [data-part] rect, .flat[data-town="1"] [data-part] path { transform: scale(0.8); }
+.flat[data-town="0.5"] [data-part] rect, .flat[data-town="0.5"] [data-part] path { transform: scale(0.93); }
+/* the court house, outside the mark: the arbitrator's square frame, in ink, only on the town's court beats */
+.flat__mark .flat__court { fill: none; stroke: var(--ink); stroke-width: 0.32; opacity: 0; transition: opacity var(--dur-3) var(--ease-out); }
+.flat[data-court="1"] .flat__court { opacity: 1; }
+.flat__words {
+  display: none;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.flat.has-words .flat__words { display: flex; }
+.flat__words li {
+  font: 700 var(--step--1) / 1 var(--font-data);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--corner);
+  color: var(--ink-2);
+  background: var(--bg-2);
+}
+.flat__words li.is-picked { background: var(--mark); border-color: var(--mark); color: #17191C; }
+.flat__caption {
+  max-width: 32ch;
+  min-height: 1.35em;
+  text-align: center;
+  font: 500 var(--step-1) / var(--lh-snug) var(--font-title);
+  color: var(--ink);
+}
+
+/* ------------------------------------------------------------ the copy */
+main { position: relative; z-index: 2; }
+.scene { position: relative; }
+.scene__hero { display: block; height: 0; }
+.scene__panel { display: flex; flex-direction: column; }
+
+/* A plate: one tinted box with a full hairline, cut at the parts' own corner. Never a box in a box. */
+.plate {
+  background: color-mix(in srgb, var(--ink) 4%, var(--bg));
+  border: var(--hair) solid var(--line);
+  border-radius: var(--corner);
+  padding: max(12px, calc(var(--m) * 0.32)) max(14px, calc(var(--m) * 0.42));
+}
+.plate__head { color: var(--ink-2); margin-bottom: var(--space-3); }
+
+.intro, .lead { color: var(--ink); }
+.lead { font-size: var(--step-1); line-height: 1.5; }
+.hint { color: var(--ink-2); }
+.legend { display: none; }
+.tagline { color: var(--ink-2); }
+
+/* Steps: a small square marks each, as in the mark: solid on the one in play, hollow on the rest. */
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(var(--m) * 0.22); }
+.step {
+  position: relative;
+  padding-left: 30px;
+  color: var(--ink-2);
+  transition: color var(--dur-3) var(--ease-out);
+}
+.step strong { color: inherit; font-weight: 600; }
+.step::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.48em;
+  width: 13px;
+  height: 13px;
+  border: 2px solid var(--ink-2);
+  transition: background-color var(--dur-3) var(--ease-out), border-color var(--dur-3) var(--ease-out);
+}
+.step.is-active { color: var(--ink); }
+.step.is-active::before { background: var(--mark); border-color: var(--mark); }
+.step__time { color: var(--ink-2); margin-right: 4px; }
+.step.is-active .step__time { color: var(--accent-text); }
+.step__more p + p { margin-top: var(--space-3); }
+.question {
+  color: var(--ink);
+  font: 500 var(--step-0) / var(--lh-snug) var(--font-title);
+}
+
+/* Leash and log data */
+.leash { margin: 0; display: grid; gap: 2px; }
+.leash div { display: grid; grid-template-columns: 7em 1fr; gap: var(--space-4); }
+.leash dt { color: var(--ink-2); }
+.leash dd { margin: 0; color: var(--ink); }
+.loglines { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); line-height: 1.45; }
+.loglines li { display: grid; grid-template-columns: 6.5em 1fr; gap: var(--space-4); }
+.loglines__topic { color: var(--accent-text); font-weight: 700; }
+
+/* Close */
+.scores { list-style: none; margin: 0; padding-top: 0; padding-bottom: 0; }
+.scores li { display: grid; grid-template-columns: 10em 1fr; gap: var(--space-4); padding: max(12px, calc(var(--m) * 0.26)) 0; align-items: baseline; }
+.scores li + li { border-top: var(--hair) solid var(--line); }
+.scores p { color: var(--ink-2); }
+.links { display: flex; flex-wrap: wrap; gap: 10px; }
+.changes { margin: 0; display: grid; gap: 4px; }
+.changes div { display: grid; grid-template-columns: 10em 1fr; gap: var(--space-4); }
+.changes dt { font-weight: 600; color: var(--ink); }
+.changes dd { margin: 0; color: var(--ink-2); }
+.btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 16px;
+  border-radius: var(--corner);
+  border: var(--hair) solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: 600 var(--step--1) / 1 var(--font-text);
+  text-decoration: none;
+  transition: background-color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
+}
+.btn--quiet { background: transparent; color: var(--ink); border-color: var(--line); }
+.btn[hidden] { display: none; }   /* a link whose address is not set yet (the code) */
+@media (hover: hover) and (pointer: fine) {
+  .btn--quiet:hover { border-color: var(--ink-2); }
+  .btn:not(.btn--quiet):hover { background: color-mix(in srgb, var(--accent) 88%, var(--ink)); }
+}
+.btn:active { transform: scale(0.97); }
+
+/* ------------------------------------------------------------ wide screens: one sheet, two halves */
+/* Three layouts, the same three queries as js/main.js. Wide: every window 1180px wide or more, and 861px or more that
+   is also 501px tall or more. Narrow (below): the rest, a band on top (upright) or, on a short screen under 1180px
+   wide (a phone on its side), the picture in a column beside the copy. */
+@media (min-width: 1180px), (min-width: 861px) and (min-height: 501px) {
+  .rules {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    /* hidden until main.js first places them (it sets the opacity on every frame): without this they painted at
+       the default frame size for a moment before the script ran */
+    opacity: 0;
+  }
+  .rules__line {
+    position: absolute;
+    left: var(--copy-x);
+    width: calc(var(--obj-x) + var(--obj-w) - var(--copy-x));
+    height: 0;
+    border-top: var(--hair) solid var(--line);
+  }
+  .rules__line--top { top: calc(var(--frame-top) - var(--m) * 0.5); }
+  .rules__line--bottom { top: calc(var(--frame-top) + var(--frame-h) + var(--m) * 0.5); }
+
+  .scene { height: calc(var(--beats) * 78vh + var(--frame-h)); }
+  .scene__panel {
+    position: sticky;
+    top: var(--frame-top);
+    height: var(--frame-h);
+    margin-left: var(--copy-x);
+    width: var(--copy-w);
+    gap: calc(var(--m) * 0.42);
+  }
+  .scene__panel > .plate:last-child, .scene__panel > .tagline:last-child { margin-top: auto; }
+  .scene__panel > h2 + * { margin-top: calc(var(--m) * -0.1); }
+  .scene__panel { opacity: var(--fade, 1); }
+  /* short screens: the copy tightens its spacing so the longest scene still fits the frame in every theme */
+  @media (max-height: 820px) {
+    .scene__panel { gap: calc(var(--m) * 0.3); }
+    .steps { gap: calc(var(--m) * 0.12); }
+  }
+
+  /* inactive steps show their lead; the one in play opens */
+  .step__more {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows var(--dur-3) var(--ease-out), opacity var(--dur-3) var(--ease-out);
+  }
+  .step__more > div { min-height: 0; overflow: hidden; }
+  .step__more > div > :first-child { padding-top: 2px; }
+  .step.is-active .step__more { grid-template-rows: 1fr; opacity: 1; }
+
+  /* the opening: the copy arrives as the object glides to its side */
+  .scene--open { height: calc(150vh + var(--frame-h)); }
+  .scene--open .scene__panel {
+    opacity: calc(var(--reveal, 0) * var(--fade, 1));
+    transform: translateX(calc((1 - var(--reveal, 0)) * -28px));
+    justify-content: flex-start;
+  }
+  .scene--open .scene__panel > :last-child { margin-top: 0; }
+  .scene--open .open__rest { display: flex; flex-direction: column; gap: calc(var(--m) * 0.42); flex: 1; }
+  .scene--open h1 { font-size: max(17px, calc(clamp(38px, 2.4vw + 16px, 56px) * var(--title-scale))); }
+  .scene--open .legend { margin: auto 0 0; }
+  .legend { display: grid; gap: 2px; }
+  .legend div { display: grid; grid-template-columns: 9em 1fr; gap: var(--space-4); }
+  .legend dt { font-weight: 600; color: var(--ink); }
+  .legend dd { margin: 0; color: var(--ink-2); }
+  .hero-headline .scene--open .scene__panel { opacity: var(--fade, 1); }
+  .hero-headline .scene--open .scene__panel { transform: none; }
+  .hero-headline .scene--open .open__rest {
+    opacity: var(--reveal, 0);
+    transform: translateX(calc((1 - var(--reveal, 0)) * -28px));
+  }
+  .hero-headline #h-open { opacity: 0; transition: opacity 700ms var(--ease-out); position: relative; z-index: 4; }
+  .hero-headline #h-open.is-shown { opacity: 1; }
+  /* the links sit on the frame's bottom, like every scene's last plate */
+  .scene--close .scene__panel > .links { margin-top: auto; }
+}
+
+/* ------------------------------------------------------------ narrow screens: the object on top, the copy below */
+@media (max-width: 860px), (max-width: 1179px) and (max-height: 500px) {
+  :root { --head: var(--so-bar-h, 64px); }
+  .stage { z-index: 3; }
+  /* the wide labels and the copy's leader are not drawn here; the phone tags are (js/beats.js PHONE_LABELS) */
+  .stage__labels .lbl:not(.lbl--phone) { display: none; }
+  .stage__leaders g:not(.is-phone) { display: none; }
+  .lbl--phone {
+    padding: 2px 8px;
+    border: var(--hair) solid var(--line);
+    background: color-mix(in srgb, var(--bg) 92%, transparent);
+    line-height: 1.25;
+  }
+  /* The band is moved by its own height (js/main.js), so it only has to be at least as tall as the screen can get:
+     the large viewport, whatever a phone's address bar is doing. */
+  .band {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 100vh;
+    height: 100lvh;
+    z-index: 2;
+    background: var(--bg);
+    pointer-events: none;
+    will-change: transform;
+  }
+  .band::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image: var(--texture);
+    background-size: var(--texture-size);
+    opacity: var(--texture-opacity);
+  }
+  .band::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 100%;
+    height: 28px;
+    /* solid: the copy at rest begins under it (js/main.js clearView), so a line of the step before, cut by the
+       band's edge, is hidden whole instead of showing as a fragment under the picture and the parts button */
+    background: var(--bg);
+  }
+  /* the flat mark also stands in while the 3D is still loading (js/main.js: .gl-wait), so the band is never blank */
+  .gl-wait .flat { display: flex; }
+  .no-gl .flat, .gl-wait .flat {
+    left: 12px;
+    right: 12px;
+    top: calc(var(--head) + 8px);
+    /* ends clear of the parts button on the band's edge */
+    height: calc(var(--band-now, var(--band-final)) - 40px);
+    gap: var(--space-3);
+  }
+  .flat__mark { height: 54%; }
+  .flat__caption { font-size: var(--step-0); }
+  .flat__words li { padding: 6px 9px; }
+  main { z-index: 1; padding-top: calc(var(--head) + var(--band-final)); }
+  .scene__hero { height: calc(var(--band-hero) - var(--band-final)); }
+  .scene__panel {
+    position: relative;
+    padding: var(--space-6) 24px var(--space-8);
+    gap: var(--space-4);
+  }
+  /* 32px: the h1's first line clears the band's 28px fade at the opening's rest (at 16px it never stood clear) */
+  .scene--open .scene__panel { padding-top: var(--space-6); }
+  .hero-headline #h-open { opacity: 0; transition: opacity 700ms var(--ease-out); }
+  .hero-headline #h-open.is-shown { opacity: 1; }
+  .legend {
+    display: grid;
+    gap: 4px;
+    margin: 0;
+    padding: var(--space-4) var(--space-5);
+    background: color-mix(in srgb, var(--ink) 4%, var(--bg));
+    border: var(--hair) solid var(--line);
+    border-radius: var(--corner);
+  }
+  .legend div { display: grid; grid-template-columns: 8.2em 1fr; gap: var(--space-3); }
+  .legend dt { font-weight: 600; }
+  .legend dd { margin: 0; color: var(--ink-2); }
+  .hint { display: none; }
+  /* the steps' squares: hollow squares read as boxes to tick on a phone. Here the ones not in play are small solid
+     marks in the quiet ink, and the one in play grows to the full coral square */
+  .step::before, .sheet__part::before {
+    background: var(--ink-2);
+    border-color: var(--ink-2);
+    transform: scale(0.55);
+    opacity: 0.55;
+    transition: transform var(--dur-3) var(--ease-out), opacity var(--dur-3) var(--ease-out), background-color var(--dur-3) var(--ease-out), border-color var(--dur-3) var(--ease-out);
+  }
+  .step.is-active::before, .sheet__part[aria-current]::before { transform: none; opacity: 1; }
+  .steps { gap: var(--space-5); }
+  .step { color: var(--ink); }
+  .step__lead { margin-bottom: 2px; }
+  .leash div { grid-template-columns: 6em 1fr; gap: var(--space-3); }
+  /* phone reach: with one swipe per beat only about 370px stand clear under the band, so a scene's closing plate must
+     be short. The leash's figures take the text face here (the data face's wide letters broke each row in two), the
+     heir's plate and the close's three scores stack as plain lines, and the close keeps less empty room at the foot. */
+  .leash { font-family: var(--font-text); }
+  .changes div { grid-template-columns: 1fr; gap: 0; }
+  .loglines li { grid-template-columns: 1fr; gap: 0; }
+  .scores li { display: block; padding: 6px 0; }
+  .scores h3, .scores p { display: inline; }
+  .scores h3::after { content: ":"; }
+  .scores h3 { margin-right: 0.3em; }
+  .scene--close .scene__panel { padding-bottom: var(--space-4); gap: var(--space-3); }
+  .leash div { display: block; }
+  .leash dt, .leash dd { display: inline; }
+  .leash dt::after { content: ":"; }
+  .leash dt { margin-right: 0.3em; }
+  :root { --corner: 4px; }
+
+  /* Type for the hand: a heading is three lines at most at 360px; the lead comes down to just above the body. */
+  h1 { font-size: max(17px, calc(clamp(26px, 4.6vw + 10px, 34px) * var(--title-scale))); }
+  h2 { font-size: max(17px, calc(clamp(24px, 2.4vw + 15px, 30px) * var(--title-scale))); }
+  .lead { font-size: 19px; line-height: 1.45; }
+  /* a tablet: the copy keeps a reading measure, centred under the picture */
+  .scene__panel { max-width: 680px; margin-inline: auto; }
+  /* no scroll cue: the headline's first screen ends on the lead's first lines, which say there is more */
+  .cue { display: none; }
+  /* the town's legend is read with the town on screen: under the heading, before the steps (on wide screens it
+     closes the scene as before; here, closing the scene, it came with "The streets close up", the town gone) */
+  .scene[data-scene="town"] .scene__panel > .legend { order: 1; }
+  .scene[data-scene="town"] .scene__panel > .steps { order: 2; }
+  /* a part's heading, reached from the parts list (or found in the page), stands below the band */
+  .scene h1, .scene h2 { scroll-margin-top: calc(var(--head) + var(--band-final) + 32px); }
+  .scene h1[tabindex="-1"]:focus, .scene h2[tabindex="-1"]:focus { outline: none; }
+
+  /* the parts button: on the band's lower edge, at the right, over the fade the copy is never read in */
+  .parts {
+    position: fixed;
+    top: 0;
+    right: 12px;
+    z-index: 5;
+    will-change: transform;
+  }
+}
+
+/* ------------------------------------------------------------ a phone on its side: picture left, copy right */
+@media (max-width: 1179px) and (max-height: 500px) and (orientation: landscape) {
+  /* the band is only the bar's height here, over the copy's column: its fade lets the copy go softly under the bar */
+  .band { left: var(--side-w, 44vw); height: var(--head); transform: none !important; }
+  .band::after { height: 16px; }
+  main { padding-top: var(--head); padding-left: var(--side-w, 44vw); }
+  .scene__hero { height: 0; }
+  .scene__panel { max-width: 34em; margin: 0; padding: var(--space-5) 32px var(--space-7) 16px; }
+  .scene--open .scene__panel { padding-top: var(--space-5); }
+  h1 { font-size: max(17px, calc(28px * var(--title-scale))); }
+  h2 { font-size: max(17px, calc(24px * var(--title-scale))); }
+  .no-gl .flat, .gl-wait .flat {
+    left: 12px;
+    right: auto;
+    top: calc(var(--head) + 8px);
+    width: calc(var(--side-w, 44vw) - 24px);
+    height: calc(100svh - var(--head) - 72px);
+  }
+  .cue { display: none; }
+  /* the close's three scores a little tighter: the close then stands whole beside the picture */
+  .scores li { padding: 4px 0; }
+  .scene h1, .scene h2 { scroll-margin-top: calc(var(--head) + 16px); }
+  /* the parts button: at the foot of the picture's column, where a thumb holding the phone's side reaches */
+  .parts {
+    top: auto;
+    right: auto;
+    left: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    transform: none !important;
+  }
+}
+
+/* ------------------------------------------------------------ the parts button and the parts list */
+.parts { display: none; }
+@media (max-width: 860px), (max-width: 1179px) and (max-height: 500px) {
+  .parts { display: block; }
+}
+.parts__open {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 14px 3px;
+  border: var(--hair) solid var(--line);
+  border-radius: var(--corner);
+  background: var(--bg);
+  color: var(--ink);
+  font: 600 var(--step--1) / 1 var(--font-text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
+}
+.parts__open:active { background: color-mix(in srgb, var(--ink) 9%, var(--bg)); transform: scale(0.97); }
+.parts__open:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.parts__which {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.parts__icon { flex: none; }
+/* how far through the story: a quiet line inside the button */
+.parts__track { position: absolute; left: 14px; right: 14px; bottom: 7px; height: 2px; background: var(--line); }
+.parts__track i { display: block; height: 100%; background: var(--mark); transform-origin: left center; transform: scaleX(0); }
+
+/* the list: a sheet from the bottom of the screen, over the page */
+.sheet {
+  width: 100%;
+  max-width: 560px;
+  max-height: min(88svh, 760px);
+  margin: auto auto 0;
+  padding: 0;
+  border: var(--hair) solid var(--line);
+  border-bottom: 0;
+  border-radius: var(--corner) var(--corner) 0 0;
+  background: var(--bg);
+  color: var(--ink);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.sheet::backdrop { background: color-mix(in srgb, var(--bg) 72%, transparent); }
+.sheet[open] { animation: sheet-in var(--dur-3) var(--ease-out); }
+@keyframes sheet-in { from { transform: translateY(32px); opacity: 0; } }
+.sheet__box { padding: 6px 16px max(16px, env(safe-area-inset-bottom)); }
+.sheet__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 60px;
+}
+.sheet__title { font: 700 var(--step-1) / 1.2 var(--font-title); margin: 0; }
+.sheet__close {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 14px;
+  border: var(--hair) solid var(--line);
+  border-radius: var(--corner);
+  background: transparent;
+  color: var(--ink);
+  font: 600 var(--step--1) / 1 var(--font-text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.sheet__list { list-style: none; margin: 0; padding: 0; }
+.sheet__part {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 52px;
+  padding: 6px 6px;
+  border: 0;
+  border-top: var(--hair) solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font: 500 var(--step-0) / 1.3 var(--font-text);
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+/* the steps' own square: solid on the part the reader is in, hollow on the rest */
+.sheet__part::before {
+  content: "";
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border: 2px solid var(--ink-2);
+}
+.sheet__num { flex: none; min-width: 1.2em; color: var(--ink-2); }
+.sheet__part[aria-current] { font-weight: 700; }
+.sheet__part[aria-current]::before { background: var(--mark); border-color: var(--mark); }
+.sheet__part[aria-current]::after { content: "You are here"; margin-left: auto; font-weight: 400; color: var(--ink-2); }
+.sheet__part:active, .sheet__close:active { background: color-mix(in srgb, var(--ink) 9%, var(--bg)); }
+/* a mouse in a narrow window: the same quiet answer as the page's quiet buttons; touch never gets a hover that sticks */
+@media (hover: hover) and (pointer: fine) {
+  .parts__open:hover, .sheet__close:hover { border-color: var(--ink-2); }
+  .sheet__part:hover { background: color-mix(in srgb, var(--ink) 5%, var(--bg)); }
+}
+.sheet__part:focus-visible, .sheet__close:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.sheet__leave {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: var(--hair) solid var(--line);
+}
+.sheet__leave p { width: 100%; color: var(--ink-2); }
+
+/* A phone on its side: the list in three columns and the ways out in one row, so the whole sheet stands in the
+   short screen with nothing to scroll (in one column it held 656px in 343px, rows 6 to 9 out of sight). */
+@media (max-width: 1179px) and (max-height: 500px) and (orientation: landscape) {
+  .sheet { max-width: min(860px, calc(100vw - 24px)); max-height: calc(100svh - 8px); }
+  .sheet__box { padding: 2px 16px max(10px, env(safe-area-inset-bottom)); }
+  .sheet__head { min-height: 52px; }
+  .sheet__list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(3, auto); grid-auto-flow: column; column-gap: 16px; }
+  .sheet__part { flex-wrap: wrap; align-content: center; column-gap: 12px; row-gap: 0; }
+  .sheet__part > span:last-child { flex: 1 1 0; min-width: 0; }
+  /* "You are here" under the part's name, not beside it: a column is too narrow for both on one line */
+  .sheet__part[aria-current]::after { flex-basis: 100%; margin-left: calc(13px + 12px + 1.2em + 12px); }
+  .sheet__leave { margin-top: 0; padding-top: 10px; }
+  .sheet__leave p { width: auto; margin-right: 4px; }
+}
+
+/* Reduced motion: nothing moves on its own. Scroll still changes the pose, in steps. */
+@media (prefers-reduced-motion: reduce) {
+  .hero-headline #h-open { transition: none; }
+  .step__more { transition: none; }
+}
+
+/* Signal (white): the scene fills its two held record plates (the watch's real warning) with --alarm under near-black
+   ink. Signal's own alarm, #B0182F, is a red made for text on white and left those plates at about 4.2:1 against
+   their ink. One step lighter lifts the plates past 4.5:1 and still reads at 5.5:1 as text on white. Nothing else
+   on this page uses --alarm. */
+html[data-theme="signal"] { --alarm: #C8283C; }
