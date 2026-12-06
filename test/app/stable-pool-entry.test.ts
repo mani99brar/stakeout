@@ -174,11 +174,13 @@ describe('liquidity in a pool of two dollar tokens, neither of them HBAR', () =>
     expect(after.positions.find((p) => p.venueId === VENUE)!.valueUsd).toBeLessThanOrEqual(15);
   });
 
-  it("is refused by the grade's cap when the bought token, at the round's price, would take the pool over it", async () => {
+  it("is cut to the grade's cap when the bought token, at the round's price, would take the pool over it", async () => {
     // The cap leaves $20 and the agent plans $20. Between the plan and the swap the token gets cheaper, so the
     // swap pays out more of it than planned. At the price the round read, the enter planned again from what came
-    // back is worth more than $20: the check counts the token side, and the enter is not sent.
+    // back is worth more than $20. It is cut to the $20 the check lets in and sent; what is cut waits in the
+    // agent's own account.
     const h = await stableHarness(40_000_000n, { maxUsdByGrade: { A: 500, B: 20, C: 20, D: 0 } });
+    const checked = watchGuard(h);
     const sender = h.parts.sender!;
     const send = sender.contractCall.bind(sender);
     let moved = false;
@@ -192,12 +194,17 @@ describe('liquidity in a pool of two dollar tokens, neither of them HBAR', () =>
     h.model(ENTER_STABLE);
     const report = await h.round();
     expect(moved).toBe(true);
-    expect(report.moved.map((r) => r.action)).toEqual(['swap']);
-    expect(h.world.positionsOf(h.account.evm).filter((p) => p.pool === STABLE_POOL)).toHaveLength(0);
+    expect(report.moved.map((r) => r.action)).toEqual(['swap', 'enter']);
     const said = h.lines.join('\n');
-    expect(said).toMatch(new RegExp(`the leash check refused: ${VENUE} would hold \\$20\\.\\d\\d, over the \\$20\\.00 a grade B venue may hold`));
-    expect(said).not.toMatch(/decimals/);
-    // What the swap bought waits in the agent's own account.
+    expect(said).toMatch(new RegExp(`the enter under call #\\d+ is cut from \\$20\\.\\d\\d to \\$20\\.00, the most the leash lets ${VENUE} take`));
+    expect(said).not.toMatch(/leash check refused|decimals/);
+    // Every action put to the check passed. The enter that was sent is worth $20 at most, and nearly that.
+    expect(checked.every((c) => c.verdict.ok)).toBe(true);
+    const sent = checked.filter((c) => c.action.kind === 'enter').at(-1)!;
+    expect(sent.usd).toBeLessThanOrEqual(20);
+    expect(sent.usd).toBeGreaterThan(19.9);
+    expect(h.world.positionsOf(h.account.evm).filter((p) => p.pool === STABLE_POOL)).toHaveLength(1);
+    // What the swap bought beyond that waits in the agent's own account.
     expect(stableOf(h)).toBeGreaterThan(0n);
   });
 });

@@ -3,7 +3,7 @@
 // Leaving is always allowed: an exit, a collect, or a swap that ends in the network's dollar token.
 // Putting money in (an enter, or any other swap) must pass every line of the owner's signed leash.
 // Each comparison is written so that a missing or broken number refuses.
-import type { Action, ActionGuard, GuardContext, Verdict } from '../types.js';
+import type { Action, ActionGuard, GuardContext, TokenAmount, Verdict } from '../types.js';
 import { NETWORKS } from '../config.js';
 import { cashToken, isLater, latestPositions, latestProfiles, NATIVE, usdOf, type VenueStateWithDecimals } from './value.js';
 
@@ -108,6 +108,47 @@ function check(action: Action, ctx: GuardContext, opts: GuardOptions): Verdict {
     return refuse('moving placements would hold ' + usd(moving + addUsd) + ", over the leash's " + usd(leash.maxMovingUsd));
   }
   return yes();
+}
+
+/**
+ * What the amounts of an enter are worth to the check above, and the most one more enter may add to the venue
+ * under the three caps: the same prices, the same positions and the same caps the check reads, so an enter
+ * worth no more than `roomUsd` passes those three lines. It decides nothing. The agent uses it to cut an enter
+ * that was planned again after a swap down to what the check will let in.
+ *
+ * Undefined when anything the sums need cannot be read; the check then refuses the enter by itself.
+ */
+export function enterRoom(give: TokenAmount[], ctx: GuardContext, venueId: string, opts: GuardOptions = {}): { worthUsd: number; roomUsd: number } | undefined {
+  try {
+    const { leash } = ctx;
+    const profiles = latestProfiles(ctx.profiles);
+    const profile = profiles.get(venueId);
+    const state = latestState(ctx, venueId);
+    if (!profile || !state || give.length === 0) return undefined;
+    let worthUsd = 0;
+    for (const amount of give) {
+      const v = usdOf(amount, state, leash.network, opts.decimals);
+      if (!v.ok) return undefined;
+      worthUsd += v.usd;
+    }
+    let here = 0;
+    let total = 0;
+    let moving = 0;
+    for (const [id, p] of latestPositions(ctx.positions)) {
+      if (!Number.isFinite(p.valueUsd) || p.valueUsd < 0) return undefined;
+      total += p.valueUsd;
+      if (id === venueId) here += p.valueUsd;
+      if (profiles.get(id)?.venue.exposure !== 'steady') moving += p.valueUsd;
+    }
+    const cap = leash.maxUsdByGrade[profile.grade];
+    if (![cap, leash.maxTotalUsd, leash.maxMovingUsd].every((limit) => Number.isFinite(limit) && limit >= 0)) return undefined;
+    const rooms = [cap - here, leash.maxTotalUsd - total];
+    if (profile.venue.exposure !== 'steady') rooms.push(leash.maxMovingUsd - moving);
+    const roomUsd = Math.min(...rooms);
+    return Number.isFinite(worthUsd) && Number.isFinite(roomUsd) ? { worthUsd, roomUsd } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function latestState(ctx: GuardContext, venueId: string): VenueStateWithDecimals | undefined {

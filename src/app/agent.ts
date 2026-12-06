@@ -23,7 +23,7 @@ import { lookupWords } from '../brain/lookups.js';
 import { LOOKUPS_MAX } from '../log/schema.js';
 import { type JudgementInput, type PlacementView, venuesInPlay as venuesInPlayOf } from '../brain/prompt.js';
 import { loadActiveJudgement } from '../heir/active.js';
-import { makeGuard } from '../leash/guard.js';
+import { enterRoom, makeGuard } from '../leash/guard.js';
 import type { VenueStateWithDecimals } from '../leash/value.js';
 import { ranStepsOf, readNetworkHbarUsd, unfinishedActionLines, type BookableReceipt } from '../log/book-lines.js';
 import { consensusToIso } from '../log/time.js';
@@ -2330,7 +2330,25 @@ export class Agent {
     const offered = new Map<string, bigint>();
     for (const t of [...left, ...swapped.received]) offered.set(t.token, (offered.get(t.token) ?? 0n) + t.amount);
     const both = [...offered].map(([token, amount]) => ({ token, amount }));
-    const second = planEnter({ venue: adapter.ref, state: freshState, wallet, give: both, feeReserveTinybar, ...(plan.range ? { range: plan.range } : {}) });
+    const again = (offer: TokenAmount[]): ReturnType<typeof planEnter> =>
+      planEnter({ venue: adapter.ref, state: freshState, wallet, give: offer, feeReserveTinybar, ...(plan.range ? { range: plan.range } : {}) });
+    let second = again(both);
+    // The leash check values an enter at the prices this round read. A swap that paid more than its minimum, or
+    // a price that moved while it landed, can make what came back worth more at those prices than the room the
+    // first plan filled. The enter is then cut to that room, a millionth under so that rounding cannot put it
+    // back over, and what is cut waits in the agent's own account, where the next round counts it.
+    const fit = enterRoom(second.enter.give, ctx, call.venueId);
+    if (fit && fit.roomUsd > 0 && fit.worthUsd > fit.roomUsd) {
+      const share = BigInt(Math.floor((fit.roomUsd / fit.worthUsd) * 1_000_000)) - 1n;
+      const cut = share > 0n ? both.map((t) => ({ token: t.token, amount: (t.amount * share) / 1_000_000n })).filter((t) => t.amount > 0n) : [];
+      if (cut.length > 0) {
+        second = again(cut);
+        this.note(
+          `the enter under call #${call.seq} is cut from $${fit.worthUsd.toFixed(2)} to $${fit.roomUsd.toFixed(2)}, the most the leash lets ${call.venueId} take: ` +
+            "what the swap paid out is worth more than the plan counted on, and the rest waits in the agent's own account",
+        );
+      }
+    }
     // The swap took a transaction's time. What it bought waits in the agent's own account if the leash changed meanwhile.
     if (!(await this.leashStillStands(s, `the enter under call #${call.seq} is not sent`))) return;
     await run(second.enter);
