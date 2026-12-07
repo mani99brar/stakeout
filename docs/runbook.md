@@ -242,7 +242,11 @@ npx tsx scripts/owner-order.ts policy
 
 Cost: one log message. While the fingerprint is missing or differs from the agent's file, the agent enters
 nothing and says why in its notes; exits still run ([POLICY.md](../POLICY.md), at the top). Every edit to
-`POLICY.md` changes its fingerprint: after the agent restarts on the new file, run this again.
+`POLICY.md` changes its fingerprint. After an edit, restart the agent on the new file first, then run this
+straight after, from the same checkout the agent runs and with the same `STAKEOUT_POLICY_FILE`. Never the
+other way round: an agent still on the old text would see a fingerprint that differs from its own and enter
+nothing until it restarts. Never from another checkout either: if the file there differs by one byte
+(another commit, other line endings), its fingerprint does not match the agent's and entries stay shut.
 
 ### Step 6. Start
 
@@ -276,6 +280,12 @@ What it costs to run:
   position, the position, and the pool's own charge for a new position (about 1 HBAR). An exit: about 1.7
   HBAR (about $0.08). Collecting fees: about 1.5 HBAR. Buying a held token with HBAR: about 0.4 HBAR;
   selling it: about 2.7 HBAR with its allowance.
+- Adding to an open pool position: about 2.7 HBAR (about $0.13) where no swap is needed, measured once on
+  testnet: an allowance (about 1 HBAR), the call (about 0.7 HBAR) and the pool's own charge, the same as for
+  a new position (about 1 HBAR). With the swap that balances it first, about 5.2 HBAR, measured once on
+  testnet: the swap and its allowance (about 2.6 HBAR) and then the same three. No addition has been made
+  on mainnet, where the call for a new position used about twice the gas it used on testnet, so the call
+  may cost more there.
 - A market: about 0.3 HBAR to open and settle, plus the reward the agent puts in, which is never more
   than 0.4% of the total of the leash in force, rounded down to the cent ($2 under a $500 leash), and
   never more than `STAKEOUT_MAX_REWARD_USD` when that is set (0 there opens no market).
@@ -339,6 +349,12 @@ the transaction on HashScan. Nothing else that moved with no receipt is booked, 
 record could not be read or whose transaction failed. `resolved` covers only what that incident
 reported: if an exit sent under the hold also went through with no receipt, a second incident names it
 and needs its own `resolved`.
+
+An addition to an open pool position is an entry like any other: if it lands with its reply lost, the
+agent holds as above and its incident names the send. Read the position on the chain before you send
+`resolved`: on HashScan, whether that transaction went through, and that the account still holds the same
+position NFT and no new one.
+
 `end-market <question id> "why"` ends the challenge period of a market's answer early, on the market
 contract and as a labelled bypass on the log; the agent publishes the answer only once both agree. `state` prints
 what is in force and signs nothing (it still loads your key; `scripts/log-state.ts` reads the same with
@@ -425,10 +441,16 @@ The model decides where money goes; code only sizes and sends. Each time it is a
 the leash allows, with its steady grade, four scores, the money placed there, the room the leash leaves,
 the idle money, the fees to expect and what a move costs, and answers each venue with one word and
 reasons. RE-ENTER is how money goes in, the first entry too. Code refuses an entry under the smallest
-move, a third re-centring of one venue within a day, an entry inside the wait after a non-price LEAVE,
-and a top-up of an open pool position. With no answer from the model, nothing is entered; the plain rules
-can only take money out. With nothing placed and nothing allowed in (a policy fingerprint that is missing
-or differs, or a send in doubt), the model is not asked.
+move, more than two entries into one venue within a day, not counting its first ever (an addition to an
+open pool position is an entry), an entry inside the wait after money left for a reason other than price
+(all of it or part, by a LEAVE or a PARTIAL; the wait also runs where a PARTIAL's exit was sent or tried
+and the agent's record does not show that nothing left), and an addition to a pool position that is out of
+its range or within the allowed price move (0.5%) of its edge. Where the agent's own pool position is open
+and in its range, a RE-ENTER adds the room the leash leaves to that same position, in its range, and never
+more than the room the model was shown when it was asked; it never opens a second position. With no answer
+from the model, nothing is entered; the plain rules can only take money
+out. With nothing placed and nothing allowed in (a policy fingerprint that is missing or differs, or a
+send in doubt), the model is not asked.
 
 To see what the model looked up: the SAY line of a call ends with `[looked up: ...]` or `[looked up, in a
 try that was dropped: ...]`. The answers file has the full list, and `lookupProblem` says why a try was
@@ -490,8 +512,15 @@ Claude plan nothing is billed per call.
   dropped and the file written again; a failure to keep it does not stop a round.
 - A held token is bought only with money its trading pool takes (HBAR the book holds, or USDC); no swap
   outside the venue prepares an entry.
-- A pool position is never topped up: a second position would not be read. To add money the model
-  leaves first and re-enters.
+- A RE-ENTER where the agent's own pool position is open and in its range adds to that same position, in
+  its range; a second position is never opened. No addition is made while the price is out of the range or
+  within the allowed price move of its edge, and to move the range the model leaves first and enters
+  again. When the price gets that close to an edge or past it, or the position changes, between the swap
+  and the addition, the addition is not sent and the swapped tokens wait in the account as idle money.
+  Before the swap, code works out what the addition would place after it and sends nothing when that is
+  under the smallest move; a price moved by others, a change in the venue's fee or a leash changed while
+  the swap lands can still leave a swap with no addition. After a PARTIAL whose exit failed or whose
+  outcome is not known, the wait before the next entry runs although nothing may have left.
 - A late-call report whose publish fails is not retried, and a late exit's call that never landed is not
   published again; such an exit counts against a promise after an hour.
 - Loss stops above the lowest tier compound with no step from you: each stop drops one tier, and once its
@@ -515,6 +544,10 @@ Claude plan nothing is billed per call.
   but the model kept the money out). Nor: a hold with exits running under it, an exit ahead of a slow log
   whose receipt is lost, the booking from the chain of an exit or a collect whose receipt is lost, a
   `draft-heir` order with a direction and a real model following one, a tier request and a drop of one
-  tier, a leash with `tools`, and a draft's own host in a ghost run.
+  tier, a leash with `tools`, a draft's own host in a ghost run, and an addition to an open pool position
+  on a model's own word. The steps of an addition ran once on testnet (7 December 2026,
+  `scripts/rehearsal-top-up.ts --staged-word`): a swap, the read after it and the addition into the same
+  position, under a RE-ENTER the rehearsal scripted and labelled as such, after the model, asked twice for
+  that addition, said STAY both times. No addition has been made on mainnet.
 - The heir's record scores STAY and exits only: an entry is left out (the book after it is not kept), and
   pool fees are not counted in it (the price record holds no fee counters).

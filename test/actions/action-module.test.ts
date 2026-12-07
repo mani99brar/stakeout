@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { ActionModule, ActionRefused } from '../../src/actions/index.js';
+import { ActionModule, ActionRefused, planEnter, usdcAmount } from '../../src/actions/index.js';
+import { doneLedgerKey } from '../../src/actions/action-module.js';
+import { HBAR, SaucerV2Adapter, readWallet, type PoolActionReceipt } from '../../src/venues/index.js';
 import { VenueRefused } from '../../src/venues/ports.js';
+import { standardWorld } from '../venues/fakes.js';
 import type {
   Action,
   ActionGuard,
@@ -587,6 +590,33 @@ describe('what a call has done is kept by network, topic and call number', () =>
     expect((await refusal(module.execute(published('RE-ENTER'), enter, yes, ctx))).code).toBe('already-done');
   });
 
+  it('keeps a partial exit under the key doneLedgerKey builds, keeps it after an unknown outcome and takes it back after a refusal', async () => {
+    const done = new Set<string>();
+    const pool = new FakeAdapter(POOL);
+    const module = new ActionModule([pool], { done });
+    const partial = (seq: number, topicId = '0.0.7001'): PublishedCall => published('PARTIAL', { seq, fractionBps: 2_500 }, { topicId });
+    let writtenBeforeSend: string[] = [];
+    pool.onExecute = () => {
+      writtenBeforeSend = [...done];
+    };
+    await module.execute(partial(12, '0.0.7003'), exit(2_500), yes, ctx);
+    expect(writtenBeforeSend).toEqual([doneLedgerKey('testnet', '0.0.7003', 12, 'exit')]);
+    expect([...done]).toEqual([doneLedgerKey('testnet', '0.0.7003', 12, 'exit')]);
+
+    pool.failAfterNext = new Error('fetch failed');
+    await expect(module.execute(partial(13), exit(2_500), yes, ctx)).rejects.toThrow('fetch failed');
+    expect(done.has(doneLedgerKey('testnet', '0.0.7001', 13, 'exit'))).toBe(true);
+
+    pool.failNext = new VenueRefused('read-failed', 'the position could not be read, so nothing was sent');
+    await expect(module.execute(partial(14), exit(2_500), yes, ctx)).rejects.toBeInstanceOf(VenueRefused);
+    expect(done.has(doneLedgerKey('testnet', '0.0.7001', 14, 'exit'))).toBe(false);
+
+    // An exit ahead of a slow log is keyed under the topic it was sent to, as the same call is once it lands.
+    await module.executeLateExit(partial(15).call, { topicId: '0.0.7001' }, exit(2_500), yes, ctx);
+    expect(done.has(doneLedgerKey('testnet', '0.0.7001', 15, 'exit'))).toBe(true);
+    expect(doneLedgerKey('mainnet', '0.0.9', 3, 'enter')).toBe('mainnet:0.0.9:3:enter');
+  });
+
   it('hands back the receipt of a full exit even when writing it down fails afterwards', async () => {
     const keys = new Set<string>();
     let broken = false;
@@ -605,5 +635,139 @@ describe('what a call has done is kept by network, topic and call number', () =>
     // An enter is different: it is written down first, so a ledger that cannot write stops it before the send.
     await expect(module.execute(published('RE-ENTER', { seq: 13 }), enter, yes, ctx)).rejects.toThrow('disk full');
     expect(pool.executed.map((e) => e.action.kind)).toEqual(['exit']);
+  });
+});
+
+// ---------- with a position already open: the real SaucerSwap adapter over the stand-in chain ----------
+
+const RESERVE = 5n * 100_000_000n;
+const HBAR_OFFERED = 5n * 100_000_000n; // more than any enter here takes: the USDC side decides its size
+
+/** A venue that already holds the agent's position: one enter of $2, sent straight to the adapter. */
+async function venueWithPosition() {
+  const s = standardWorld();
+  const pool = await SaucerV2Adapter.open({ chain: s.world, poolId: s.poolId, sender: s.world.sender(s.agent), pause: async () => {}, now: () => s.world.nowSeconds * 1000 });
+  /** An enter of `dollars` of USDC and the HBAR that matches it, planned on a fresh read: with `adding`, into the open position. */
+  const planned = async (dollars: number, adding = true): Promise<Extract<Action, { kind: 'enter' }>> => {
+    const base = {
+      venue: pool.ref,
+      state: await pool.readVenue(),
+      wallet: await readWallet(s.world, s.agent.id, [s.usdc]),
+      give: [usdcAmount('testnet', dollars), { token: HBAR, amount: HBAR_OFFERED }],
+      feeReserveTinybar: RESERVE,
+    };
+    if (!adding) return planEnter(base).enter;
+    const [open] = (await pool.readPositions(s.agent.id)).filter((p) => p.open);
+    const { tokenSerial, tickLower, tickUpper, liquidity } = open!.range;
+    return planEnter({ ...base, range: { tickLower, tickUpper }, into: { tokenSerial, liquidity } }).enter;
+  };
+  await pool.execute(await planned(2, false), 1);
+  const liquidity = (): bigint[] => s.world.positionsOf(s.agent.evm).map((p) => p.liquidity);
+  const call = (word: Word, extra: Partial<Call> = {}): PublishedCall => published(word, { venueId: pool.ref.id, seq: 21, ...extra });
+  const swap = await pool.planSwap({ token: s.usdc, amount: 500_000n });
+  return { ...s, pool, planned, liquidity, call, swap, nfts: s.world.positionCount() };
+}
+
+describe('one move per call when the venue already holds a position', () => {
+  it('adds to the open position once under a RE-ENTER call: one swap, one addition, and no second of either however freshly planned', async () => {
+    const v = await venueWithPosition();
+    const module = new ActionModule([v.pool]);
+    const [before] = v.liquidity();
+    await module.execute(v.call('RE-ENTER'), v.swap, yes, ctx);
+    const addition = await v.planned(1);
+    const receipt = (await module.execute(v.call('RE-ENTER'), addition, yes, ctx)) as PoolActionReceipt;
+    expect(receipt.position?.tokenSerial).toBe(addition.into!.tokenSerial);
+    const raised = v.liquidity();
+    expect(raised).toHaveLength(1);
+    expect(raised[0]! > before!).toBe(true);
+
+    // A second addition planned on the read after the first, so the venue would take it, a second swap, and an
+    // enter that would open a new position: the call has had its enter, whichever kind it was.
+    const again = await v.planned(1);
+    expect(again.into!.liquidity).toBe(raised[0]);
+    const sent = v.world.sent.length;
+    for (const action of [again, addition, v.swap, await v.planned(1, false)]) {
+      expect((await refusal(module.execute(v.call('RE-ENTER'), action, yes, ctx))).code).toBe('already-done');
+    }
+    expect(v.world.sent).toHaveLength(sent);
+    expect(v.liquidity()).toEqual(raised);
+    expect(v.world.positionCount()).toBe(v.nfts);
+
+    // The next call adds again, into the same NFT.
+    const next = (await module.execute(v.call('RE-ENTER', { seq: 22 }), again, yes, ctx)) as PoolActionReceipt;
+    expect(next.position?.tokenSerial).toBe(addition.into!.tokenSerial);
+    expect(v.liquidity()).toHaveLength(1);
+    expect(v.liquidity()[0]! > raised[0]!).toBe(true);
+    expect(v.world.positionCount()).toBe(v.nfts);
+  });
+
+  it('refuses an addition under STAY, PARTIAL and LEAVE before the venue is touched', async () => {
+    const v = await venueWithPosition();
+    const module = new ActionModule([v.pool]);
+    const addition = await v.planned(1);
+    const sent = v.world.sent.length;
+    for (const [word, extra] of [
+      ['STAY', {}],
+      ['PARTIAL', { fractionBps: 2_500 }],
+      ['LEAVE', {}],
+      ['LEAVE', lossStop],
+    ] as [Word, Partial<Call>][]) {
+      expect((await refusal(module.execute(v.call(word, extra), addition, yes, ctx))).code).toBe('word-does-not-allow');
+    }
+    expect(v.world.sent).toHaveLength(sent);
+    expect(v.liquidity()).toEqual([addition.into!.liquidity]);
+  });
+
+  it('does not repeat an addition that went through with its reply lost; a new call is the way forward', async () => {
+    const v = await venueWithPosition();
+    let loseReply = true;
+    // The addition goes through on the chain; the reply never reaches the module.
+    const venue: VenueAdapter = {
+      ref: v.pool.ref,
+      readVenue: () => v.pool.readVenue(),
+      readPosition: (owner) => v.pool.readPosition(owner),
+      execute: async (action, callSeq) => {
+        const receipt = await v.pool.execute(action, callSeq);
+        if (!loseReply) return receipt;
+        loseReply = false;
+        throw new Error('fetch failed');
+      },
+    };
+    const module = new ActionModule([venue]);
+    const addition = await v.planned(1);
+    await expect(module.execute(v.call('RE-ENTER'), addition, yes, ctx)).rejects.toThrow('fetch failed');
+    const raised = v.liquidity();
+    expect(raised[0]! > addition.into!.liquidity).toBe(true);
+
+    const again = await v.planned(1);
+    const sent = v.world.sent.length;
+    const err = await refusal(module.execute(v.call('RE-ENTER'), again, yes, ctx));
+    expect(err.code).toBe('already-done');
+    expect(err.message).toContain('not known');
+    expect((await refusal(module.execute(v.call('RE-ENTER'), v.swap, yes, ctx))).code).toBe('already-done');
+    expect(v.world.sent).toHaveLength(sent);
+    expect(v.liquidity()).toEqual(raised); // raised once
+
+    await module.execute(v.call('RE-ENTER', { seq: 22 }), again, yes, ctx);
+    expect(v.liquidity()[0]! > raised[0]!).toBe(true);
+    expect(v.world.positionCount()).toBe(v.nfts);
+  });
+
+  it('keeps the call when the venue refuses an addition on its fresh read, before anything is sent', async () => {
+    const v = await venueWithPosition();
+    const module = new ActionModule([v.pool]);
+    const addition = await v.planned(1);
+    // Planned for a position that holds less than the one open now, as after an exit of a share since the plan.
+    const stale = { ...addition, into: { ...addition.into!, liquidity: addition.into!.liquidity - 1n } };
+    const sent = v.world.sent.length;
+    const err = await module.execute(v.call('RE-ENTER'), stale, yes, ctx).then(() => undefined, (e: unknown) => e);
+    expect(err).toBeInstanceOf(VenueRefused);
+    expect((err as VenueRefused).code).toBe('position-changed');
+    expect(v.world.sent).toHaveLength(sent);
+    expect(v.world.openAllowances()).toEqual([]);
+    // Nothing moved, so the call's one enter is still to come.
+    await module.execute(v.call('RE-ENTER'), addition, yes, ctx);
+    expect(v.liquidity()[0]! > addition.into!.liquidity).toBe(true);
+    expect((await refusal(module.execute(v.call('RE-ENTER'), await v.planned(1), yes, ctx))).code).toBe('already-done');
   });
 });

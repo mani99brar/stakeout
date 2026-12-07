@@ -225,6 +225,16 @@ export function sqrtPriceAfterMove(sqrtPriceX96: bigint, bps: number): bigint {
   return moved;
 }
 
+/**
+ * True when the price is inside a range and stays strictly inside it after moving `bps` basis points either
+ * way. A price on an edge, or within that move of one, is not: liquidity added there is all one token, or
+ * would be once the price slips, and the range rule is about to take the position out.
+ */
+export function insideWithMargin(sqrtPriceX96: bigint, tickLower: number, tickUpper: number, bps: number): boolean {
+  if (!(tickLower < tickUpper)) return false;
+  return sqrtPriceAfterMove(sqrtPriceX96, -bps) > sqrtRatioAtTick(tickLower) && sqrtPriceAfterMove(sqrtPriceX96, bps) < sqrtRatioAtTick(tickUpper);
+}
+
 /** token1 per token0 in whole-token terms, as a display number. Never used to size a transaction. */
 export function priceToken1PerToken0(sqrtPriceX96: bigint, decimals0: number, decimals1: number): number {
   const scaled = (sqrtPriceX96 * sqrtPriceX96 * 10n ** 18n) >> 192n;

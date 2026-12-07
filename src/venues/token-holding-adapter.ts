@@ -137,6 +137,8 @@ export class TokenHoldingAdapter implements VenueAdapter {
     let minOut: bigint;
     switch (action.kind) {
       case 'enter': {
+        // A held token has no position to add to: buying more is a plain enter.
+        if (action.into !== undefined) throw new VenueRefused('not-supported', 'a held token has no position to add to; an enter here only buys');
         const give = this.single(action.give, this.money, 'give');
         minOut = this.single(action.min, this.token, 'min');
         giveIndex = moneyIndex;

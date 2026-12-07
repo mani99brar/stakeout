@@ -222,10 +222,12 @@ export class Runner {
  * thing that makes a call suddenly dear on Hedera: a token-service step priced at five cents (the first
  * automatic association of a token or position NFT, or the allowance the manager sets to unwrap HBAR), which
  * alone costs about 720,000 gas. A plain swap uses about 200,000; a mint about 650,000; an exit that unwraps
- * HBAR about 1,000,000.
+ * HBAR about 1,000,000. Adding to an open position mints no NFT, so it uses less than a mint; it keeps the
+ * mint's ceiling.
  */
 export const GAS = {
   mint: 2_200_000,
+  increase: 2_200_000,
   exit: 2_000_000,
   collect: 1_800_000,
   swap: 1_300_000,

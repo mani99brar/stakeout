@@ -113,6 +113,16 @@ describe('a token held in the wallet', () => {
     expect(world.sent).toHaveLength(0);
   });
 
+  it('refuses an enter that names a position to add to, and still buys on a plain enter', async () => {
+    const { world, holding, agent, other } = await setup();
+    const buy = await holding.planEnter(1_000_000n, 100);
+    const into = { ...buy, into: { tokenSerial: 1, liquidity: 1_000n } };
+    await expect(holding.execute(into, 1)).rejects.toMatchObject({ name: 'VenueRefused', code: 'not-supported' });
+    expect(world.sent).toHaveLength(0);
+    await holding.execute(buy, 2);
+    expect(world.tokenOf(other, agent.evm) > 0n).toBe(true);
+  });
+
   it('refuses an action meant for another venue, and any action when opened read-only', async () => {
     const { world, holding, other, otherPoolId } = await setup();
     await expect(holding.execute({ kind: 'collect', venueId: 'hedera:token:ELSE' }, 1)).rejects.toMatchObject({ code: 'wrong-venue' });

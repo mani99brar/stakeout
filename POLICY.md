@@ -59,9 +59,18 @@ It cites a public record about the venue, and after an alarm it needs the cause 
 the grade back above the floor. Code lets it through only when the leash lists the venue and funds its
 grade, the security score meets the floor, it is not in exit-only mode, no market about the venue is open,
 every venue was read, the wait set in the thresholds has passed since money last left for a reason other
-than price, the venue had fewer than two entries in the last day after its first, no pool position is open
-there, the move is at least the smallest move, and the model gave a usable word for every venue it was
+than price, the venue had fewer than two entries in the last day after its first, either it holds no pool
+position there, or the one it opened and still holds is in its range and not within the allowed price move of
+its edge, the move is at least the smallest move, and the model gave a usable word for every venue it was
 shown. **(draft)**
+Where the agent already holds a pool position in its range, a RE-ENTER adds the room the leash leaves to that
+same position, in its range. It never opens a second position, and no rule adds money by itself. **(ruling)**
+An addition goes only into the position the agent opened itself and still holds, and adds up to that room:
+what the agent holds, the HBAR kept for fees and the room the model was shown when it was asked can make it
+less. It counts as an entry toward the two a day. The wait after money left for a reason other than price
+runs after part of the money left too, not only after all of it, and also where an exit was sent or tried and
+the agent's record does not show that nothing left. The venue charges for an addition as it does for a new
+position. **(draft)**
 A quick check's RE-ENTER moves no money by itself: the deep review is always asked, money goes in only where
 it says RE-ENTER, and when it gives no word nothing goes in. **(draft)**
 

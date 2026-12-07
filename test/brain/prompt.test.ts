@@ -191,6 +191,25 @@ describe('the leash in force', () => {
   });
 });
 
+describe("an addition to the agent's open pool position", () => {
+  // The answer rules are written by code, so every version renders them alike.
+  const SENTENCE =
+    "Where a pool already holds a position of the agent's in its range, RE-ENTER adds to that same position, in the same range, " +
+    'up to the room shown: weigh it on `addFeesPerDayUsd` (the fee income the addition should earn per day) against ' +
+    '`addCostUsd` (what making it costs), not on the figures for the whole position.';
+
+  it('is weighed on its own fee income against its own cost: the answer rules say so in one sentence, after the fee test', () => {
+    for (const v of [version, { ...version, promptTemplate: GENESIS.promptTemplate }]) {
+      for (const mode of ['screen', 'review'] as const) {
+        // The rendered text breaks the rules into lines; the words and their order are what is checked.
+        const flat = renderPrompt(v, mode, decisionInput()).text.replace(/\s+/g, ' ');
+        expect(flat.split(SENTENCE)).toHaveLength(2);
+        expect(flat).toContain(`pay for that within days and the grade and the records support it. ${SENTENCE} A held token earns no fees: weigh it on its grade`);
+      }
+    }
+  });
+});
+
 describe('a held token', () => {
   it('is said plainly to earn no fees, with the fee test kept for pools, in the first version and in the answer rules', () => {
     expect(GENESIS.promptTemplate).toContain('A held token earns no fees');
