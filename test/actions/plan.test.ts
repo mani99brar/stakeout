@@ -14,7 +14,7 @@ import {
 import { LIMITS } from '../../src/config.js';
 import { minOut, type PoolQuote } from '../../src/rules/sale.js';
 import type { PositionState, TokenAmount, VenueRef, VenueState } from '../../src/types.js';
-import { amountsForLiquidity, exitMinimums, mintOutcome, rangeAroundTick, sqrtRatioAtTick } from '../../src/venues/v3-math.js';
+import { amount0ForLiquidity, amount1ForLiquidity, amountsForLiquidity, exitMinimums, mintOutcome, rangeAroundTick, sqrtRatioAtTick } from '../../src/venues/v3-math.js';
 
 // Testnet ids, as in src/config.ts. The pool is USDC (token0, 6 decimals) against wrapped HBAR (token1, 8).
 const USDC = '0.0.5449';
@@ -251,6 +251,147 @@ describe('putting USDC into a two-token pool', () => {
   });
 });
 
+describe('adding to an open position in a pool', () => {
+  // The agent's own open position, off-centre: the price is 504 ticks above its lower edge and 1476 below its upper.
+  const OWN = { tickLower: 37020, tickUpper: 39000 };
+  const INTO = { tokenSerial: 7, liquidity: 327_000_000n };
+  const addition = (extra: Partial<EntryInput> = {}): EntryInput => entry({ range: OWN, into: INTO, ...extra });
+  /** The pool liquidity at which selling `amountIn` of one side, less the pool fee, moves the price from one tick to another. */
+  const liquidityMoving = (amountIn: bigint, sell: 0 | 1, fromTick: number, toTick: number): bigint => {
+    const lessFee = (amountIn * 997_000n) / 1_000_000n;
+    const unit = 10n ** 18n;
+    const [from, to] = [sqrtRatioAtTick(fromTick), sqrtRatioAtTick(toTick)];
+    const perUnit = sell === 0 ? amount0ForLiquidity(to, from, unit, true) : amount1ForLiquidity(from, to, unit, true);
+    return (lessFee * unit) / perUnit;
+  };
+
+  it("balances to the position's own range, not one around the price, and carries into and range into the enter", () => {
+    const plan = planEntry(addition());
+    expect(plan.actions.map((a) => a.kind)).toEqual(['swap', 'enter']);
+    expect(plan.range).toEqual(OWN);
+    expect(plan.enter.range).toEqual(OWN);
+    expect(plan.enter.into).toEqual(INTO);
+
+    // What is left with what the swap buys is in the ratio the position's range takes at this price, to a few
+    // millionths of a dollar of rounding.
+    const swap = plan.swap!;
+    const left = 5_000_000n - swap.give.amount;
+    const bought = spotLessFee(swap.give.amount);
+    const mint = mintOutcome(PRICE, sqrtRatioAtTick(OWN.tickLower), sqrtRatioAtTick(OWN.tickUpper), left, bought);
+    expect(left - mint.amount0 <= 5n).toBe(true);
+    expect(bought - mint.amount1 <= 200n).toBe(true);
+    expect(plan.enter.give).toEqual([{ token: USDC, amount: left }, { token: HBAR, amount: swap.min.amount }]);
+
+    // A new position's plan centres its range on the price and swaps another share for it, and names no position.
+    const fresh = planEntry(entry());
+    expect(fresh.range).not.toEqual(OWN);
+    expect(fresh.swap!.give.amount).not.toBe(swap.give.amount);
+    expect('into' in fresh.enter).toBe(false);
+  });
+
+  it('plans the enter again after the swap, and again cut to less, with into and range unchanged', () => {
+    const first = planEntry(addition());
+    const swap = first.swap!;
+    const paid = swap.min.amount;
+    const again = planEnter(
+      addition({
+        wallet: wallet(50n * ONE_HBAR + paid - 500_000n, 10_000_000n - swap.give.amount),
+        give: [{ token: USDC, amount: 5_000_000n - swap.give.amount }, { token: HBAR, amount: paid }],
+        range: first.range,
+        into: first.enter.into,
+      }),
+    );
+    expect(again.actions.map((a) => a.kind)).toEqual(['enter']);
+    expect(again.enter).toMatchObject({ range: OWN, into: INTO, give: [{ token: USDC, amount: 5_000_000n - swap.give.amount }, { token: HBAR, amount: paid }] });
+    const cut = planEnter(addition({ give: [{ token: USDC, amount: (5_000_000n - swap.give.amount) / 2n }, { token: HBAR, amount: paid / 2n }], range: again.range, into: again.enter.into }));
+    expect(cut.enter.range).toEqual(OWN);
+    expect(cut.enter.into).toEqual(INTO);
+  });
+
+  it.each([
+    ['just below the lower edge', 37019],
+    ['exactly on the lower edge', 37020],
+    ['within the allowed move of the lower edge', 37050],
+    ['within the allowed move of the upper edge', 38970],
+    ['exactly on the upper edge', 39000],
+    ['just above the upper edge', 39001],
+  ])('refuses a price %s as out-of-range, before any swap is planned', (_where, tick) => {
+    const state = poolState(tick);
+    expect(refused(() => planEntry(addition({ state })))).toBe('out-of-range');
+    expect(refused(() => planEntry(addition({ state, give: [{ token: HBAR, amount: 4n * ONE_HBAR }] })))).toBe('out-of-range');
+    expect(refused(() => planEnter(addition({ state, give: [{ token: USDC, amount: 2_000_000n }, { token: HBAR, amount: ONE_HBAR }] })))).toBe('out-of-range');
+  });
+
+  it('goes ahead with the price a little more than the allowed move inside either edge', () => {
+    for (const tick of [37080, 38940]) {
+      for (const give of [[usdcAmount('testnet', 5)], [{ token: HBAR, amount: 4n * ONE_HBAR }]]) {
+        const plan = planEntry(addition({ state: poolState(tick), give }));
+        expect(plan.enter).toMatchObject({ range: OWN, into: INTO });
+      }
+    }
+  });
+
+  it("tests the edge with the plan's own margin: a price within 50 bps of an edge is planned under a margin of 10", () => {
+    for (const tick of [37050, 38970]) {
+      expect(refused(() => planEntry(addition({ state: poolState(tick) })))).toBe('out-of-range');
+      expect(planEntry(addition({ state: poolState(tick), slippageBps: 10 })).enter).toMatchObject({ range: OWN, into: INTO });
+      expect(planEnter(addition({ state: poolState(tick), slippageBps: 10, give: [{ token: USDC, amount: 2_000_000n }, { token: HBAR, amount: ONE_HBAR }] })).enter.into).toEqual(INTO);
+    }
+  });
+
+  it('refuses a swap whose own size would carry the price toward the lower edge into the allowed move, or past it', () => {
+    // 100 ticks above the lower edge: inside with the margin to spare. Selling USDC lowers the price.
+    const tick = 37120;
+    const sold = planEntry(addition({ state: poolState(tick) })).swap!.give;
+    expect(sold.token).toBe(USDC);
+    // Where the pool's liquidity is thin enough that the swap ends 40 ticks above the edge, inside the margin of 50 bps.
+    expect(refused(() => planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(sold.amount, 0, tick, 37060) }) })))).toBe('out-of-range');
+    expect(refused(() => planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(sold.amount, 0, tick, 36900) }) })))).toBe('out-of-range');
+    // With no liquidity in range to tell, it is not taken as inside.
+    expect(refused(() => planEntry(addition({ state: poolState(tick, { liquidity: 0n }) })))).toBe('out-of-range');
+    // Where the swap ends 60 ticks above the edge, past the margin, the same swap is planned.
+    const fits = planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(sold.amount, 0, tick, 37080) }) }));
+    expect(fits.swap!.give).toEqual(sold);
+    expect(fits.enter.into).toEqual(INTO);
+  });
+
+  it('refuses a swap whose own size would carry the price toward the upper edge into the allowed move', () => {
+    // 100 ticks below the upper edge. Selling HBAR raises the price.
+    const tick = 38900;
+    const give = [{ token: HBAR, amount: 4n * ONE_HBAR }];
+    const sold = planEntry(addition({ state: poolState(tick), give })).swap!.give;
+    expect(sold.token).toBe(HBAR);
+    expect(refused(() => planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(sold.amount, 1, tick, 38960) }), give })))).toBe('out-of-range');
+    const fits = planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(sold.amount, 1, tick, 38940) }), give }));
+    expect(fits.swap!.give).toEqual(sold);
+  });
+
+  it('keeps the fee reserve when HBAR is offered, trimming the offer rather than the reserve', () => {
+    const plan = planEntry(addition({ wallet: wallet(RESERVE + 3n * ONE_HBAR, 0n), give: [{ token: HBAR, amount: 4n * ONE_HBAR }] }));
+    expect(plan.hbarLeftForFees).toBe(RESERVE);
+    expect(plan.swap!.give.token).toBe(HBAR);
+    expect(plan.swap!.give.amount + plan.enter.give.find((g) => g.token === HBAR)!.amount).toBe(3n * ONE_HBAR);
+    expect(plan.notes.join(' ')).toMatch(/stays in the account for fees/);
+    expect(plan.enter.into).toEqual(INTO);
+
+    const bought = 100_000_000n;
+    const fee = 500_000n;
+    const again = planEnter(addition({ wallet: wallet(RESERVE + bought - fee, 2_500_000n), give: [{ token: USDC, amount: 2_500_000n }, { token: HBAR, amount: bought }] }));
+    expect(again.enter.give).toEqual([{ token: USDC, amount: 2_500_000n }, { token: HBAR, amount: bought - fee }]);
+    expect(again.hbarLeftForFees).toBe(RESERVE);
+  });
+
+  it.each([
+    ['no range: an addition goes only into the position\'s own', { range: undefined }],
+    ['a position that holds no liquidity', { into: { tokenSerial: 7, liquidity: 0n } }],
+    ['a serial that is not one', { into: { tokenSerial: 0, liquidity: 1n } }],
+    ['a range off the tick spacing', { range: { tickLower: 37021, tickUpper: 39000 } }],
+  ] as [string, Partial<EntryInput>][])('refuses an addition with %s', (_what, extra) => {
+    expect(refused(() => planEntry(addition(extra)))).toBe('bad-input');
+    expect(refused(() => planEnter(addition({ give: [{ token: USDC, amount: 2_000_000n }, { token: HBAR, amount: ONE_HBAR }], ...extra })))).toBe('bad-input');
+  });
+});
+
 describe('buying a token to hold', () => {
   const holding: VenueRef = { id: 'hedera:token:SAUCE', chain: 'hedera', network: 'testnet', kind: 'token-holding', name: 'SAUCE', contract: SAUCE, tokens: [SAUCE], exposure: 'moving' };
   const holdingState: VenueState = { venueId: holding.id, at: 'now', priceUsd: { [SAUCE]: 0.048, [HBAR]: 2.346 }, tvlUsd: 9_000 };
@@ -276,6 +417,10 @@ describe('buying a token to hold', () => {
     const plan = planEntry({ ...base, wallet: wallet(RESERVE + 20_000_000n, 0n), give: [{ token: HBAR, amount: 30_000_000n }] });
     expect(plan.enter.give).toEqual([{ token: HBAR, amount: 20_000_000n }]);
     expect(plan.hbarLeftForFees).toBe(RESERVE);
+  });
+
+  it('refuses an addition: a held token is bought more of, and has no pool position to add to', () => {
+    expect(refused(() => planEntry({ ...base, give: [{ token: HBAR, amount: 30_000_000n }], into: { tokenSerial: 7, liquidity: 1n } }))).toBe('wrong-venue-kind');
   });
 
   it('cannot be planned from USDC when the token trades against HBAR: that swap would be outside the venue', () => {

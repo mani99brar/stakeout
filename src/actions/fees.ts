@@ -20,8 +20,9 @@ const usd = (hbar: number): number => hbar * MEASURED_USD_PER_HBAR;
 /** Charged fees measured on testnet, in dollars. */
 export const FEE_USD = {
   allowance: usd(1.02), // setting or taking back a token allowance
-  newPosition: usd(1.02), // the venue's own charge for a new pool position, sent with the mint
+  newPosition: usd(1.02), // the venue's own charge, sent with the call: the same for a new pool position and for an addition to one
   mint: usd(1.24), // the mint call itself: a pool entry is about 6.0 HBAR all in with its swap, allowances and the charge above
+  increase: usd(1.24), // the call that adds to an open pool position: not measured yet, so the mint's figure until it is
   poolLeave: usd(1.7),
   collect: usd(1.5),
   swapPayingHbar: usd(0.4), // HBAR in, a token out: a token buy
@@ -77,7 +78,8 @@ function swapSteps(give: TokenAmount, takes: TokenAmount): FeeStep[] {
 
 /**
  * The transactions one action sends, in order, with what each may cost. `kind` is the venue's kind. A pool
- * entry is always a new position (a pool position is never topped up), so it carries the venue's charge.
+ * entry opens a new position, or with `into` adds to the open one; the venue charges the same for both, so
+ * both carry its charge. Only the call itself differs: its name, its gas limit and its network fee.
  */
 export function feeStepsOf(action: Action, kind: 'pool' | 'token'): FeeStep[] {
   switch (action.kind) {
@@ -96,9 +98,12 @@ export function feeStepsOf(action: Action, kind: 'pool' | 'token'): FeeStep[] {
         return swapSteps(give, { token: 'the held token', amount: 0n });
       }
       const tokens = action.give.filter((t) => t.token !== HBAR && t.amount > 0n);
+      const call = action.into
+        ? contract('adding to the position', FEE_USD.increase, GAS.increase, hbarIn(action.give))
+        : contract('the position', FEE_USD.mint, GAS.mint, hbarIn(action.give));
       return [
         ...tokens.map(() => allowance('an allowance for the position')),
-        { ...contract('the position', FEE_USD.mint, GAS.mint, hbarIn(action.give)), venueUsd: FEE_USD.newPosition },
+        { ...call, venueUsd: FEE_USD.newPosition },
         // Only when the position took less than was allowed, or the call failed.
         ...tokens.map(() => ({ ...allowance('taking back an unused allowance'), onlyIfFails: true, afterSuccessToo: true })),
       ];
@@ -161,6 +166,22 @@ export function roundTripUsd(kind: 'pool' | 'token', paysWithHbar: boolean): num
   // A swap to balance the two sides with its allowance, an allowance for the position, the position and
   // leaving: about 6.6 HBAR of network fees as measured, plus the venue's charge for the new position.
   return FEE_USD.allowance + FEE_USD.swapIntoHbar + FEE_USD.allowance + FEE_USD.mint + FEE_USD.poolLeave + FEE_USD.newPosition;
+}
+
+/**
+ * What an addition to an open pool position costs on its own, in dollars. When part of it is swapped first:
+ * that swap with its allowance, counted as roundTripUsd counts it (a token in, HBAR out), and the pool's own
+ * fee on the part swapped. Then an allowance for the position, the call that adds, and the venue's charge for
+ * it. No leaving: the position is left once whatever it holds, so an addition adds no exit.
+ *
+ * `swappedUsd` is the dollar value of what the balancing swap sells, not the whole addition; with nothing
+ * swapped there are no swap steps. `feePips` is the pool's fee, taken as 0.3% when it was not read.
+ */
+export function additionCostUsd(swappedUsd: number, feePips?: number): number {
+  const swapped = Number.isFinite(swappedUsd) && swappedUsd > 0 ? swappedUsd : 0;
+  const fee = typeof feePips === 'number' && feePips > 0 ? feePips / 1_000_000 : 0.003;
+  const swap = swapped > 0 ? FEE_USD.allowance + FEE_USD.swapIntoHbar + swapped * fee : 0;
+  return swap + FEE_USD.allowance + FEE_USD.increase + FEE_USD.newPosition;
 }
 
 /** Tinybars as HBAR with two decimals, for notes. */
