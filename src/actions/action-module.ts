@@ -54,6 +54,14 @@ export interface DoneLedger {
   delete?(key: string): unknown;
 }
 
+/**
+ * The key under which the done ledger keeps one kind of action of one call: the network of the venue's adapter,
+ * the topic the call was sent to, the call's number and the action's kind.
+ */
+export function doneLedgerKey(network: VenueRef['network'], topicId: string, callSeq: number, kind: Action['kind']): string {
+  return `${network}:${topicId}:${callSeq}:${kind}`;
+}
+
 export interface ActionModuleOptions {
   /** Where the record of calls already acted on is kept. In memory by default, so it is lost on a restart. */
   done?: DoneLedger;
@@ -226,7 +234,7 @@ export class ActionModule {
 
     // 4. One call, one move. The loss stop sells in slices, so its swaps may repeat; nothing else may.
     // An entry gets one swap, and none once its enter has gone out: after that there is nothing left to prepare.
-    const keyOf = (kind: Action['kind']): string => `${adapter.ref.network}:${topicId}:${call.seq}:${kind}`;
+    const keyOf = (kind: Action['kind']): string => doneLedgerKey(adapter.ref.network, topicId, call.seq, kind);
     const doneKey = keyOf(action.kind);
     const entrySwap = action.kind === 'swap' && call.word === 'RE-ENTER';
     const spent = action.kind === 'swap' ? entrySwap && (this.done.has(doneKey) || this.done.has(keyOf('enter'))) : this.done.has(doneKey);

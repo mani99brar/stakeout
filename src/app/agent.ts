@@ -13,10 +13,10 @@
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { LIMITS, NETWORKS, type Feature } from '../config.js';
-import { ActionModule, ActionRefused } from '../actions/action-module.js';
+import { ActionModule, ActionRefused, doneLedgerKey } from '../actions/action-module.js';
 import { FileDoneLedger } from '../actions/done-ledger.js';
 import { additionCostUsd, callSteps, hbarNeeded, hbarSpent, hbarText, leaveSteps, roundTripUsd, usdToTinybar, type FeeStep } from '../actions/fees.js';
-import { PlanRefused, planEnter, planEntry, planExit, planFullExit, planStopSales, usdcAmount } from '../actions/plan.js';
+import { PlanRefused, planEnter, planEntry, planExit, planFullExit, planStopSales, swapLeavesPrice, usdcAmount } from '../actions/plan.js';
 import { allocate, type Allocation } from '../allocator/allocate.js';
 import { brainFromVersion, type BrainDecision, type BrainTrace } from '../brain/claude-brain.js';
 import { lookupWords } from '../brain/lookups.js';
@@ -59,7 +59,7 @@ import type {
 import { tickInRange } from '../score/clmath.js';
 import { SaucerV2Adapter } from '../venues/saucer-v2-adapter.js';
 import { TokenHoldingAdapter } from '../venues/token-holding-adapter.js';
-import { insideWithMargin } from '../venues/v3-math.js';
+import { amountsForLiquidity, insideWithMargin, mintOutcome, sqrtRatioAtTick, tickAtSqrtRatio } from '../venues/v3-math.js';
 import type { PoolQuote } from '../rules/sale.js';
 import { TxFailed, VenueRefused } from '../venues/ports.js';
 import { allWatchers, nextWindow, runWatchers, SeenSignals, type ActivityMemory, type OwnMove, type PoolLookMemory, type PriceMemory, type SupplyMemory, type WatchTarget } from '../watch/index.js';
@@ -1054,7 +1054,7 @@ export class Agent {
    * is on the log (see settled). A process that dies in between finds the mark at its next start and learns
    * the send's fate from the mirror node before it sends that action again (see checkUnsettled).
    */
-  private async send(published: PublishedCall, action: Action, module: ActionModule, ctx: ReturnType<Agent['guardCtx']>): Promise<{ mark: SendMark | null; receipt: ActionReceipt }> {
+  private async send(s: Situation, published: PublishedCall, action: Action, module: ActionModule, ctx: ReturnType<Agent['guardCtx']>): Promise<{ mark: SendMark | null; receipt: ActionReceipt }> {
     const mark = this.markSend(published.call, action);
     try {
       const sending = module.execute(published, action, this.guard, ctx);
@@ -1063,8 +1063,25 @@ export class Agent {
     } catch (err) {
       if (outcomeKnown(err)) this.settled(mark);
       else this.keepTxId(mark, err);
+      this.neverRan(s, published.call, published.ref.topicId, action, err);
       throw err;
     }
+  }
+
+  /**
+   * A partial exit the network refused at its precheck never ran. The action module wrote its key in the done
+   * ledger before the send and takes a key back only on the adapter's own refusal; it is taken back here, as the
+   * ledger allows for a send that provably did not happen, so that the wait after money left does not read it as
+   * an exit that may have gone through (see exitedUnder). `topicId`: the topic the module was given for the call.
+   */
+  private neverRan(s: Situation, call: Call, topicId: string, action: Action, err: unknown): void {
+    if (action.kind !== 'exit' || action.fractionBps === FULL || !(err instanceof TxFailed) || !err.refusedAtPrecheck) return;
+    this.done?.delete(doneLedgerKey(this.networkOf(s, call.venueId), topicId, call.seq, 'exit'));
+  }
+
+  /** The network the action module keys a venue's calls under: that of the venue's adapter. */
+  private networkOf(s: Situation, venueId: string): VenueRef['network'] {
+    return (s.adapters.find((a) => a.ref.id === venueId)?.ref ?? s.refs.find((r) => r.id === venueId))?.network ?? this.parts.network;
   }
 
   /**
@@ -1381,7 +1398,7 @@ export class Agent {
   private async runAction(s: Situation, published: PublishedCall, action: Action): Promise<ActionReceipt | null> {
     if (this.doubtRefusal(s, action, published.call.seq)) return null;
     try {
-      const { mark, receipt } = await this.send(published, action, this.moduleNow(s), this.guardCtx(s));
+      const { mark, receipt } = await this.send(s, published, action, this.moduleNow(s), this.guardCtx(s));
       await this.afterMove(s, receipt, true, published.call);
       this.settled(mark);
       return receipt;
@@ -1401,7 +1418,7 @@ export class Agent {
 
   /**
    * What the model's attention follows, in two grains. The coarse print changes when something it must
-   * weigh changes: the leash, a steady grade, a position opened or closed, room appearing or going, code
+   * weigh changes: the leash, a steady grade, a position opened or closed, room appearing or going, entryBlock
    * starting or ceasing to let an entry through, the idle money by steps of the smallest move, or a question
    * opened. The fine print also follows the scores and
    * the money placed, by steps.
@@ -1410,7 +1427,9 @@ export class Agent {
     const step = Math.max(this.parts.tune.minMoveUsd, 0.01);
     const coarse = allocation.targets.map((t) => {
       const room = this.roomUsd(s, t.venueId) >= this.parts.tune.minMoveUsd ? 'room' : t.changeUsd <= -this.parts.tune.minMoveUsd ? 'over' : 'in line';
-      // Whether code would let an entry through: a wait that ends or a read that is whole again is news.
+      // Whether entryBlock would let an entry through: a wait that ends or a read that is whole again is news. It
+      // follows entryBlock only: a refusal of an addition's plan by the planner (additionBlock) appearing or
+      // clearing is seen the next time the model is asked.
       const door = this.entryBlock(s, t.venueId) === null ? 'may-enter' : 'shut';
       return `${t.venueId}:${t.grade}:${room}:${s.positions.find((p) => p.venueId === t.venueId)?.open ? 'open' : 'closed'}:${door}`;
     });
@@ -1457,7 +1476,7 @@ export class Agent {
       const apr = profile.estimates?.feeAprPct;
       const base = placedUsd > 0 ? placedUsd : roomUsd;
       const feesPerDayUsd = typeof apr === 'number' && Number.isFinite(apr) && apr > 0 ? (base * apr) / 100 / 365 : 0;
-      const blocked = this.entryBlock(s, venueId);
+      const blocked = this.entryBlock(s, venueId) ?? this.additionBlock(s, venueId);
       // An open pool position in its range, with room and nothing in the way: an entry adds to it, and the model
       // weighs that addition on its own figures, beside those for the whole position.
       const held = blocked === null && profile.venue.kind === 'saucerswap-v2-pool' ? openPool(s, venueId) : undefined;
@@ -1485,25 +1504,32 @@ export class Agent {
    * What an addition to an open pool position would earn and cost, from this round's read. It is sized on what
    * code would really place (the amount entryBlock holds against the smallest move), not on the bare room. Fees:
    * the position's own fee income per day, scaled by that amount over what is placed, since the addition goes
-   * into the same range. Cost: the addition alone (src/actions/fees.ts additionCostUsd), with the part the
-   * balancing swap would sell taken from the plan itself; where no plan can be made on this read, half of the
-   * amount, as a new entry is costed.
+   * into the same range. Cost: the addition alone, from its own plan: what each step it sends is charged (the
+   * swap's own steps differ as it pays HBAR or a token), the venue's charge on the call that adds, and the pool's
+   * fee on what the balancing swap sells. Its steps are counted as moveCostUsd counts a whole move's (see
+   * chargedUsd), so the two figures the model weighs side by side are counted alike. Where no plan can be made
+   * on this read, the fixed shape of src/actions/fees.ts additionCostUsd, with half of the amount swapped, as a
+   * new entry is costed. An addition the planner refuses is not shown with figures at all: additionBlock shows
+   * the refusal as the block.
    */
   private additionFigures(s: Situation, venueId: string, held: PoolPositionState, feesPerDayUsd: number, placedUsd: number): { feesPerDayUsd: number; costUsd: number } {
     const give = this.entryGive(s, venueId);
     const addUsd = this.giveUsd(s, give);
+    const addFeesPerDayUsd = placedUsd > 0 ? (feesPerDayUsd * addUsd) / placedUsd : 0;
     const state = s.states.find((v) => v.venueId === venueId);
     const adapter = s.adapters.find((a) => a.ref.id === venueId);
-    let swappedUsd = addUsd / 2;
     if (state && adapter && give.length > 0) {
       try {
         const plan = planEntry({ venue: adapter.ref, state, wallet: s.wallet, give, feeReserveTinybar: this.parts.tune.feeReserveTinybar, ...additionTo(held) });
-        swappedUsd = plan.swap ? this.giveUsd(s, [plan.swap.give]) : 0;
+        const swappedUsd = plan.swap ? this.giveUsd(s, [plan.swap.give]) : 0;
+        const feePips = state.pool?.feePips;
+        const fee = typeof feePips === 'number' && feePips > 0 ? feePips / 1_000_000 : 0.003;
+        return { feesPerDayUsd: addFeesPerDayUsd, costUsd: chargedUsd(this.callSteps(s, plan.actions)) + swappedUsd * fee };
       } catch {
-        // No plan on this read: the estimate above stands.
+        // No plan on this read: the estimate below stands.
       }
     }
-    return { feesPerDayUsd: placedUsd > 0 ? (feesPerDayUsd * addUsd) / placedUsd : 0, costUsd: additionCostUsd(swappedUsd, state?.pool?.feePips) };
+    return { feesPerDayUsd: addFeesPerDayUsd, costUsd: additionCostUsd(addUsd / 2, state?.pool?.feePips) };
   }
 
   /**
@@ -1534,12 +1560,22 @@ export class Agent {
     const now = Date.parse(s.at);
     // The policy's wait: no going back in sooner than the thresholds say after money left on a reason that
     // was not price (an alarm, the leash, the owner, the model's view of where money is better), whether all of
-    // it left or a part, and whether or not a position is still open there.
+    // it left or a part, and whether or not a position is still open there. A LEAVE and a security PARTIAL start
+    // it as said; any other PARTIAL only where part of the money left under it or may have (see exitedUnder),
+    // since one said for a venue with nothing placed, or whose exit was refused before it was sent, took nothing out.
     // The latest such exit is found past any price exit said after it: a price LEAVE never ends an alarm's wait.
-    const left = [...this.record.calls].reverse().find((c) => c.call.venueId === venueId && c.call.kind !== 'price' && (c.call.word === 'LEAVE' || c.call.word === 'PARTIAL'));
+    const startsWait = (c: PublishedCall): 'left' | 'maybe' | null => {
+      if (c.call.venueId !== venueId || c.call.kind === 'price') return null;
+      if (c.call.word === 'LEAVE' || (c.call.word === 'PARTIAL' && c.call.kind === 'security')) return 'left';
+      return c.call.word === 'PARTIAL' ? this.exitedUnder(s, c) : null;
+    };
+    const left = [...this.record.calls].reverse().find((c) => startsWait(c) !== null);
     const waitMs = s.thresholds.reenterAfterHours * 3_600_000;
     if (left && now - Date.parse(left.ref.consensusAt) < waitMs) {
-      return `call #${left.call.seq} took money out ${left.call.kind === 'security' ? 'on a security reason' : 'on a ' + left.call.kind + ' reason'} less than ${s.thresholds.reenterAfterHours} hours ago`;
+      const reason = left.call.kind === 'security' ? 'on a security reason' : 'on a ' + left.call.kind + ' reason';
+      const since = `less than ${s.thresholds.reenterAfterHours} hours ago`;
+      if (startsWait(left) === 'maybe') return `call #${left.call.seq} sent or tried an exit ${reason} ${since}, and the agent's record does not show that nothing left`;
+      return `call #${left.call.seq} took money out ${reason} ${since}`;
     }
     // Moving costs money: at most LIMITS.maxRecentresPerDay entries a day after the first ever.
     // An entry counts once its enter went through; a swap whose enter failed placed nothing. An addition to an
@@ -1560,6 +1596,52 @@ export class Agent {
     const after = this.afterEntryShort(s, venueId, steps);
     if (after > 0n) return `after the entry the account would be ${hbarText(after)} HBAR short of what leaving every placement and selling every holding costs`;
     return null;
+  }
+
+  /**
+   * Why the planner refuses an addition to the agent's own open pool position on this read, or null. It plans the
+   * addition as add() plans it, on the round's read: a refusal of that plan by the planner is shown to the model as
+   * the entry's block, and no RE-ENTER is said for it. Nothing else of add() is foreseen here: the weighing of what
+   * the addition would place against the smallest move is made when the addition is carried out, before the swap
+   * and after the call is said, and nothing is sent then either. Where there is no such position, or nothing to
+   * give, it says nothing: entryBlock speaks to those.
+   */
+  private additionBlock(s: Situation, venueId: string): string | null {
+    const held = openPool(s, venueId);
+    const state = s.states.find((v) => v.venueId === venueId);
+    const adapter = s.adapters.find((a) => a.ref.id === venueId);
+    if (!held || !state || !(adapter instanceof SaucerV2Adapter)) return null;
+    const give = this.entryGive(s, venueId);
+    if (give.length === 0) return null;
+    try {
+      planEntry({ venue: adapter.ref, state, wallet: s.wallet, give, feeReserveTinybar: this.parts.tune.feeReserveTinybar, ...additionTo(held) });
+      return null;
+    } catch (err) {
+      return `an addition could not be planned on this read (${err instanceof Error ? err.message : String(err)})`;
+    }
+  }
+
+  /**
+   * Whether money left under a call's exit, for the wait after money left (see entryBlock).
+   * 'left': the exit's receipt is on the log, or the agent keeps the exit among its exits under the call's number:
+   * from when its receipt came back, before it is published (rememberExit), or once it was booked from the chain's
+   * record of its own transaction (bookFromChain).
+   * 'maybe': neither, but the done ledger still holds the call's exit. The action module writes that key before a
+   * partial exit is sent and takes it back only when the adapter's error proves nothing moved, and the ledger is
+   * a file, so this holds after a restart too: for an exit that landed with its reply lost, with or without a
+   * transaction id on its mark, booked from the chain or not, and before or after the owner marks a hold resolved.
+   * It also holds for an exit that timed out and never landed, for one whose transaction failed on the chain, and
+   * for one that failed on a read before anything was sent (an error that is not the venue's refusal): the wait
+   * then runs although nothing left, which errs on the side of not going back in.
+   * null: no partial exit was tried under the call, or the venue refused it, or the network at its precheck.
+   */
+  private exitedUnder(s: Situation, c: PublishedCall): 'left' | 'maybe' | null {
+    const seq = c.call.seq;
+    if (this.record.receipts.some((r) => r.callSeq === seq && r.action === 'exit')) return 'left';
+    if (this.state.exits.some((e) => e.seq === seq) || (this.state.tierExits ?? []).some((e) => e.seq === seq)) return 'left';
+    // The key as the action module builds it for this call: the network of the venue's adapter and the topic the
+    // call went to (a late exit is keyed under the calls topic, where its call lands).
+    return this.done?.has(doneLedgerKey(this.networkOf(s, c.call.venueId), c.ref.topicId, seq, 'exit')) ? 'maybe' : null;
   }
 
   private async judge(s: Situation, allocation: Allocation): Promise<void> {
@@ -1703,7 +1785,7 @@ export class Agent {
     }
     for (const d of entries) {
       if (d.decidedBy.by !== 'model') continue; // only the model's own judgement puts money in
-      const blocked = this.entryBlock(s, d.venueId);
+      const blocked = this.entryBlock(s, d.venueId) ?? this.additionBlock(s, d.venueId);
       if (blocked) {
         this.note(`the model said RE-ENTER for ${d.venueId}, but ${blocked}; nothing moves`);
         continue;
@@ -1783,11 +1865,13 @@ export class Agent {
     s.bookHbar = this.ownHbar(s.wallet);
   }
 
-  /** The book's HBAR: what came out of positions, never more than the account holds above its fee money. */
-  private ownHbar(wallet: TokenAmount[]): bigint {
+  /**
+   * The book's HBAR: what came out of positions, never more than the account holds above its fee money. `mine`:
+   * the book's HBAR to count, where it is not the one kept (see afterSwapWorthUsd).
+   */
+  private ownHbar(wallet: TokenAmount[], mine = BigInt(this.state.bookHbarTinybar)): bigint {
     const held = wallet.find((w) => w.token === NATIVE)?.amount ?? 0n;
     const spare = held > this.parts.tune.feeReserveTinybar ? held - this.parts.tune.feeReserveTinybar : 0n;
-    const mine = BigInt(this.state.bookHbarTinybar);
     return mine < spare ? mine : spare;
   }
 
@@ -2202,9 +2286,10 @@ export class Agent {
    * What an entry into a venue places: the allocator's gap, paid from idle USDC first and then from the book's
    * own HBAR. HBAR it would place is cut so that, after the entry and its fees, the account can still pay to
    * leave every placement. `venueFeeTinybar`: the venue's fee as it asks now, where it is known (see withVenueFee).
+   * `capUsd`: a room it places no more than, beside the room on this situation (see add).
    */
-  private entryGive(s: Situation, venueId: string, venueFeeTinybar = 0n): TokenAmount[] {
-    const give = this.gapGive(s, venueId);
+  private entryGive(s: Situation, venueId: string, venueFeeTinybar = 0n, capUsd = Infinity): TokenAmount[] {
+    const give = this.gapGive(s, venueId, capUsd);
     const hbar = give.find((g) => g.token === NATIVE);
     if (!hbar) return give;
     const short = this.afterEntryShort(s, venueId, this.withVenueFee(s, this.entrySteps(s, venueId, give), venueFeeTinybar));
@@ -2213,10 +2298,10 @@ export class Agent {
     return hbar.amount > short ? [...others, { token: NATIVE, amount: hbar.amount - short }] : others;
   }
 
-  /** The allocator's gap for a venue, paid from idle USDC first and then from the book's own HBAR. */
-  private gapGive(s: Situation, venueId: string): TokenAmount[] {
+  /** The allocator's gap for a venue, no more than `capUsd`, paid from idle USDC first and then from the book's own HBAR. */
+  private gapGive(s: Situation, venueId: string, capUsd = Infinity): TokenAmount[] {
     const ref = s.refs.find((r) => r.id === venueId);
-    const gap = this.roomUsd(s, venueId);
+    const gap = Math.min(this.roomUsd(s, venueId), capUsd);
     if (!ref || !(gap > 0)) return [];
     const { usdc, whbar } = NETWORKS[this.parts.network].tokens;
     const give: TokenAmount[] = [];
@@ -2273,7 +2358,7 @@ export class Agent {
       }
       if (this.doubtRefusal(s, action, call.seq)) return null;
       try {
-        const { mark, receipt } = await this.send(published, action, module, over ?? ctx);
+        const { mark, receipt } = await this.send(s, published, action, module, over ?? ctx);
         receipts.push(receipt);
         await this.afterMove(s, receipt, true, call);
         this.settled(mark);
@@ -2333,6 +2418,7 @@ export class Agent {
         } catch (err) {
           if (outcomeKnown(err)) this.settled(mark);
           else this.keepTxId(mark, err);
+          this.neverRan(s, call, this.parts.log!.topics.calls, action, err);
           throw err;
         }
         receipts.push(receipt);
@@ -2423,18 +2509,26 @@ export class Agent {
 
   /**
    * RE-ENTER where the agent's own pool position is open: the room the leash leaves goes into that same position,
-   * in its range, and no second position is opened. In order:
+   * in its range, and no second position is opened. It never places more than the room the model was shown for
+   * the venue, nor more than the room on any read made since. In order:
    *   - the pool, the position and the wallet are read again, and the entry is checked and planned on that read,
    *     not on the round's: the model's review takes minutes. The plan names the position (`into`: its serial
    *     and the liquidity read now) and its range; both are fixed here and carried unchanged to the send;
    *   - the venue checks the planned addition on its own fresh read, and the live fee it gives counts in the HBAR
-   *     checks: when it refuses, nothing at all is sent;
+   *     checks before the swap: when it refuses, nothing at all is sent;
+   *   - where a swap is needed, what the planned addition would place with the swap paying out its minimum is
+   *     worth the smallest move at least, or nothing at all is sent;
    *   - the balancing swap, when one is needed;
    *   - the position and the pool are read again: nothing more is sent unless the position named is still the
    *     one open, holding what the plan saw, with the price inside its range and not at its edge;
-   *   - the addition is planned again from what came back, cut to the room the leash leaves with the position
-   *     valued at the prices read now, and its HBAR checked again on the wallet now: the HBAR side is cut, or
-   *     nothing is sent, rather than touching the HBAR kept for fees and for leaving;
+   *   - the addition is planned again from what came back and cut to the least of the room the leash leaves and
+   *     the agent's own room, with the position valued at the prices read now, and the room the model was shown;
+   *   - after a swap the venue checks the addition again on its own fresh read, and the fee it gives then is the
+   *     one the HBAR checks count: when it refuses, nothing more is sent;
+   *   - its HBAR is checked again on the wallet now: the HBAR side is cut, or nothing more is sent, rather than
+   *     touching the HBAR kept for fees and for leaving;
+   *   - what the addition would place at the price read now is worth the smallest move at least, to the cent, or
+   *     nothing more is sent;
    *   - the leash is read again, and the addition is sent, checked against the leash on the read made now.
    * The same reads and checks run before the one send when no swap is needed. What a swap bought and is not
    * added waits in the agent's own account, where the next round counts it.
@@ -2444,6 +2538,10 @@ export class Agent {
     const venueId = call.venueId;
     const feeReserveTinybar = this.parts.tune.feeReserveTinybar;
     const stop = (why: string): void => this.note(`nothing is added to ${venueId} under call #${call.seq}: ${why}; nothing is sent`);
+    // The room the model was shown for this venue. Its placements[].roomUsd is roomUsd on this same situation, the
+    // round's, and since then only an entry made before this one in the round has lowered it. The addition places
+    // no more than that, whatever room the reads made now leave.
+    const shownRoom = this.roomUsd(s, venueId);
 
     const first = await this.readAgain(s, adapter);
     if (typeof first === 'string') return stop(first);
@@ -2471,12 +2569,17 @@ export class Agent {
         return `the venue refuses it (${err instanceof Error ? err.message : String(err)})`;
       }
     };
-    let give = this.entryGive(first.s, venueId);
+    let give = this.entryGive(first.s, venueId, 0n, shownRoom);
+    // entryBlock measured what goes in against the smallest move on this read; within the room shown it can be less.
+    const giveWorth = this.giveUsd(first.s, give);
+    if (giveWorth < this.parts.tune.minMoveUsd) {
+      return stop(`within the room it was shown ($${shownRoom.toFixed(2)}), what the agent holds to pay for it ($${giveWorth.toFixed(2)}) is less than the smallest move ($${this.parts.tune.minMoveUsd})`);
+    }
     let ready = await planned(give);
     if (typeof ready === 'string') return stop(ready);
     // The HBAR it places was cut to leave leaving paid for at the venue's usual charge. Where the venue asks more
     // now, the HBAR is cut by that much more and the addition planned and checked again.
-    const fitted = this.entryGive(first.s, venueId, ready.venueFee);
+    const fitted = this.entryGive(first.s, venueId, ready.venueFee, shownRoom);
     if (fitted.length !== give.length || fitted.some((g, i) => g.token !== give[i]!.token || g.amount !== give[i]!.amount)) {
       give = fitted;
       const worth = this.giveUsd(first.s, give);
@@ -2487,6 +2590,18 @@ export class Agent {
       if (typeof ready === 'string') return stop(ready);
     }
     const { plan, venueFee } = ready;
+    // The swap is paid for out of what goes in: its pool fee, and up to the allowed move on what it pays out. The
+    // plan's enter is sized on the swap paying out its minimum at the price read now, so what the position would
+    // take of it is the least the addition places after the swap while the price holds. Under the smallest move,
+    // no swap is sent for it.
+    if (plan.swap) {
+      const planning = this.additionWorthUsd(first.state, plan.enter, ctx);
+      if (planning < this.parts.tune.minMoveUsd) {
+        return stop(
+          `with the swap that balances it paying out its minimum, what it would place at the price read now is worth $${centsDown(planning)}, less than the smallest move ($${this.parts.tune.minMoveUsd})`,
+        );
+      }
+    }
     for (const n of plan.notes) this.note(n);
     // Every step is paid for before the first is sent, the venue's fee as it asks now, and leaving afterwards stays paid for.
     const steps = this.withVenueFee(first.s, this.callSteps(first.s, plan.actions), venueFee);
@@ -2495,6 +2610,22 @@ export class Agent {
     const after = this.afterEntryShort(first.s, venueId, steps);
     if (after > 0n) {
       return this.note(`the addition under call #${call.seq} is not started: after it the account would be ${hbarText(after)} HBAR short of what leaving every placement and selling every holding costs; nothing is sent`);
+    }
+    // The plan's enter offers all the swap pays out, at the price read now. After the swap the addition is planned
+    // again from the account and the pool as they are then: only the HBAR held above the fee reserve goes in, the
+    // swap has moved the price, and the rooms are measured with the position valued at that price. All of it is
+    // worked out here first; under the smallest move, or where nothing could be planned, no swap is sent.
+    if (plan.swap) {
+      const whySwap = 'with the swap that balances it paying out its minimum at the price it is estimated to leave, and only the HBAR held above the fee reserve after it going in';
+      const afterSwap = this.afterSwapWorthUsd(first, plan, adapter, shownRoom);
+      const at = 'with the position valued at that price';
+      if (typeof afterSwap === 'string') return stop(`${whySwap}, it could not be planned (${afterSwap})`);
+      if (typeof afterSwap !== 'number') {
+        return stop(`${whySwap}, the room left there ${at} is $${afterSwap.roomUsd.toFixed(2)}, less than the smallest move ($${this.parts.tune.minMoveUsd})`);
+      }
+      if (round2(afterSwap) < this.parts.tune.minMoveUsd) {
+        return stop(`${whySwap}, what it would place within the room left there ${at} is worth $${round2(afterSwap).toFixed(2)}, less than the smallest move ($${this.parts.tune.minMoveUsd})`);
+      }
     }
 
     // What the addition is planned from: what was offered, with what the swap sold out of it and what it paid out
@@ -2540,17 +2671,27 @@ export class Agent {
     };
     let addition = replan(offer);
     if (!addition) return;
+    // What is offered from here on is what that plan offers: it trims the HBAR side to what is held above the fee
+    // reserve. A cut below is of the amounts that were valued, so what is planned again is worth no more than the room.
+    offer = addition.enter.give;
 
     // The caps hold at the prices when the money moves: the position is valued as read now, and the addition is
     // cut to the room that leaves, a millionth under so that rounding cannot put it back over.
-    // The room is the lesser of the leash's lines (as its check will count them) and the agent's own room, which
-    // also holds the other entries of this round and the money the book holds.
+    // The room is the least of the leash's lines (as its check will count them), the agent's own room, which
+    // also holds the other entries of this round and the money the book holds, and the room the model was shown.
     const ctxNow = this.guardCtx(now.s);
     const fit = enterRoom(addition.enter.give, ctxNow, venueId);
     const ownRoom = this.roomUsd(now.s, venueId);
-    const room = fit ? Math.min(fit.roomUsd, ownRoom) : 0;
+    const room = fit ? Math.min(fit.roomUsd, ownRoom, shownRoom) : 0;
     if (!fit || room < this.parts.tune.minMoveUsd) {
-      return held(`with the position valued at the prices read now, the leash leaves $${Math.max(0, room).toFixed(2)} of room there, less than the smallest move ($${this.parts.tune.minMoveUsd})`);
+      // The note names the line that binds, as the cut below does.
+      const leaves =
+        !fit || fit.roomUsd < Math.min(ownRoom, shownRoom) + 0.01
+          ? `with the position valued at the prices read now, the leash leaves $${Math.max(0, room).toFixed(2)} of room there`
+          : shownRoom < ownRoom
+            ? `the room the model was shown there is $${Math.max(0, room).toFixed(2)}`
+            : `with the position valued at the prices read now, the book leaves $${Math.max(0, room).toFixed(2)} of room there`;
+      return held(`${leaves}, less than the smallest move ($${this.parts.tune.minMoveUsd})`);
     }
     if (fit.worthUsd > room) {
       const share = BigInt(Math.floor((room / fit.worthUsd) * 1_000_000)) - 1n;
@@ -2562,16 +2703,33 @@ export class Agent {
       offer = cut;
       // A cut of less than a cent is the room's rounding, not news.
       if (fit.worthUsd - room >= 0.01) {
-        // The agent's own room is floored to the cent; within a cent of it, the leash is what binds.
-        const bound = fit.roomUsd < ownRoom + 0.01 ? `the most the leash lets ${venueId} take` : `the room the book leaves for ${venueId}`;
-        this.note(`the addition under call #${call.seq} is cut from $${fit.worthUsd.toFixed(2)} to $${room.toFixed(2)}, ${bound} with its position valued at the prices read now; the rest waits in the agent's own account`);
+        // The agent's own rooms are floored to the cent; within a cent of them, the leash is what binds.
+        const bound =
+          fit.roomUsd < Math.min(ownRoom, shownRoom) + 0.01
+            ? `the most the leash lets ${venueId} take with its position valued at the prices read now`
+            : shownRoom < ownRoom
+              ? `the room the model was shown for ${venueId}`
+              : `the room the book leaves for ${venueId} with its position valued at the prices read now`;
+        this.note(`the addition under call #${call.seq} is cut from $${fit.worthUsd.toFixed(2)} to $${room.toFixed(2)}, ${bound}; the rest waits in the agent's own account`);
       }
     }
 
-    // HBAR again, on the wallet now and with the venue's fee as it asked: what the swap really cost has left it.
+    // After a swap the venue is asked again, for the addition as planned on the read made now: the fee it gives
+    // then is the one the HBAR checks below count, not the one it gave before the swap. Where it refuses, nothing
+    // more is sent.
+    let venueFeeNow = venueFee;
+    if (plan.swap) {
+      try {
+        venueFeeNow = (await adapter.check(addition.enter)).venueFee?.amount ?? 0n;
+      } catch (err) {
+        return held(`the venue refuses it on a read made now (${err instanceof Error ? err.message : String(err)})`);
+      }
+    }
+
+    // HBAR again, on the wallet now and with the venue's fee as it asks now: what the swap really cost has left it.
     // The HBAR side is cut so that leaving every placement afterwards stays paid for; the HBAR kept for fees and
     // for leaving is never what goes in.
-    const paid = (p: ReturnType<typeof planEnter>): FeeStep[] => this.withVenueFee(now.s, this.callSteps(now.s, [p.enter]), venueFee);
+    const paid = (p: ReturnType<typeof planEnter>): FeeStep[] => this.withVenueFee(now.s, this.callSteps(now.s, [p.enter]), venueFeeNow);
     const shortText = (by: bigint): string => `after it the account would be ${hbarText(by)} HBAR short of what leaving every placement and selling every holding costs`;
     const unpaid = this.unpaid(now.s, paid(addition));
     if (unpaid) return held(`the HBAR held does not pay for it: ${unpaid}`);
@@ -2594,9 +2752,104 @@ export class Agent {
       addition = cut;
     }
 
+    // The addition as it would be sent, after every cut, is worth the smallest move at least, measured on what the
+    // position would take at the price read now: a price that moved can leave most of one side unused, and an
+    // addition of dust still pays the venue's charge and the network's fees. It is measured to the cent, as the
+    // rooms are: a cut goes a millionth under a room floored to the cent, so one cut to a room of exactly the
+    // smallest move is a hair under it, and is no less a move of that size.
+    const placing = round2(this.additionWorthUsd(now.state, addition.enter, ctxNow));
+    if (placing < this.parts.tune.minMoveUsd) {
+      return held(`what it would place at the price read now is worth $${placing.toFixed(2)}, less than the smallest move ($${this.parts.tune.minMoveUsd})`);
+    }
+
     // The swap took a transaction's time. What it bought waits in the agent's own account if the leash changed meanwhile.
     if (!(await this.leashStillStands(s, `the addition under call #${call.seq} is not sent${waits}`))) return;
     await run(addition.enter, ctxNow);
+  }
+
+  /**
+   * What an addition would put into its position at the pool's price in `state`, in dollars at the prices of the
+   * leash check: the amounts the position takes of what is offered, not what is offered. Zero where that cannot
+   * be worked out.
+   */
+  private additionWorthUsd(state: VenueState, enter: Extract<Action, { kind: 'enter' }>, ctx: GuardContext): number {
+    const price = state.pool?.sqrtPriceX96;
+    const range = enter.range;
+    // The minimums name both tokens, in the pool's own order.
+    const [token0, token1] = enter.min.map((m) => m.token);
+    if (!price || !range || token0 === undefined || token1 === undefined) return 0;
+    const offered = (token: string): bigint => enter.give.find((g) => g.token === token)?.amount ?? 0n;
+    let taken: { amount0: bigint; amount1: bigint };
+    try {
+      taken = mintOutcome(price, sqrtRatioAtTick(range.tickLower), sqrtRatioAtTick(range.tickUpper), offered(token0), offered(token1));
+    } catch {
+      return 0;
+    }
+    const amounts = [
+      { token: token0, amount: taken.amount0 },
+      { token: token1, amount: taken.amount1 },
+    ].filter((t) => t.amount > 0n);
+    return enterRoom(amounts, ctx, enter.venueId)?.worthUsd ?? 0;
+  }
+
+  /**
+   * What an addition planned with a balancing swap would place once that swap went through, worked out before the
+   * swap is sent as add() works it out on the read after the swap. The account is taken as the swap would leave
+   * it: what it sells gone, its minimum paid out, its steps charged as the HBAR checks count them, and the book's
+   * HBAR counted with what it buys. The pool and the position are taken at the price the planner estimates the
+   * swap leaves (swapLeavesPrice; see atPrice). There the enter is planned again from what the plan offers, so its
+   * HBAR side is trimmed to what is held above the fee reserve, it is cut to the least of the leash's room, the
+   * agent's own room and `shownRoom`, and what it would place is measured at those prices. `{ roomUsd }`: that
+   * room is under the smallest move. A string says why it could not be planned there.
+   */
+  private afterSwapWorthUsd(
+    first: { s: Situation; state: VenueState; position: PoolPositionState },
+    plan: ReturnType<typeof planEntry>,
+    adapter: SaucerV2Adapter,
+    shownRoom: number,
+  ): number | { roomUsd: number } | string {
+    const swap = plan.swap;
+    const { into, range } = plan.enter;
+    if (!swap || !into || !range) return 'the plan names no swap and no position to add to';
+    const venueId = adapter.ref.id;
+    // hbarSpent nets what the swap's steps are charged and send against the HBAR it pays out at least. The messages
+    // on the log are not transactions of the swap.
+    const charged = hbarSpent(this.callSteps(first.s, [swap]).filter((st) => !st.onLog), first.s);
+    const held = new Map<string, bigint>();
+    for (const w of first.s.wallet) held.set(w.token, (held.get(w.token) ?? 0n) + w.amount);
+    held.set(NATIVE, (held.get(NATIVE) ?? 0n) - charged);
+    if (swap.give.token !== NATIVE) held.set(swap.give.token, (held.get(swap.give.token) ?? 0n) - swap.give.amount);
+    if (swap.min.token !== NATIVE) held.set(swap.min.token, (held.get(swap.min.token) ?? 0n) + swap.min.amount);
+    const wallet = [...held].map(([token, amount]) => ({ token, amount: amount > 0n ? amount : 0n }));
+    // The book's HBAR as the swap's receipt would count it (countBookHbar).
+    const book = BigInt(this.state.bookHbarTinybar) + (swap.min.token === NATIVE ? swap.min.amount : 0n) - (swap.give.token === NATIVE ? swap.give.amount : 0n);
+    try {
+      let state = first.state;
+      let position = first.position;
+      const moved = swapLeavesPrice(adapter.ref, first.state, swap);
+      if (moved !== null) ({ state, position } = atPrice(first.state, first.position, adapter, moved));
+      // The read after the swap: this venue's state and position at that price, HBAR's price as hbarUsd finds it.
+      const states = first.s.states.map((v) => (v.venueId === venueId ? state : v));
+      const hbarUsdThen = states.map((v) => v.priceUsd[NATIVE]).find((p): p is number => typeof p === 'number' && Number.isFinite(p) && p > 0) ?? first.s.hbarUsd;
+      const then = this.withRead(first.s, states, position, wallet, hbarUsdThen, book > 0n ? book : 0n);
+      const ctx = this.guardCtx(then);
+      const enterFrom = (give: TokenAmount[]): ReturnType<typeof planEnter> =>
+        planEnter({ venue: adapter.ref, state, wallet, give, feeReserveTinybar: this.parts.tune.feeReserveTinybar, range, into });
+      let again = enterFrom(plan.enter.give);
+      // The rooms and the cut as add() makes them after the swap.
+      const fit = enterRoom(again.enter.give, ctx, venueId);
+      const room = fit ? Math.min(fit.roomUsd, this.roomUsd(then, venueId), shownRoom) : 0;
+      if (!fit || room < this.parts.tune.minMoveUsd) return { roomUsd: Math.max(0, room) };
+      if (fit.worthUsd > room) {
+        const share = BigInt(Math.floor((room / fit.worthUsd) * 1_000_000)) - 1n;
+        const cut = share > 0n ? again.enter.give.map((t) => ({ token: t.token, amount: (t.amount * share) / 1_000_000n })).filter((t) => t.amount > 0n) : [];
+        if (cut.length === 0) return 0;
+        again = enterFrom(cut);
+      }
+      return this.additionWorthUsd(state, again.enter, ctx);
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
   }
 
   /**
@@ -2634,13 +2887,14 @@ export class Agent {
   /**
    * The round's situation with one venue's state, the agent's position there and the wallet as read again: the
    * book's value moves by what changed in them, at the prices read now. Everything else is the round's.
+   * `mine`: the book's HBAR to count, where it is not the one kept (see ownHbar).
    */
-  private withRead(s: Situation, states: VenueState[], position: PositionState, wallet: TokenAmount[], hbarUsdNow: number): Situation {
+  private withRead(s: Situation, states: VenueState[], position: PositionState, wallet: TokenAmount[], hbarUsdNow: number, mine?: bigint): Situation {
     const { usdc } = NETWORKS[this.parts.network].tokens;
     const was = s.positions.find((p) => p.venueId === position.venueId);
     const positions = s.positions.map((p) => (p.venueId === position.venueId ? position : p));
     const idleUsdc = wallet.find((w) => w.token === usdc)?.amount ?? 0n;
-    const bookHbar = this.ownHbar(wallet);
+    const bookHbar = this.ownHbar(wallet, mine);
     const capitalUsd =
       s.capitalUsd -
       (was?.open ? was.valueUsd : 0) +
@@ -2753,6 +3007,44 @@ function openPool(s: Pick<Situation, 'positions'>, venueId: string): PoolPositio
   return p?.open && p.range ? (p as PoolPositionState) : undefined;
 }
 
+/**
+ * A pool's state and a position in it as a read would give them at another price. The token priced through the
+ * other moves with the price, as SaucerV2Pool.dollarPrices moves it, and the other keeps its price; the position
+ * holds what its liquidity holds at that price, valued as readPositions values it, with its unclaimed fees as read.
+ * A state with no pool figures is taken as it is.
+ */
+function atPrice(state: VenueState, position: PoolPositionState, adapter: SaucerV2Adapter, sqrtPriceX96: bigint): { state: VenueState; position: PoolPositionState } {
+  const pool = state.pool;
+  if (!pool) return { state, position };
+  const { tokens, pricedInToken0 } = adapter.pool;
+  // The price the pool quotes, token1 per token0, goes with the square of its root.
+  const ratio = (Number(sqrtPriceX96) / Number(pool.sqrtPriceX96)) ** 2;
+  const priceUsd = { ...state.priceUsd };
+  const moving = pricedInToken0 ? tokens[1] : tokens[0];
+  const was = priceUsd[moving.id];
+  if (typeof was !== 'number' || !Number.isFinite(was)) throw new Error(`${state.venueId} gives no dollar price for ${moving.label}`);
+  priceUsd[moving.id] = pricedInToken0 ? was / ratio : was * ratio;
+  if (moving.isHbar) priceUsd[NATIVE] = priceUsd[moving.id]!;
+  const { tickLower, tickUpper, liquidity } = position.range;
+  const held = amountsForLiquidity(sqrtPriceX96, sqrtRatioAtTick(tickLower), sqrtRatioAtTick(tickUpper), liquidity, false);
+  const amounts = [held.amount0, held.amount1];
+  let valueUsd = 0;
+  tokens.forEach((token, i) => {
+    const unclaimed = position.unclaimed.find((u) => u.token === token.label)?.amount ?? 0n;
+    valueUsd += (Number(amounts[i]! + unclaimed) / 10 ** token.decimals) * (priceUsd[token.id] ?? 0);
+  });
+  const tick = tickAtSqrtRatio(sqrtPriceX96);
+  return {
+    state: { ...state, priceUsd, pool: { ...pool, sqrtPriceX96, tick } },
+    position: {
+      ...position,
+      holdings: tokens.map((token, i) => ({ token: token.label, amount: amounts[i]! })),
+      valueUsd,
+      range: { ...position.range, inRange: tickLower <= tick && tick < tickUpper },
+    },
+  };
+}
+
 /** What an addition to an open pool position names: the serial and the liquidity read, and the position's own range. */
 function additionTo(p: PoolPositionState): { into: { tokenSerial: number; liquidity: bigint }; range: { tickLower: number; tickUpper: number } } {
   return { into: { tokenSerial: p.range.tokenSerial, liquidity: p.range.liquidity }, range: { tickLower: p.range.tickLower, tickUpper: p.range.tickUpper } };
@@ -2823,6 +3115,15 @@ function moveCostUsd(s: Situation, venueId: string, kind: string, usd: number, f
 }
 
 /**
+ * What the steps of a move that goes through are charged, the venue's charge included, in dollars. They are
+ * counted as moveCostUsd counts a whole move (roundTripUsd): the messages on the log are left out, and so is
+ * every step sent only when one before it fails or leaves part of an allowance unused (the take-backs).
+ */
+function chargedUsd(steps: FeeStep[]): number {
+  return steps.filter((st) => !st.onLog && !st.onlyIfFails).reduce((sum, st) => sum + st.chargeUsd + (st.venueUsd ?? 0), 0);
+}
+
+/**
  * A venue state as the model is shown it: without the decimals of its tokens. Those are for code to value
  * amounts with; the model names no amount, and what it is shown, and a trial's fingerprint of it, stay as
  * they were.
@@ -2840,6 +3141,8 @@ function idleUsdOf(s: Situation): number {
 const roomOf = (placements: PlacementView[], venueId: string): number => placements.find((p) => p.venueId === venueId)?.roomUsd ?? 0;
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 const round4 = (n: number): number => Math.round(n * 10_000) / 10_000;
+/** Dollars to the cent, rounded down, for a figure said to be under a bound: it never reads as the bound itself. */
+const centsDown = (n: number): string => (Math.floor(Math.max(0, n) * 100) / 100).toFixed(2);
 
 function withDrill(msg: LogMessage): LogMessage {
   switch (msg.type) {

@@ -351,6 +351,100 @@ describe('what is never booked from the chain', () => {
     // As before this change: the HBAR that came out is outside the book, which reads low, and the stop fires.
     expect(h.agent.state.stopSale).toBeDefined();
   });
+
+  it('a collect whose record the mirror node cannot give: nothing is booked, and it is not kept as an exit', async () => {
+    const h = makeHarness({ usdc: 40_000_000n });
+    await h.signLeash();
+    h.drill('B');
+    h.model(ENTER);
+    await h.round();
+    for (const p of h.world.positionsOf(h.account.evm)) p.owed = [5_000_000n, 5_000_000n];
+    const sent = receiptLost(h);
+    h.advance(2 * 3_600_000); // the hourly check is due
+    h.drill('B');
+    h.model({ word: 'STAY' });
+    await h.round();
+    expect(h.agent.state.unsettled).toMatchObject({ action: 'collect', txId: sent.txId() });
+    const get = h.world.get.bind(h.world);
+    h.world.get = (async (path: string) => {
+      if (/^\/api\/v1\/transactions\/\d/.test(path)) throw new Error(`mirror node answered 503 for ${path}`);
+      return get(path);
+    }) as typeof h.world.get;
+    h.drill('B');
+    h.model({ word: 'STAY' });
+    const report = await h.round();
+    expect(report.notes.join('\n')).toContain('could not be booked from the chain');
+    expect(h.agent.state.held).toBeDefined();
+    expect(linesOf(h, sent.outcome().txId)).toEqual([]);
+    // No exit was made: the tier gate keeps none.
+    expect(h.agent.state.tierExits ?? []).toEqual([]);
+  });
+
+  it('a full exit whose record the mirror node cannot give: nothing is booked, and the tier gate keeps nothing under its call', async () => {
+    const h = makeHarness({ usdc: 40_000_000n });
+    await h.signLeash();
+    h.drill('B');
+    h.model(ENTER);
+    await h.round();
+    h.advance(7 * 3_600_000);
+    const sent = receiptLost(h);
+    h.drill('B');
+    h.model({ word: 'LEAVE', kind: 'allocation', reason: 'The fees here do not pay for the risk this week.', evidence: [] });
+    await h.round();
+    expect(h.position().open).toBe(false);
+    const leave = (await h.calls()).at(-1)!;
+    expect(leave).toMatchObject({ word: 'LEAVE', kind: 'allocation' });
+    expect(h.agent.state.unsettled).toMatchObject({ action: 'exit', txId: sent.txId() });
+
+    const get = h.world.get.bind(h.world);
+    h.world.get = (async (path: string) => {
+      if (/^\/api\/v1\/transactions\/\d/.test(path)) throw new Error(`mirror node answered 503 for ${path}`);
+      return get(path);
+    }) as typeof h.world.get;
+    h.drill('B');
+    const report = await h.round();
+    expect(report.notes.join('\n')).toContain('could not be booked from the chain');
+    expect(h.agent.state.held).toBeDefined();
+    expect(linesOf(h, sent.outcome().txId)).toEqual([]);
+    expect((h.agent.state.tierExits ?? []).filter((e) => e.seq === leave.seq)).toEqual([]);
+  });
+
+  it('a full exit covered by a hold the owner resolves: the tier gate keeps nothing under its call, and the wait runs after it as it always did', async () => {
+    const h = makeHarness({ usdc: 40_000_000n });
+    await h.signLeash();
+    h.drill('B');
+    h.model(ENTER);
+    await h.round();
+    h.advance(7 * 3_600_000);
+    // The exit lands, and the network gives no answer and no transaction id.
+    const sender = h.parts.sender!;
+    const real = sender.contractCall.bind(sender);
+    sender.contractCall = async (req) => {
+      sender.contractCall = real;
+      await real(req);
+      throw new TxFailed('TIMEOUT', 'no answer from the network on whether it ran', null);
+    };
+    h.drill('B');
+    h.model({ word: 'LEAVE', kind: 'allocation', reason: 'The fees here do not pay for the risk this week.', evidence: [] });
+    await h.round();
+    expect(h.position().open).toBe(false);
+    const leave = (await h.calls()).at(-1)!;
+    expect(leave).toMatchObject({ word: 'LEAVE', kind: 'allocation' });
+    expect(h.agent.state.unsettled).toMatchObject({ action: 'exit' });
+    expect(h.agent.state.unsettled!.txId).toBeUndefined();
+
+    h.drill('B');
+    await h.round();
+    expect(h.agent.state.held).toBeDefined();
+    await resolve(h);
+    h.drill('B');
+    h.model(ENTER);
+    const after = await h.round();
+    expect(after.notes.join('\n')).toContain('the owner marked the unknown send resolved');
+    expect(after.notes.join('\n')).toContain(`call #${leave.seq} took money out on a allocation reason less than 6 hours ago`);
+    expect(h.position().open).toBe(false);
+    expect((h.agent.state.tierExits ?? []).filter((e) => e.seq === leave.seq)).toEqual([]);
+  });
 });
 
 describe('a hold still blocks entries and swaps after the booking', () => {

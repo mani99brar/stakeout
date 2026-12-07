@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ActionModule, ActionRefused, planEnter, usdcAmount } from '../../src/actions/index.js';
+import { doneLedgerKey } from '../../src/actions/action-module.js';
 import { HBAR, SaucerV2Adapter, readWallet, type PoolActionReceipt } from '../../src/venues/index.js';
 import { VenueRefused } from '../../src/venues/ports.js';
 import { standardWorld } from '../venues/fakes.js';
@@ -587,6 +588,33 @@ describe('what a call has done is kept by network, topic and call number', () =>
     await module.execute(published('RE-ENTER', {}, { topicId: '0.0.7002' }), enter, yes, ctx);
     expect([...done].sort()).toEqual(['testnet:0.0.7001:12:enter', 'testnet:0.0.7002:12:enter']);
     expect((await refusal(module.execute(published('RE-ENTER'), enter, yes, ctx))).code).toBe('already-done');
+  });
+
+  it('keeps a partial exit under the key doneLedgerKey builds, keeps it after an unknown outcome and takes it back after a refusal', async () => {
+    const done = new Set<string>();
+    const pool = new FakeAdapter(POOL);
+    const module = new ActionModule([pool], { done });
+    const partial = (seq: number, topicId = '0.0.7001'): PublishedCall => published('PARTIAL', { seq, fractionBps: 2_500 }, { topicId });
+    let writtenBeforeSend: string[] = [];
+    pool.onExecute = () => {
+      writtenBeforeSend = [...done];
+    };
+    await module.execute(partial(12, '0.0.7003'), exit(2_500), yes, ctx);
+    expect(writtenBeforeSend).toEqual([doneLedgerKey('testnet', '0.0.7003', 12, 'exit')]);
+    expect([...done]).toEqual([doneLedgerKey('testnet', '0.0.7003', 12, 'exit')]);
+
+    pool.failAfterNext = new Error('fetch failed');
+    await expect(module.execute(partial(13), exit(2_500), yes, ctx)).rejects.toThrow('fetch failed');
+    expect(done.has(doneLedgerKey('testnet', '0.0.7001', 13, 'exit'))).toBe(true);
+
+    pool.failNext = new VenueRefused('read-failed', 'the position could not be read, so nothing was sent');
+    await expect(module.execute(partial(14), exit(2_500), yes, ctx)).rejects.toBeInstanceOf(VenueRefused);
+    expect(done.has(doneLedgerKey('testnet', '0.0.7001', 14, 'exit'))).toBe(false);
+
+    // An exit ahead of a slow log is keyed under the topic it was sent to, as the same call is once it lands.
+    await module.executeLateExit(partial(15).call, { topicId: '0.0.7001' }, exit(2_500), yes, ctx);
+    expect(done.has(doneLedgerKey('testnet', '0.0.7001', 15, 'exit'))).toBe(true);
+    expect(doneLedgerKey('mainnet', '0.0.9', 3, 'enter')).toBe('mainnet:0.0.9:3:enter');
   });
 
   it('hands back the receipt of a full exit even when writing it down fails afterwards', async () => {
