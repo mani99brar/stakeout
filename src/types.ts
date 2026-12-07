@@ -276,6 +276,12 @@ export interface VenueAdapter {
   readVenue(): Promise<VenueState>;
   readPosition(owner: string): Promise<PositionState>;
   execute(action: Action, callSeq: number): Promise<ActionReceipt>;
+  /**
+   * Optional. Reads what `execute` would check before sending this action and throws the same refusal now;
+   * it sends nothing. An agent calls it before the first step of a move with several steps, so that a swap is
+   * not sent for an enter the venue would then refuse. `venueFee` is what the venue itself would charge.
+   */
+  check?(action: Action): Promise<{ venueFee?: TokenAmount }>;
 }
 
 // ---------- the books ----------

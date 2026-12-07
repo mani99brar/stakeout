@@ -93,6 +93,7 @@ export class VenueRefused extends Error {
       | 'no-position'
       | 'position-out-of-range'
       | 'position-changed'
+      | 'read-failed'
       | 'nothing-to-collect'
       | 'not-supported'
       | 'spender-not-allowed'
