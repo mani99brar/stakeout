@@ -1,7 +1,7 @@
 # Design decisions
 
-The product, each mechanism and every limit below were decided by the owner in design sessions on 3, 4 and
-5 December 2026, held as question-and-answer rounds. His answers are quoted as he gave them. This file is the
+The product, each mechanism and every limit below were decided by the owner in design sessions on 3, 4, 5 and
+7 December 2026, held as question-and-answer rounds. His answers are quoted as he gave them. This file is the
 design record the code is built from.
 
 | Topic | The owner's decision |
@@ -60,3 +60,4 @@ design record the code is built from.
 | The owner's direction on a clean record (5 Dec) | Picked that a direction is tried also when every scored call was right, and "it can aim for more profit": the direction may aim at earning more, not only at correcting a miss. The draft still goes on trial only as a ghost run and takes the seat only through the public handover |
 | Five smaller lines (5 Dec) | Kept as written: lookups of a try whose answer was dropped go on the public log, marked as dropped; a ghost run may read a host that only the draft named; a venue's fee, a market's reward and paid data are shown beside "net positive" and not counted in it; one event costs one tier; the rule that takes out money above the caps runs every round |
 | The cap on a market's reward (5 Dec) | "the money paid for the answer should always be less than the value for the information. Capped at 2$ and it should update with the leash", given while choosing the cap for the first mainnet leash ($500 in all). Built as 0.4% of the total of the leash in force when the market is planned, rounded down to the cent: $2 under $500, $8 under $2,000, $0.50 under $125, so a tier earned raises it and a cut lowers it at once. The reward also stays less than the value. `STAKEOUT_MAX_REWARD_USD` can only lower the cap, and 0 there still opens no market. This replaces the fixed $25 default cap |
+| Adding to an open pool position (7 Dec) | Picked "Add to the open position" over leaving and entering again larger, and "Up to the leash caps" for how much, with "it should decide which one profits the most": a RE-ENTER the model says for a pool where the agent's own position is open and in its range adds the room the leash leaves to that same position, in its existing range, and never opens a second position. Code sizes it as before, by the room the leash leaves, limited by what the agent holds, the HBAR kept for fees and the smallest move, and only the model's RE-ENTER puts money in: no rule adds money by itself. This replaces the condition of POLICY.md that RE-ENTER goes through only where "no pool position is open there", and the runbook's "A pool position is never topped up" |

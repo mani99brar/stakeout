@@ -128,9 +128,11 @@ These rules hold wherever two parts meet. Each part is tested against them.
    it at STAY where a market runs. LEAVE allows a full exit and, for the loss stop only, sales of moving
    tokens for USDC. RE-ENTER, said only by the model, is the only way in, the first entry too: an entry and
    the swaps inside that venue's own pool needed for the entry's ratio, or for a held token, buying it
-   through its trading pool. Entries go ahead only when the model gave a usable word for every venue it was
-   shown. A held token earns no fees: the model may buy it on its own judgement, and code sizes it under the
-   leash's caps. Nothing else moves money.
+   through its trading pool. Where the agent's own pool position there is open and in its range, not within
+   the allowed price move of its edge, the entry adds to that same position, in its range, with the swaps
+   inside the pool its ratio needs, and a second position is never opened. Entries go ahead only when the
+   model gave a usable word for every venue it was shown. A held token earns no fees: the model may buy it on
+   its own judgement, and code sizes it under the leash's caps. Nothing else moves money.
 5. **A slow log.** Every call is published with a deadline. When an exit's call misses it, the exit goes
    ahead and the agent reports the late call. When any other call misses it, nothing moves and the round is
    tried again. A slow log alone never causes an exit. An exit whose late call and report are both on the
