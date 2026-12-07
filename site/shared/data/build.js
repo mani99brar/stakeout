@@ -336,6 +336,9 @@ export function build(S) {
     const usdOut = out.filter((a) => a.usd !== null).reduce((s, a) => s + a.usd, 0);
     const usdIn = inn.filter((a) => a.usd !== null).reduce((s, a) => s + a.usd, 0);
     const complete = [...out, ...inn].every((a) => a.usd !== null);
+    const positionTokens = fx.nfts.filter((n) => n.token === net.positionNft);
+    // An enter that brought in no position token added to the position already open there.
+    const opened = positionTokens.some((n) => n.dir === 'in');
     return {
       ...base,
       state: 'ok',
@@ -345,14 +348,14 @@ export function build(S) {
       networkFee: amount('HBAR', fx.fee, false),
       pool,
       venueFee,
-      positionTokens: fx.nfts.filter((n) => n.token === net.positionNft),
+      positionTokens,
       usd: {
         out: out.some((a) => a.usd !== null) ? usdOut : null,
         in: inn.some((a) => a.usd !== null) ? usdIn : null,
         complete,
         note: complete ? null : 'Only USDC is given a dollar value here: the dollar price of the other tokens at that moment is not on the record this site reads.',
       },
-      sentence: receiptSentence(r.action, v, out, inn, pool, venueFee),
+      sentence: receiptSentence(r.action, v, out, inn, pool, venueFee, opened),
     };
   };
 
@@ -410,6 +413,7 @@ export function build(S) {
   if (topic.calls.read && !topic.calls.complete) note('calls', 'older messages of the calls topic are still being read');
 
   // ---- placements from entry to exit (closed), and the open ones' start
+  // An enter while a placement is open adds to it: its amounts, venue fee, link and call are kept beside the first's.
   const placements = [];
   const openBy = new Map(); // venueId -> placement
   for (const c of calls) {
@@ -418,18 +422,20 @@ export function build(S) {
       let p = openBy.get(r.venueId);
       if (r.action === 'enter') {
         if (!p) {
-          p = { venueId: r.venueId, venueName: v.name, kind: v.kind, serial: null, openedAt: r.consensusAt, openedBy: callRef(c), wentIn: [], wentInWhy: null, legs: [], fees: [], closedAt: null, closedBy: null };
+          p = { venueId: r.venueId, venueName: v.name, kind: v.kind, serial: null, openedAt: r.consensusAt, openedBy: callRef(c), addedBy: [], wentIn: [], wentInWhy: null, venueFees: [], entryLinks: [], legs: [], fees: [], closedAt: null, closedBy: null };
           openBy.set(r.venueId, p);
           placements.push(p);
-        }
+        } else if (!(p.openedBy && p.openedBy.seq === c.seq) && !p.addedBy.some((a) => a.seq === c.seq)) p.addedBy.push(callRef(c));
         if (r.state === 'ok') {
           const into = v.kind === 'pool' && r.pool ? r.pool.put : r.out;
-          p.wentIn.push(...into);
-          if (r.venueFee) p.venueFee = r.venueFee;
+          // A placement first seen through an exit or a collect held money from before this record, so what went in
+          // in all stays not known.
+          if (p.wentIn) p.wentIn.push(...into);
+          if (r.venueFee) p.venueFees.push(r.venueFee);
           const tokenIn = (r.positionTokens || []).find((n) => n.dir === 'in');
           if (tokenIn) p.serial = tokenIn.serial;
         } else p.wentInWhy = r.why;
-        p.entryLink = r.link;
+        p.entryLinks.push(r.link);
       } else if (r.action === 'exit' || r.action === 'collect') {
         if (!p) {
           p = {
@@ -439,8 +445,11 @@ export function build(S) {
             serial: null,
             openedAt: null,
             openedBy: null,
+            addedBy: [],
             wentIn: null,
             wentInWhy: 'No entry is on this record: the money was in this venue before the first call on this record.',
+            venueFees: [],
+            entryLinks: [],
             legs: [],
             fees: [],
             closedAt: null,
@@ -472,13 +481,14 @@ export function build(S) {
         serial: p.serial,
         openedAt: p.openedAt,
         openedBy: p.openedBy,
+        addedBy: p.addedBy,
         closedAt: p.closedAt,
         closedBy: p.closedBy,
         heldMs,
         heldText: heldMs === null ? null : spanText(heldMs),
         wentIn: p.wentIn ? mergeAmounts(p.wentIn, amount) : null,
         wentInWhy: p.wentIn ? p.wentInWhy : p.wentInWhy,
-        venueFee: p.venueFee || null,
+        venueFee: mergeAmounts(p.venueFees, amount)[0] || null,
         cameOut,
         legs: p.legs,
         feesCollected: p.fees,
@@ -486,7 +496,8 @@ export function build(S) {
         usdOut: sumKnown(cameOut),
         usdNote: 'Only USDC is counted in dollars here; HBAR and other tokens are shown as amounts.',
         sentence: closedSentence(p, cameOut),
-        links: [p.entryLink, ...p.legs.map((l) => l.link)].filter(Boolean),
+        entryLinks: p.entryLinks,
+        links: [...p.entryLinks, ...p.legs.map((l) => l.link)].filter(Boolean),
       };
     });
   const stillOpen = placements.filter((p) => !p.closedAt);
@@ -545,6 +556,7 @@ export function build(S) {
           positionLink: { ...L.token(net.positionNft), id: `${net.positionNft}/${raw.serial}`, text: `position ${raw.serial}`, url: `${net.hashscan}/token/${net.positionNft}/${raw.serial}` },
           openedAt: placement ? placement.openedAt : raw.broughtInAt ? consensusToIso(raw.broughtInAt) : null,
           openedBy: placement ? placement.openedBy : null,
+          addedBy: placement ? placement.addedBy : [],
           openedNote: placement ? null : 'The call that opened it is not on this record.',
         };
         if (!w || w.error || !pool || pool.error) {
@@ -612,6 +624,7 @@ export function build(S) {
         range: null,
         openedAt: placement ? placement.openedAt : null,
         openedBy: placement ? placement.openedBy : null,
+        addedBy: placement ? placement.addedBy : [],
         openedNote: placement && placement.openedBy ? null : 'The call that put this money in is not on this record.',
         sentence: `${a.text} held in the account${a.usd !== null ? `, worth ${usdText(a.usd)} now` : ''}.`,
         links: [L.token(tokenId)],
@@ -992,10 +1005,10 @@ function sumKnown(list) {
   return priced.length ? priced.reduce((s, a) => s + a.usd, 0) : null;
 }
 
-function receiptSentence(action, v, out, inn, pool, venueFee) {
+function receiptSentence(action, v, out, inn, pool, venueFee, opened) {
   const o = out.map((a) => a.text).join(' and ');
   const i = inn.map((a) => a.text).join(' and ');
-  if (action === 'enter' && v.kind === 'pool' && pool && pool.put.length) return `Put ${pool.put.map((a) => a.text).join(' and ')} into the ${v.name} pool${venueFee ? `; the venue charged ${venueFee.text} to open the position` : ''}.`;
+  if (action === 'enter' && v.kind === 'pool' && pool && pool.put.length) return `Put ${pool.put.map((a) => a.text).join(' and ')} into the ${v.name} pool${venueFee ? `; the venue charged ${venueFee.text} ${opened ? 'to open the position' : 'for the addition'}` : ''}.`;
   if (action === 'exit' && v.kind === 'pool' && pool && pool.took.length) return `Took ${pool.took.map((a) => a.text).join(' and ')} out of the ${v.name} pool, fees included.`;
   if (action === 'exit' && v.kind === 'token') return `Sold ${o} for ${i}.`;
   if (action === 'enter' && v.kind === 'token') return `Bought ${i} for ${o}.`;
