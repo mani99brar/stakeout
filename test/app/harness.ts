@@ -21,6 +21,7 @@ import { HcsLog } from '../../src/log/hcs-log.js';
 import { Mirror } from '../../src/log/mirror.js';
 import { teamWallets } from '../../src/log/team-wallets.js';
 import { createMarketClient } from '../../src/market/client.js';
+import { positionManagerAbi } from '../../src/venues/abis.js';
 import { makeReaders } from '../../src/profile/profile.js';
 import type { Call, Leash, LogMessage, Signal } from '../../src/types.js';
 import { stream } from '../brain/fixtures.js';
@@ -363,6 +364,20 @@ export function makeHarness(opts: HarnessOptions = {}) {
     position(): { open: boolean; liquidity: bigint } {
       const mine = world.positionsOf(account.evm);
       return { open: mine.length > 0, liquidity: mine.reduce((sum, p) => sum + p.liquidity, 0n) };
+    },
+    /**
+     * The agent's open position NFTs one by one, as the chain records them: the NFTs its account holds, and the
+     * position manager's record of each. position() sums them, which would hide a second NFT.
+     */
+    async openPositions(): Promise<{ count: number; serials: number[]; positions: { serial: number; tickLower: number; tickUpper: number; liquidity: bigint }[] }> {
+      const { nfts } = await world.get<{ nfts: { serial_number: number }[] }>(`/api/v1/accounts/${account.id}/nfts?token.id=${world.cfg.saucer.positionNft}`);
+      const positions: { serial: number; tickLower: number; tickUpper: number; liquidity: bigint }[] = [];
+      for (const { serial_number: serial } of nfts) {
+        const raw = await world.call({ to: longZero(world.cfg.saucer.positionManager), data: positionManagerAbi.encodeFunctionData('positions', [serial]) });
+        const p = positionManagerAbi.decodeFunctionResult('positions', raw);
+        if (BigInt(p.liquidity) > 0n) positions.push({ serial, tickLower: Number(p.tickLower), tickUpper: Number(p.tickUpper), liquidity: BigInt(p.liquidity) });
+      }
+      return { count: positions.length, serials: positions.map((p) => p.serial), positions };
     },
   };
   h.advance(0);

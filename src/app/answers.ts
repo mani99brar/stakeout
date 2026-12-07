@@ -42,8 +42,8 @@ export interface AnswerRecord {
   seconds: number;
   attempts: number;
   drill: boolean;
-  /** What the model was shown about the venue: the figures its word rests on. */
-  shown?: Pick<PlacementView, 'grade' | 'placedUsd' | 'roomUsd' | 'feesPerDayUsd' | 'moveCostUsd' | 'entryBlockedBy'>;
+  /** What the model was shown about the venue: the figures its word rests on, an addition's own when it had them. */
+  shown?: Pick<PlacementView, 'grade' | 'placedUsd' | 'roomUsd' | 'feesPerDayUsd' | 'moveCostUsd' | 'addFeesPerDayUsd' | 'addCostUsd' | 'entryBlockedBy'>;
 }
 
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
@@ -87,7 +87,18 @@ export function answerRecords(o: { at: string; asked: string; drill: boolean; tr
       attempts: trace.attempts,
       drill: o.drill,
       ...(p
-        ? { shown: { grade: p.grade, placedUsd: p.placedUsd, roomUsd: p.roomUsd, feesPerDayUsd: p.feesPerDayUsd, moveCostUsd: p.moveCostUsd, ...(p.entryBlockedBy ? { entryBlockedBy: p.entryBlockedBy } : {}) } }
+        ? {
+            shown: {
+              grade: p.grade,
+              placedUsd: p.placedUsd,
+              roomUsd: p.roomUsd,
+              feesPerDayUsd: p.feesPerDayUsd,
+              moveCostUsd: p.moveCostUsd,
+              ...(p.addFeesPerDayUsd !== undefined ? { addFeesPerDayUsd: p.addFeesPerDayUsd } : {}),
+              ...(p.addCostUsd !== undefined ? { addCostUsd: p.addCostUsd } : {}),
+              ...(p.entryBlockedBy ? { entryBlockedBy: p.entryBlockedBy } : {}),
+            },
+          }
         : {}),
     };
   });
@@ -96,7 +107,11 @@ export function answerRecords(o: { at: string; asked: string; drill: boolean; tr
 /** The record as one line of the round's notes. */
 export function answerNote(r: AnswerRecord): string {
   const head = `model answer (${r.check === 'deep' ? 'deep review' : 'quick check'}, ${r.answeredBy || r.model}, ${r.seconds.toFixed(1)} s, $${r.costUsd.toFixed(4)}, decided by ${r.decidedBy})`;
-  const shown = r.shown ? ` [shown: room $${r.shown.roomUsd}, fees $${r.shown.feesPerDayUsd}/day, move cost $${r.shown.moveCostUsd}${r.shown.entryBlockedBy ? `, entry blocked: ${r.shown.entryBlockedBy}` : ''}]` : '';
+  const addition =
+    r.shown?.addFeesPerDayUsd !== undefined || r.shown?.addCostUsd !== undefined
+      ? `, an addition's fees $${r.shown.addFeesPerDayUsd ?? 0}/day and cost $${r.shown.addCostUsd ?? 0}`
+      : '';
+  const shown = r.shown ? ` [shown: room $${r.shown.roomUsd}, fees $${r.shown.feesPerDayUsd}/day, move cost $${r.shown.moveCostUsd}${addition}${r.shown.entryBlockedBy ? `, entry blocked: ${r.shown.entryBlockedBy}` : ''}]` : '';
   const said = r.word === null ? 'no word' : `${r.word}${r.fractionBps !== undefined ? ` ${r.fractionBps} bps` : ''}${r.kind ? ` (${r.kind})` : ''}`;
   const reason = r.reason ? `: "${oneLine(r.reason)}"` : '';
   const problem = r.problem ? `; NOT USED: ${r.problem}` : '';

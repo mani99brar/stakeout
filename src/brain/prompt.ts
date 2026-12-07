@@ -43,7 +43,13 @@ export interface PlacementView {
   roomUsd: number; // what an entry would place: the leash's room for that grade, less what is there
   feesPerDayUsd: number; // expected fee income per day on what is placed, or on the room for a venue with nothing placed
   moveCostUsd: number; // what going in and coming out again costs in network and venue fees
-  entryBlockedBy?: string; // when code would refuse an entry here, why (a wait after leaving, the day's re-centrings, the leash)
+  // Only for a pool where the agent's own position is open and in its range, with room and no block: an entry
+  // there adds to that position, in its range, and these weigh the addition alone.
+  addFeesPerDayUsd?: number; // expected fee income per day on what the addition would place: the position's own, scaled by that amount over what is placed
+  addCostUsd?: number; // what making the addition costs: the pool's fee on the part swapped, the network fees of its steps and the venue's charge; no leaving
+  // When code would refuse an entry here, why: a wait after leaving, the day's entries (an addition counts), the
+  // leash, or a pool position that is out of its range or at its edge.
+  entryBlockedBy?: string;
 }
 
 /** JSON with bigint amounts written as decimal strings. */
@@ -132,7 +138,10 @@ function answerRules(venues: string[], open: string[], lookups: LookupGrant | un
     'code then places the room the records show for it (`placements[].roomUsd`) and nothing more. STAY keeps a',
     'venue as it is, and for a venue with nothing in it, keeps it empty. An entry costs money to make and to undo',
     '(`moveCostUsd`). In a pool, put money in only where the fees it should earn (`feesPerDayUsd`) pay for that',
-    'within days and the grade and the records support it. A held token earns no fees: weigh it on its grade, its',
+    "within days and the grade and the records support it. Where a pool already holds a position of the agent's",
+    'in its range, RE-ENTER adds to that same position, in the same range, up to the room shown: weigh it on',
+    '`addFeesPerDayUsd` (the fee income the addition should earn per day) against `addCostUsd` (what making it',
+    'costs), not on the figures for the whole position. A held token earns no fees: weigh it on its grade, its',
     "price, its record and what you have read. Where `entryBlockedBy` is set, code will refuse an entry: answer STAY.",
     '',
     `- \`venueId\`: one of these ids, exactly as written, each at most once: ${venues.length ? ids(venues) : '(none)'}`,
