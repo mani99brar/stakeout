@@ -281,8 +281,9 @@ What it costs to run:
   HBAR (about $0.08). Collecting fees: about 1.5 HBAR. Buying a held token with HBAR: about 0.4 HBAR;
   selling it: about 2.7 HBAR with its allowance.
 - Adding to an open pool position: about 2.7 HBAR (about $0.13) where no swap is needed, measured once on
-  testnet: an allowance (about 1 HBAR), the call (about 0.7 HBAR) and the pool's own charge, the same as
-  for a new position (about 1 HBAR). A swap before it costs what a swap costs. No addition has been made
+  testnet: an allowance (about 1 HBAR), the call (about 0.7 HBAR) and the pool's own charge, the same as for
+  a new position (about 1 HBAR). With the swap that balances it first, about 5.2 HBAR, measured once on
+  testnet: the swap and its allowance (about 2.6 HBAR) and then the same three. No addition has been made
   on mainnet, where the call for a new position used about twice the gas it used on testnet, so the call
   may cost more there.
 - A market: about 0.3 HBAR to open and settle, plus the reward the agent puts in, which is never more
@@ -543,6 +544,10 @@ Claude plan nothing is billed per call.
   but the model kept the money out). Nor: a hold with exits running under it, an exit ahead of a slow log
   whose receipt is lost, the booking from the chain of an exit or a collect whose receipt is lost, a
   `draft-heir` order with a direction and a real model following one, a tier request and a drop of one
-  tier, a leash with `tools`, a draft's own host in a ghost run, and an addition to an open pool position.
+  tier, a leash with `tools`, a draft's own host in a ghost run, and an addition to an open pool position
+  on a model's own word. The steps of an addition ran once on testnet (7 December 2026,
+  `scripts/rehearsal-top-up.ts --staged-word`): a swap, the read after it and the addition into the same
+  position, under a RE-ENTER the rehearsal scripted and labelled as such, after the model, asked twice for
+  that addition, said STAY both times. No addition has been made on mainnet.
 - The heir's record scores STAY and exits only: an entry is left out (the book after it is not kept), and
   pool fees are not counted in it (the price record holds no fee counters).
