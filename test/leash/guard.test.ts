@@ -285,6 +285,50 @@ describe('the room an enter has, as the check counts it', () => {
       100,
     );
   });
+  describe('for an addition to the position already open in the same venue', () => {
+    // The open position in POOL, as its adapter reads it, and an addition to it of both of the pool's tokens: half
+    // the dollars in USDC, half in HBAR at the venue state's $0.20.
+    const RANGE = { tickLower: 36_540, tickUpper: 38_520 };
+    const open = (valueUsd: number) => position(POOL, valueUsd, { range: { tokenSerial: 505, ...RANGE, liquidity: 1_000_000_000n, inRange: true } });
+    const giving = (dollars: number): { token: string; amount: bigint }[] => [
+      { token: USDC, amount: usdc(dollars / 2) },
+      { token: 'HBAR', amount: hbar(dollars / 2 / 0.2) },
+    ];
+    const addition = (dollars: number): Action => ({ kind: 'enter', venueId: POOL, give: giving(dollars), min: [], range: RANGE, into: { tokenSerial: 505, liquidity: 1_000_000_000n } });
+    // An addition worth exactly the room passes, and a cent more is refused on the cap that binds.
+    const agrees = (ctx: GuardContext, room: number, why: RegExp): void => {
+      const r = enterRoom(giving(room), ctx, POOL)!;
+      expect(r.roomUsd).toBeCloseTo(room, 6);
+      expect(r.worthUsd).toBeCloseTo(room, 6);
+      expect(checkAction(addition(room), ctx)).toEqual({ ok: true });
+      const v = checkAction(addition(room + 0.01), ctx);
+      expect(v.ok).toBe(false);
+      expect(v.why).toMatch(why);
+    };
+    it("is what the grade's cap leaves beside it", () => {
+      agrees(context({ positions: [open(150)] }), 50, /grade B venue may hold/);
+    });
+    it("is what the leash's total leaves beside it and every other placement", () => {
+      agrees(context({ leash: leash({ maxTotalUsd: 480 }), positions: [position(STABLE, 300), open(150)] }), 30, /leash's total/);
+    });
+    it('is what the moving cap leaves beside it and the other moving placement', () => {
+      agrees(
+        context({
+          leash: leash({ allowedVenues: [POOL, STABLE, TOKEN] }),
+          profiles: [profile(POOL, 'B', 'moving'), profile(STABLE, 'A', 'steady'), profile(TOKEN, 'B', 'moving')],
+          positions: [position(TOKEN, 100), open(50)],
+        }),
+        100,
+        /moving placements/,
+      );
+    });
+    it('is nothing once the position fills the cap, and an addition is refused like any enter on an exit-only leash', () => {
+      const full = context({ positions: [open(200)] });
+      expect(enterRoom(giving(1), full, POOL)!.roomUsd).toBeCloseTo(0, 6);
+      expect(checkAction(addition(0.02), full).why).toMatch(/grade B venue may hold/);
+      expect(checkAction(addition(10), context({ leash: leash({ exitOnly: true }), positions: [open(100)] })).why).toMatch(/exit-only/);
+    });
+  });
   it('values what is given at the venue state the check reads, HBAR included', () => {
     const ctx = context();
     const r = enterRoom([{ token: USDC, amount: usdc(10) }, { token: WHBAR, amount: hbar(100) }], ctx, POOL)!;

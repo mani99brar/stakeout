@@ -5,7 +5,7 @@ import { ActionModule, ActionRefused, PlanRefused, planEnter, planEntry, planExi
 import { makeGuard } from '../../src/leash/guard.js';
 import { lossStopRule } from '../../src/rules/plain.js';
 import type { Action, ActionReceipt, Call, GuardContext, Leash, PublishedCall, RiskProfile, TokenAmount, VenueAdapter, Word } from '../../src/types.js';
-import { HBAR, SaucerV2Adapter, TokenHoldingAdapter, VenueRefused, readWallet } from '../../src/venues/index.js';
+import { HBAR, SaucerV2Adapter, TokenHoldingAdapter, VenueRefused, readWallet, type PoolActionReceipt, type PoolPosition } from '../../src/venues/index.js';
 import { standardWorld } from '../venues/fakes.js';
 
 const ONE_HBAR = 100_000_000n;
@@ -63,6 +63,37 @@ async function setup() {
   const walletNow = (): Promise<TokenAmount[]> => readWallet(s.world, s.agent.id, [s.usdc, s.other]);
   const got = (receipt: ActionReceipt, token: string): bigint => receipt.received.find((r) => r.token === token)?.amount ?? 0n;
   return { ...s, pool, holding, module, guard, leash, context, call, run, walletNow, got };
+}
+type Setup = Awaited<ReturnType<typeof setup>>;
+
+/** Opens the agent's position under a RE-ENTER call of its own, as the first test does: the swap, then the enter planned again. */
+async function openPosition(t: Setup, dollars: number): Promise<PoolPosition> {
+  const { pool, usdc } = t;
+  const call = t.call('RE-ENTER', pool.ref.id);
+  const usd = usdcAmount('testnet', dollars);
+  const first = planEntry({ venue: pool.ref, state: await pool.readVenue(), wallet: await t.walletNow(), give: [usd], feeReserveTinybar: RESERVE });
+  const bought = t.got(await t.run(call, first.swap!), HBAR);
+  const give = [{ token: usdc, amount: usd.amount - first.swap!.give.amount }, { token: HBAR, amount: bought }];
+  await t.run(call, planEnter({ venue: pool.ref, state: await pool.readVenue(), wallet: await t.walletNow(), give, feeReserveTinybar: RESERVE, range: first.range }).enter);
+  const open = (await pool.readPositions(t.agent.id)).filter((p) => p.open);
+  expect(open).toHaveLength(1);
+  return open[0]!;
+}
+
+/** The range and the `into` of an addition to this position, as the agent takes them from its own read. */
+function target(position: PoolPosition): { range: { tickLower: number; tickUpper: number }; into: { tokenSerial: number; liquidity: bigint } } {
+  const { tokenSerial, tickLower, tickUpper, liquidity } = position.range;
+  return { range: { tickLower, tickUpper }, into: { tokenSerial, liquidity } };
+}
+
+function planRefusalOf(plan: () => unknown): string | undefined {
+  try {
+    plan();
+  } catch (err) {
+    if (err instanceof PlanRefused) return err.code;
+    throw err;
+  }
+  return undefined;
 }
 
 describe('a pool position, from dollars to actions and back', () => {
@@ -239,6 +270,114 @@ describe('a pool position, from dollars to actions and back', () => {
     // A fresh plan under the same call goes through.
     const again = planEntry({ venue: pool.ref, state: await pool.readVenue(), wallet: await t.walletNow(), give: [usdcAmount('testnet', DOLLARS)], feeReserveTinybar: RESERVE });
     await t.run(reenter, again.swap!);
+  });
+});
+
+describe('adding to the open pool position, from dollars to the same position NFT', () => {
+  it('puts a second RE-ENTER\'s money into the open position: one swap inside the pool, then the addition into the same serial, and nothing more under that call', async () => {
+    const t = await setup();
+    const { world, agent, usdc, pool } = t;
+    t.leash.maxUsdByGrade.A = 2 * DOLLARS; // room beside the open position
+    const opened = await openPosition(t, 3);
+    const { range, into } = target(opened);
+    const nfts = world.positionCount();
+
+    // ----- RE-ENTER: $2 of USDC into the position already open -----
+    const reenter = t.call('RE-ENTER', pool.ref.id);
+    const plan = planEntry({ venue: pool.ref, state: await pool.readVenue(), wallet: await t.walletNow(), give: [usdcAmount('testnet', 2)], feeReserveTinybar: RESERVE, range, into });
+    expect(plan.actions.map((a) => a.kind)).toEqual(['swap', 'enter']);
+    expect(plan.enter).toMatchObject({ range, into });
+    // The venue's own check, asked before anything is sent: it reads the position and the price afresh, returns
+    // its fee and sends nothing.
+    const sentBeforeCheck = world.sent.length;
+    const checked = await pool.check(plan.enter);
+    expect(checked.venueFee!.amount > 0n).toBe(true);
+    expect(world.sent).toHaveLength(sentBeforeCheck);
+
+    const swapReceipt = await t.run(reenter, plan.swap!);
+    const bought = t.got(swapReceipt, HBAR);
+    expect(bought >= plan.swap!.min.amount).toBe(true);
+    // Planned again from what the swap paid and a fresh read: the same position, the same range.
+    const give = [{ token: usdc, amount: 2_000_000n - plan.swap!.give.amount }, { token: HBAR, amount: bought }];
+    const addition = planEnter({ venue: pool.ref, state: await pool.readVenue(), wallet: await t.walletNow(), give, feeReserveTinybar: RESERVE, range, into }).enter;
+    expect(addition).toMatchObject({ range, into });
+    const receipt = (await t.run(reenter, addition)) as PoolActionReceipt;
+    expect(receipt.action).toBe('enter');
+    expect(receipt.venueFee!.amount > 0n).toBe(true);
+    expect(receipt.position).toMatchObject({ tokenSerial: into.tokenSerial, ...range });
+    const added = receipt.position!.liquidity - into.liquidity;
+    expect(added > 0n).toBe(true);
+
+    // From the stand-in's own record: no second NFT, one open position, its liquidity raised once.
+    expect(world.positionCount()).toBe(nfts);
+    expect(world.positionsOf(agent.evm)).toEqual([expect.objectContaining({ ...range, liquidity: into.liquidity + added })]);
+    expect(world.openAllowances()).toEqual([]);
+    expect(world.tokenOf(t.whbar, agent.evm)).toBe(0n);
+    expect(world.hbarOf(agent.evm) >= RESERVE).toBe(true);
+    const read = await pool.readPosition(agent.id);
+    expect(read.range).toMatchObject({ tokenSerial: into.tokenSerial, ...range, liquidity: into.liquidity + added, inRange: true });
+    // The position now holds both entries: the two dollars less the swap's fee and a few units of rounding.
+    expect(read.valueUsd - opened.valueUsd).toBeGreaterThan(2 * 0.99);
+
+    // ----- the call is spent: no second swap, no second addition, however freshly planned -----
+    const now = target((await pool.readPositions(agent.id))[0]!);
+    expect(now.into.liquidity).toBe(into.liquidity + added);
+    const more = planEntry({ venue: pool.ref, state: await pool.readVenue(), wallet: await t.walletNow(), give: [usdcAmount('testnet', 1)], feeReserveTinybar: RESERVE, ...now });
+    const sentAfter = world.sent.length;
+    await expect(t.run(reenter, more.swap!)).rejects.toMatchObject({ code: 'already-done' });
+    await expect(t.run(reenter, more.enter)).rejects.toMatchObject({ code: 'already-done' });
+    await expect(t.run(reenter, addition)).rejects.toMatchObject({ code: 'already-done' });
+    expect(world.sent).toHaveLength(sentAfter);
+    expect(world.positionsOf(agent.evm)).toEqual([expect.objectContaining({ liquidity: into.liquidity + added })]);
+
+    // The same addition is one the venue takes: under the next call it goes into the same NFT.
+    const next = (await t.run(t.call('RE-ENTER', pool.ref.id), more.enter)) as PoolActionReceipt;
+    expect(next.position?.tokenSerial).toBe(into.tokenSerial);
+    expect(world.positionCount()).toBe(nfts);
+    expect(world.positionsOf(agent.evm)).toHaveLength(1);
+  });
+
+  it('fails safe when the price moves between the plan and the send of an addition: the venue refuses, nothing moves, the call is kept', async () => {
+    const t = await setup();
+    const { world, agent, usdc, pool } = t;
+    t.leash.maxUsdByGrade.A = 2 * DOLLARS;
+    const opened = await openPosition(t, 3);
+    const { range, into } = target(opened);
+    const nfts = world.positionCount();
+    const reenter = t.call('RE-ENTER', pool.ref.id);
+    const plan = planEntry({ venue: pool.ref, state: await pool.readVenue(), wallet: await t.walletNow(), give: [usdcAmount('testnet', 2)], feeReserveTinybar: RESERVE, range, into });
+    const bought = t.got(await t.run(reenter, plan.swap!), HBAR);
+    const give = [{ token: usdc, amount: 2_000_000n - plan.swap!.give.amount }, { token: HBAR, amount: bought }];
+    const addition = planEnter({ venue: pool.ref, state: await pool.readVenue(), wallet: await t.walletNow(), give, feeReserveTinybar: RESERVE, range, into }).enter;
+
+    const tick = (await pool.readVenue()).pool!.tick;
+    // Past the upper edge, and inside the range but within the allowed move of its lower edge.
+    for (const moved of [range.tickUpper + 60, range.tickLower + 10]) {
+      world.setTick(t.poolId, moved);
+      const sent = world.sent.length;
+      await expect(pool.check(addition)).rejects.toMatchObject({ code: 'position-out-of-range' });
+      const err = await t.run(reenter, addition).then(() => undefined, (e: unknown) => e);
+      expect(err).toBeInstanceOf(VenueRefused);
+      expect((err as VenueRefused).code).toBe('position-out-of-range');
+      // Refused on the fresh read, before any allowance or call was sent.
+      expect(world.sent).toHaveLength(sent);
+      expect(world.openAllowances()).toEqual([]);
+      expect(world.positionsOf(agent.evm)).toEqual([expect.objectContaining({ ...range, liquidity: into.liquidity })]);
+      // Planned again at that price, the planner refuses it as well.
+      const state = await pool.readVenue();
+      const wallet = await t.walletNow();
+      expect(planRefusalOf(() => planEnter({ venue: pool.ref, state, wallet, give, feeReserveTinybar: RESERVE, range, into }))).toBe('out-of-range');
+    }
+
+    // The price comes back: a fresh plan under the same call goes through, once, into the same NFT.
+    world.setTick(t.poolId, tick);
+    const fresh = planEnter({ venue: pool.ref, state: await pool.readVenue(), wallet: await t.walletNow(), give, feeReserveTinybar: RESERVE, range, into }).enter;
+    const receipt = (await t.run(reenter, fresh)) as PoolActionReceipt;
+    expect(receipt.position?.tokenSerial).toBe(into.tokenSerial);
+    expect(world.positionCount()).toBe(nfts);
+    expect(world.positionsOf(agent.evm)).toEqual([expect.objectContaining({ liquidity: receipt.position!.liquidity })]);
+    expect(receipt.position!.liquidity > into.liquidity).toBe(true);
+    await expect(t.run(reenter, fresh)).rejects.toMatchObject({ code: 'already-done' });
   });
 });
 
