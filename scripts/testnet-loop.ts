@@ -6,16 +6,20 @@
 //   5. the agent takes half the position out
 //   6. the agent takes the rest out
 //   7. the agent buys a little of another token and sells it back
+// and, only when asked for by name, after step 3:
+//   add. the agent adds to its open position, in that position's own range
 // Every transaction is printed with its HashScan link. It ends with what each account spent.
 //
 // Usage: STAKEOUT_NETWORK=testnet STAKEOUT_KEYRING_SERVICE=<service> STAKEOUT_AGENT_KEY=<entry>
 //        STAKEOUT_TESTER_KEY=<entry> npx tsx scripts/testnet-loop.ts
 // Optional: STAKEOUT_LOOP_STEPS=3,4 runs only those steps (each step reads what it needs from the chain);
+//           STAKEOUT_LOOP_STEPS=2,3,add,4 opens a position, lets it earn fees, adds to it and collects;
 //           STAKEOUT_AGENT_FLOOR_HBAR / STAKEOUT_TESTER_FLOOR_HBAR stop the run before a step if a balance is lower.
-import { NETWORKS, netFromEnv } from '../src/config.js';
+import { NETWORKS, longZero, netFromEnv } from '../src/config.js';
 import { signerFromKeyring, type Signer } from '../src/hedera.js';
 import { KEY_NAMES } from '../src/keys.js';
 import type { TokenAmount } from '../src/types.js';
+import { erc20Abi, positionManagerAbi } from '../src/venues/abis.js';
 import {
   HBAR,
   HederaSender,
@@ -35,12 +39,14 @@ const HBAR_TO_USDC = 10_000_000n; // step 1: 0.1 HBAR
 const POSITION_USDC = 1_000_000n; // step 2: 1 USDC plus the HBAR that matches it
 const TESTER_SWAP_HBAR = 100_000_000n; // step 3: 1 HBAR each way
 const HOLDING_BUY_HBAR = 30_000_000n; // step 7: 0.3 HBAR
+const ADD_USDC = 500_000n; // step add: 0.5 USDC plus the HBAR that matches it
 const OTHER_TOKEN = { tokenId: '0.0.1183558', poolId: '0.0.2661057' }; // testnet SAUCE and its HBAR pool
 const SLIPPAGE_BPS = 100;
 
 const chain = new MirrorChain('testnet');
 const only = (process.env.STAKEOUT_LOOP_STEPS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const wants = (step: number): boolean => only.length === 0 || only.includes(String(step));
+const wantsNamed = (step: string): boolean => only.includes(step); // a step that runs only when named
 const floorOf = (name: string): bigint => BigInt(Math.round(Number(process.env[name] ?? '0') * 1e8));
 const floors = { agent: floorOf('STAKEOUT_AGENT_FLOOR_HBAR'), tester: floorOf('STAKEOUT_TESTER_FLOOR_HBAR') };
 
@@ -159,6 +165,90 @@ try {
     check(testerUsdc > 0n, 'the tester holds USDC to swap back');
     const back = await testerPool.planSwap({ token: usdc, amount: testerUsdc }, SLIPPAGE_BPS);
     report('tester', 'USDC to HBAR', await testerPool.execute(back, ++seq));
+  }
+
+  if (wantsNamed('add')) {
+    console.log('\nadd. agent adds to its open position, in its own range');
+    await guardBalances();
+    const manager = longZero(cfg.saucer.positionManager);
+    const whbar = cfg.tokens.whbar;
+    const usdcToken = pool.pool.tokens.find((t) => t.id === usdc)!;
+    // Everything the step compares, read from the chain: the position as the manager records it, the fees
+    // read back, the agent's balances and what it still allows the manager to take.
+    const snapshot = async (serial: number) => {
+      const raw = positionManagerAbi.decodeFunctionResult('positions', await chain.call({ to: manager, data: positionManagerAbi.encodeFunctionData('positions', [serial]) }));
+      const read = await pool.readPosition(agentId);
+      const allowance = BigInt(
+        erc20Abi.decodeFunctionResult('allowance', await chain.call({ to: usdcToken.address, data: erc20Abi.encodeFunctionData('allowance', [agentSender.evmAddress, manager]) }))[0],
+      );
+      return {
+        liquidity: BigInt(raw.liquidity),
+        owed: [BigInt(raw.tokensOwed0), BigInt(raw.tokensOwed1)] as const,
+        readSerial: read.range?.tokenSerial,
+        unclaimed: read.unclaimed,
+        hbar: await hbarBalance(agentId),
+        usdc: await tokenBalance(agentId, usdc),
+        whbar: await tokenBalance(agentId, whbar),
+        allowance,
+      };
+    };
+    const print = (label: string, serial: number, s: Awaited<ReturnType<typeof snapshot>>): void => {
+      console.log(`  ${label}: position #${serial} liquidity ${s.liquidity}, owed ${s.owed[0]} / ${s.owed[1]}, unclaimed ${show(s.unclaimed)}`);
+      console.log(`  ${' '.repeat(label.length)}  agent ${fmt(s.hbar, 8)} HBAR, ${fmt(s.usdc, 6)} USDC, ${fmt(s.whbar, 8)} WHBAR; allowance to the manager ${s.allowance}`);
+    };
+
+    const open = await pool.readPosition(agentId);
+    check(open.open && open.range !== undefined, 'the agent has an open position to add to');
+    const range = open.range!;
+    const serial = range.tokenSerial;
+    check((await tokenBalance(agentId, usdc)) >= ADD_USDC, 'the agent holds enough USDC for the addition');
+    // HBAR that matches the USDC on the position's own range at this price, plus 2% so the USDC side is used in full.
+    const { sqrtPriceX96 } = await pool.pool.slot();
+    const usdcIsToken0 = pool.pool.tokens[0].id === usdc;
+    const big = 1n << 100n;
+    const sized = mintOutcome(
+      sqrtPriceX96,
+      sqrtRatioAtTick(range.tickLower),
+      sqrtRatioAtTick(range.tickUpper),
+      usdcIsToken0 ? ADD_USDC : big,
+      usdcIsToken0 ? big : ADD_USDC,
+    );
+    const hbarNeeded = usdcIsToken0 ? sized.amount1 : sized.amount0;
+    // Refused unless the position is the agent's only open one here and the price sits inside its range with room.
+    const action = await pool.planAddition(agentId, {
+      give: [
+        { token: usdc, amount: ADD_USDC },
+        { token: HBAR, amount: (hbarNeeded * 102n) / 100n },
+      ],
+      slippageBps: SLIPPAGE_BPS,
+    });
+    console.log(`  into #${action.into!.tokenSerial} holding ${action.into!.liquidity}, ticks ${action.range!.tickLower}..${action.range!.tickUpper}, minimums ${show(action.min)}`);
+    const { venueFee: offered } = await pool.check(action);
+    console.log(`  the venue's fee as the call offers it: ${fmt(offered?.amount ?? 0n, 8)} HBAR (the part not charged comes back)`);
+
+    const before = await snapshot(serial);
+    print('before', serial, before);
+    check(before.liquidity === action.into!.liquidity, 'the position holds what the plan saw');
+    const receipt = await pool.execute(action, ++seq);
+    report('agent', 'add', receipt);
+    const after = await snapshot(serial);
+    print('after ', serial, after);
+    const main = receipt.steps.find((step) => step.txId === receipt.txId);
+    console.log(
+      `  the addition: gas used ${main?.gasUsed}, network fee ${fmt(main?.feeTinybar ?? 0n, 8)} HBAR (all steps ${fmt(receipt.networkFee.amount, 8)}), venue fee ${fmt(receipt.venueFee?.amount ?? 0n, 8)} HBAR`,
+    );
+
+    // receipt.position.liquidity is the liquidity the position held plus what the contract's own reply says it
+    // added; the chain's figure after must match it.
+    const added = receipt.position!.liquidity - action.into!.liquidity;
+    check(receipt.position?.tokenSerial === serial && after.readSerial === serial, `the addition went into the same position NFT #${serial}`);
+    check(added > 0n && after.liquidity === before.liquidity + added, `the liquidity rose by the ${added} the contract reported`);
+    check(
+      after.unclaimed.every((u, i) => u.amount >= (before.unclaimed[i]?.amount ?? 0n)),
+      `the fees the position had earned did not fall (${show(before.unclaimed)} -> ${show(after.unclaimed)})`,
+    );
+    check(after.whbar === 0n, 'the agent holds no wrapped HBAR');
+    check(after.allowance === 0n, 'no allowance to the position manager is left');
   }
 
   if (wants(4)) {

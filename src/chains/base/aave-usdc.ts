@@ -87,6 +87,7 @@ export type RefusalCode =
   | 'split-connection'
   | 'deployment-mismatch'
   | 'unsupported-action'
+  | 'not-supported' // an action this venue takes, in a form it does not have: an enter that adds to a pool position
   | 'nothing-to-collect'
   | 'bad-action'
   | 'reserve-not-active'
@@ -647,6 +648,7 @@ function checkEnter(action: Extract<Action, { kind: 'enter' }>): bigint {
   if (!sameAddress(give.token, USDC)) throw new Refusal('bad-action', `give names ${give.token}; this venue only takes USDC (${USDC})`);
   if (give.amount <= 0n || give.amount >= MAX_UINT256) throw new Refusal('bad-action', `give must be a positive amount, got ${give.amount}`);
   if (action.range !== undefined) throw new Refusal('bad-action', 'a lending position has no price range');
+  if (action.into !== undefined) throw new Refusal('not-supported', 'a lending position is not a pool position; an enter here supplies more and adds to no position by serial');
   // Aave has no minimum-out on a supply: it credits what it takes, one for one, and may round the credited balance
   // down by a wei or two. A floor up to the amount given counts as met; one above it can never be met.
   const min = minimumUsdc(action.min);

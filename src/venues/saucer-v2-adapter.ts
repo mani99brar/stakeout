@@ -4,6 +4,9 @@
 // How money moves here, in the venue's own documented way:
 // - enter: one multicall on the position manager, mint + refundETH. HBAR goes in as the call's value and the
 //   manager wraps it; the other token is pulled under an allowance set to exactly the amount the mint takes.
+// - enter with `into`: the same, with increaseLiquidity in place of mint, into the account's own open position
+//   in its own range. The manager checks no owner, range or liquidity on an addition, so every one of those
+//   checks is this adapter's, on a fresh read, before any allowance is set.
 // - exit: one multicall, decreaseLiquidity + collect + unwrapWHBAR. The token side is paid straight to the
 //   signer. The wrapped-HBAR side has to pass through the manager to be unwrapped, and the same call pays the
 //   HBAR on to the signer.
@@ -22,6 +25,7 @@ import {
   feeGrowthInside,
   exitMinimums,
   feesEarned,
+  insideWithMargin,
   mintMinimums,
   rangeAroundTick,
   sizeMint,
@@ -66,6 +70,19 @@ interface RawPosition {
   feeGrowthInside1LastX128: bigint;
   tokensOwed0: bigint;
   tokensOwed1: bigint;
+}
+
+type EnterAction = Extract<Action, { kind: 'enter' }>;
+
+/** An addition to the account's own open position, read afresh and checked; nothing has been sent. */
+interface Addition {
+  serial: number;
+  range: { tickLower: number; tickUpper: number };
+  liquidityBefore: bigint;
+  sized: { desired: [bigint, bigint]; liquidity: bigint; amount0: bigint; amount1: bigint };
+  min: [bigint, bigint];
+  /** The venue's fee as the call offers it: its charge with a little headroom, which comes back unused. */
+  venueFee: bigint;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -138,9 +155,10 @@ export class SaucerV2Adapter implements VenueAdapter {
   /**
    * The owner's position NFTs in this pool that still have liquidity or money owed, as the position manager
    * records them: no prices and no fee estimate, so it works whatever state the pool's price is in.
-   * Only NFTs the owner brought in itself count; see broughtInBy.
+   * Only NFTs the owner brought in itself count; see broughtInBy. The history of `freshSerial` is read again
+   * whatever verdict is kept for it.
    */
-  private async rawPositions(owner: string): Promise<{ evmAddress: string; raws: RawPosition[] }> {
+  private async rawPositions(owner: string, freshSerial?: number): Promise<{ evmAddress: string; raws: RawPosition[] }> {
     const account = await this.chain.get<{ account?: string; evm_address?: string }>(`/api/v1/accounts/${owner}?transactions=false`);
     if (!account.account || !account.evm_address) throw new Error(`mirror node does not know account ${owner}`);
     const accountId = account.account;
@@ -153,7 +171,7 @@ export class SaucerV2Adapter implements VenueAdapter {
     const raws = (await Promise.all(serials.map((serial) => this.rawPosition(serial)))).filter(
       (raw): raw is RawPosition => raw !== null && (raw.liquidity > 0n || raw.tokensOwed0 > 0n || raw.tokensOwed1 > 0n),
     );
-    const own = await Promise.all(raws.map((raw) => this.broughtInBy(accountId, raw.serial)));
+    const own = await Promise.all(raws.map((raw) => this.broughtInBy(accountId, raw.serial, raw.serial === freshSerial)));
     return { evmAddress: account.evm_address, raws: raws.filter((_, i) => own[i]) };
   }
 
@@ -168,11 +186,14 @@ export class SaucerV2Adapter implements VenueAdapter {
    * gives an NFT before sending it, the read stays one call. A history that cannot be read, or that does not show
    * the NFT coming in, fails the read like any other position read: a position that may be the account's own is
    * never set aside on a guess. A verdict that was read is kept, since only the account can move the NFT on.
+   *
+   * `fresh` reads the history again even when a verdict is kept: the account may have sent the NFT away since,
+   * and another account sent it back. Money going into a position reads it so, never from a kept verdict.
    */
-  private async broughtInBy(accountId: string, serial: number): Promise<boolean> {
+  private async broughtInBy(accountId: string, serial: number, fresh = false): Promise<boolean> {
     const key = `${accountId}|${serial}`;
     const known = this.broughtIn.get(key);
-    if (known !== undefined) return known;
+    if (known !== undefined && !fresh) return known;
     const path = `/api/v1/tokens/${this.pool.cfg.saucer.positionNft}/nfts/${serial}/transactions?order=desc&limit=100`;
     const body = await this.chain.get<{ transactions?: unknown } | null>(path);
     const rows = body?.transactions;
@@ -189,7 +210,7 @@ export class SaucerV2Adapter implements VenueAdapter {
     if (!newest) throw new Error(`the mirror node's history of position NFT ${serial} does not show it coming into ${accountId}`);
     const own = newest.payer === accountId;
     this.broughtIn.set(key, own);
-    if (!own) this.log(`${this.ref.id}: position NFT ${serial} is left alone: ${newest.payer} paid to bring it into ${accountId}, not ${accountId} itself`);
+    if (!own && known !== false) this.log(`${this.ref.id}: position NFT ${serial} is left alone: ${newest.payer} paid to bring it into ${accountId}, not ${accountId} itself`);
     return own;
   }
 
@@ -388,6 +409,36 @@ export class SaucerV2Adapter implements VenueAdapter {
     };
   }
 
+  /**
+   * Builds an enter that adds to the owner's own open position, in that position's range, with minimums as
+   * planEnter sets them. It names the position's serial and the liquidity it holds now, so the venue refuses
+   * the addition if the position has changed by the time it is sent. Refused when the owner has no open
+   * position of its own here, more than one, or one whose range does not hold the price with room to spare.
+   */
+  async planAddition(owner: string, input: { give: TokenAmount[]; slippageBps?: number }): Promise<EnterAction> {
+    const give = this.bothSides(input.give, 'give', false);
+    const raw = this.onlyOpen((await this.rawPositions(owner)).raws);
+    const range = { tickLower: raw.tickLower, tickUpper: raw.tickUpper };
+    const { sqrtPriceX96 } = await this.pool.slot();
+    this.checkInside(sqrtPriceX96, raw);
+    const sized = this.sizeEnter(sqrtPriceX96, range, give);
+    const min = mintMinimums(
+      sqrtPriceX96,
+      sqrtRatioAtTick(range.tickLower),
+      sqrtRatioAtTick(range.tickUpper),
+      sized.desired,
+      input.slippageBps ?? LIMITS.slippageBps,
+    );
+    return {
+      kind: 'enter',
+      venueId: this.ref.id,
+      give: this.pool.tokens.map((token, i) => ({ token: token.label, amount: give[i]! })),
+      min: this.pool.tokens.map((token, i) => ({ token: token.label, amount: min[i]! })),
+      range,
+      into: { tokenSerial: raw.serial, liquidity: raw.liquidity },
+    };
+  }
+
   /** Builds an exit action for a share of the owner's position, with minimums that allow `slippageBps` of price move. */
   async planExit(owner: string, fractionBps: number, slippageBps: number = LIMITS.slippageBps): Promise<Extract<Action, { kind: 'exit' }>> {
     const position = await this.readPosition(owner);
@@ -430,13 +481,28 @@ export class SaucerV2Adapter implements VenueAdapter {
 
   // ---------- money ----------
 
+  /**
+   * Reads what execute would check before it sends this action, and refuses as execute would, sending nothing.
+   * Only an addition to an open position has anything to check this way: every read and refusal of the send
+   * path, and the venue's fee, which it returns (as offered: the charge with its small headroom). Any other
+   * action returns at once without reading.
+   */
+  async check(action: Action): Promise<{ venueFee?: TokenAmount }> {
+    if (action.kind !== 'enter' || action.into === undefined) return {};
+    const sender = this.signerFor(action);
+    const addition = await this.readAddition(action, sender.accountId);
+    return { venueFee: { token: HBAR, amount: addition.venueFee } };
+  }
+
   async execute(action: Action, callSeq: number): Promise<PoolActionReceipt> {
-    if (action.venueId !== this.ref.id) throw new VenueRefused('wrong-venue', `action is for ${action.venueId}, this adapter is ${this.ref.id}`);
-    const sender = this.sender;
-    if (!sender) throw new VenueRefused('no-signer', 'this adapter was opened read-only');
+    const sender = this.signerFor(action);
     const cfg = NETWORKS[this.chain.network];
     switch (action.kind) {
       case 'enter':
+        // An enter that names a position adds to it and never mints; one that names none mints and never adds.
+        if (action.into !== undefined) {
+          return this.add(action, callSeq, new Runner(this.chain, sender, cfg, cfg.saucer.positionManager, this.runnerOpts), sender);
+        }
         return this.enter(action, callSeq, new Runner(this.chain, sender, cfg, cfg.saucer.positionManager, this.runnerOpts), sender);
       case 'exit':
         return this.exit(action, callSeq, new Runner(this.chain, sender, cfg, cfg.saucer.positionManager, this.runnerOpts), sender);
@@ -445,6 +511,13 @@ export class SaucerV2Adapter implements VenueAdapter {
       case 'swap':
         return this.swap(action, callSeq, new Runner(this.chain, sender, cfg, cfg.saucer.swapRouter, this.runnerOpts));
     }
+  }
+
+  /** The sender for an action meant for this venue; refused for another venue or a read-only adapter. */
+  private signerFor(action: Action): TxSender {
+    if (action.venueId !== this.ref.id) throw new VenueRefused('wrong-venue', `action is for ${action.venueId}, this adapter is ${this.ref.id}`);
+    if (!this.sender) throw new VenueRefused('no-signer', 'this adapter was opened read-only');
+    return this.sender;
   }
 
   private async enter(
@@ -520,6 +593,63 @@ export class SaucerV2Adapter implements VenueAdapter {
         tickLower: range.tickLower,
         tickUpper: range.tickUpper,
         liquidity: BigInt(minted.liquidity),
+      },
+      contractSays: [a, b].map((token, i) => ({ token: token.label, amount: used[i]! })),
+    });
+  }
+
+  /**
+   * Adds to the account's own open position, in its own range: one multicall, increaseLiquidity + refundETH,
+   * paid as a mint is. HBAR goes in as the call's value with the venue's fee; the other token under an allowance
+   * of exactly what the addition takes, taken back afterwards. Every check is made here again on a fresh read,
+   * whatever an earlier check said.
+   */
+  private async add(action: EnterAction, callSeq: number, runner: Runner, sender: TxSender): Promise<PoolActionReceipt> {
+    const addition = await this.readAddition(action, sender.accountId);
+    const { serial, range, sized, min } = addition;
+    const [a, b] = this.pool.tokens;
+    const hbarIn = a.isHbar ? sized.desired[0] : b.isHbar ? sized.desired[1] : 0n;
+    const increase = positionManagerAbi.encodeFunctionData('increaseLiquidity', [
+      {
+        tokenSN: serial,
+        amount0Desired: sized.desired[0],
+        amount1Desired: sized.desired[1],
+        amount0Min: min[0],
+        amount1Min: min[1],
+        deadline: runner.deadline(),
+      },
+    ]);
+    // refundETH sends back any HBAR the manager did not use: the fee headroom and the unused part of the HBAR side.
+    const data = positionManagerAbi.encodeFunctionData('multicall', [[increase, positionManagerAbi.encodeFunctionData('refundETH')]]);
+    const outcome = await runner.sendWithAllowance([a, b], async () => {
+      for (const [i, token] of [a, b].entries()) {
+        if (!token.isHbar && sized.desired[i]! > 0n) await runner.approveExactly(token, sized.desired[i]!);
+      }
+      // No escape for the dry run: an addition makes no NFT, so the mirror node's dry run runs to the end.
+      return runner.send(
+        `add to position ${serial} in ${this.ref.id} between ticks ${range.tickLower} and ${range.tickUpper}`,
+        this.pool.cfg.saucer.positionManager,
+        data,
+        GAS.increase,
+        addition.venueFee + hbarIn,
+      );
+    });
+
+    const results = positionManagerAbi.decodeFunctionResult('multicall', outcome.callResult ?? '0x')[0] as string[];
+    const added = positionManagerAbi.decodeFunctionResult('increaseLiquidity', results[0]!);
+    const used: [bigint, bigint] = [BigInt(added.amount0), BigInt(added.amount1)];
+    const hbarSide = a.isHbar ? 0 : b.isHbar ? 1 : -1;
+    // As for a mint: HBAR that left beyond the network fee and the HBAR put into the pool is the venue's fee.
+    const hbarOut = -(outcome.hbarDelta + outcome.feeTinybar);
+    const venueFee = hbarOut - (hbarSide === -1 ? 0n : used[hbarSide]!);
+    return runner.receipt(action, callSeq, this.ref.id, outcome, {
+      venueFee: { token: HBAR, amount: venueFee > 0n ? venueFee : 0n },
+      // The same position, holding its old liquidity and what this call added.
+      position: {
+        tokenSerial: serial,
+        tickLower: range.tickLower,
+        tickUpper: range.tickUpper,
+        liquidity: addition.liquidityBefore + BigInt(added.liquidity),
       },
       contractSays: [a, b].map((token, i) => ({ token: token.label, amount: used[i]! })),
     });
@@ -629,6 +759,83 @@ export class SaucerV2Adapter implements VenueAdapter {
   }
 
   // ---------- checks and sizing ----------
+
+  /**
+   * Everything an addition needs, read afresh and checked before any allowance is set or anything is sent, in
+   * this order: the amounts, and the range the action must name; the account's own positions here, with the
+   * history of the named serial read again; that exactly one of them is open and it is the one the action
+   * names, holding the liquidity and spanning the ticks it names; the pool's price inside that range with room
+   * for the allowed move; the minimums against what the addition would take; the venue's fee against its
+   * ceiling. check() and the send path both run this, so they cannot differ. A read that fails is refused as
+   * read-failed: nothing has moved, and the caller can tell.
+   */
+  private async readAddition(action: EnterAction, accountId: string): Promise<Addition> {
+    const into = action.into;
+    if (into === null || typeof into !== 'object' || !Number.isSafeInteger(into.tokenSerial) || typeof into.liquidity !== 'bigint') {
+      throw new VenueRefused('bad-amounts', 'an addition names the serial of the position and the liquidity it held');
+    }
+    const give = this.bothSides(action.give, 'give', false);
+    const min = this.bothSides(action.min, 'min', true);
+    const range = action.range;
+    if (!range) throw new VenueRefused('bad-range', `an addition to position ${into.tokenSerial} must name that position's range`);
+    this.checkRange(range);
+
+    const { raws } = await this.readOrRefuse(`the position NFTs of ${accountId}`, () => this.rawPositions(accountId, into.tokenSerial));
+    const raw = this.onlyOpen(raws);
+    if (raw.serial !== into.tokenSerial || raw.liquidity !== into.liquidity) {
+      throw new VenueRefused(
+        'position-changed',
+        `the open position in ${this.ref.id} is ${raw.serial} holding ${raw.liquidity}; the addition was planned for ${into.tokenSerial} holding ${into.liquidity}`,
+      );
+    }
+    if (raw.tickLower !== range.tickLower || raw.tickUpper !== range.tickUpper) {
+      throw new VenueRefused(
+        'position-changed',
+        `position ${raw.serial} spans ticks ${raw.tickLower}..${raw.tickUpper}, not the ${range.tickLower}..${range.tickUpper} the addition names`,
+      );
+    }
+
+    const { sqrtPriceX96 } = await this.readOrRefuse(`the price of ${this.ref.id}`, () => this.pool.slot());
+    this.checkInside(sqrtPriceX96, raw);
+    const sized = this.sizeEnter(sqrtPriceX96, range, give);
+    this.checkMinimums(min, [sized.amount0, sized.amount1], 'the addition would take');
+    const venueFee = await this.readOrRefuse(`the venue fee of ${this.ref.id}`, () => this.mintFeeTinybar());
+    return { serial: raw.serial, range, liquidityBefore: raw.liquidity, sized, min, venueFee };
+  }
+
+  /** The one open position the account brought in itself; refused when there is none, or more than one. */
+  private onlyOpen(raws: RawPosition[]): RawPosition {
+    const open = raws.filter((raw) => raw.liquidity > 0n);
+    const [only] = open;
+    if (!only) throw new VenueRefused('no-position', `no open position of the account's own in ${this.ref.id} to add to`);
+    if (open.length > 1) {
+      throw new VenueRefused(
+        'position-changed',
+        `${open.length} positions of the account's own are open in ${this.ref.id} (${open.map((raw) => raw.serial).join(', ')}); an addition goes only where exactly one is`,
+      );
+    }
+    return only;
+  }
+
+  /** In the position's range and not at its edge: the price stays strictly inside after the allowed move either way. */
+  private checkInside(sqrtPriceX96: bigint, raw: RawPosition): void {
+    if (!insideWithMargin(sqrtPriceX96, raw.tickLower, raw.tickUpper, LIMITS.slippageBps)) {
+      throw new VenueRefused(
+        'position-out-of-range',
+        `the price of ${this.ref.id} is outside ticks ${raw.tickLower}..${raw.tickUpper} of position ${raw.serial}, on an edge, or within ${LIMITS.slippageBps} basis points of one`,
+      );
+    }
+  }
+
+  /** Runs a read an addition needs. One that fails is a refusal: nothing has been sent, and the caller can tell. */
+  private async readOrRefuse<T>(what: string, read: () => Promise<T>): Promise<T> {
+    try {
+      return await read();
+    } catch (err) {
+      if (err instanceof VenueRefused) throw err;
+      throw new VenueRefused('read-failed', `${what} could not be read, so nothing was sent: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   /** Reads a list of amounts as [token0, token1]. Unknown or repeated tokens are refused. */
   private bothSides(list: TokenAmount[], what: 'give' | 'min', needBoth: boolean): [bigint, bigint] {

@@ -1,7 +1,10 @@
 // A small in-memory stand-in for the mirror node, SaucerSwap V2's contracts and the transaction sender.
 // It refuses what the real services refuse: calls without an allowance, without the mint fee, past their
-// deadline, under their minimums, from someone who does not own the position, or paying a token to an
-// account that cannot hold it. A dry run of a mint stops at the NFT step, as the real mirror node's does.
+// deadline, under their minimums, a decrease or collect from someone who does not own the position, or paying
+// a token to an account that cannot hold it. A dry run of a mint stops at the NFT step, as the real mirror
+// node's does. An addition to a position (increaseLiquidity) is accepted as the real manager accepts it: from
+// any caller, into a closed or out-of-range position, with a dry run that runs to the end
+// (test/venues/mainnet-read.live.test.ts pins each of these against the testnet manager).
 import { getAddress } from 'ethers';
 import { NETWORKS, longZero, type Network } from '../../src/config.js';
 import { erc20Abi, factoryAbi, poolAbi, positionManagerAbi, quoterAbi, swapRouterAbi } from '../../src/venues/abis.js';
@@ -146,6 +149,32 @@ export class FakeWorld implements ChainReader {
   /** Moves a pool's price, as trading by others would between a plan and its execution. */
   setTick(poolId: string, tick: number): void {
     this.poolById(poolId).sqrtPriceX96 = sqrtRatioAtTick(tick);
+  }
+
+  /**
+   * Hands a position NFT from its holder to another account, in a transfer `payer` paid for, and writes the row
+   * the mirror node lists for it. The holder must be the payer or have let the payer move it; that is not
+   * modelled, as the tests only need the history the transfer leaves.
+   */
+  transferPosition(serial: number, to: FakeAccount, payer: FakeAccount): void {
+    const p = this.state.positions.get(serial);
+    if (!p) throw new Error(`no position NFT ${serial}`);
+    const from = [...this.accounts.values()].find((a) => a.evm === p.owner);
+    p.owner = to.evm;
+    const counter = ++this.txCounter;
+    const nanos = String(counter).padStart(9, '0');
+    const rows = this.nftRows.get(serial) ?? [];
+    rows.push({
+      // The same time scheme as recordMints, so rows sort by when they happened.
+      consensus_timestamp: `${this.nowSeconds}.${String(counter * 10).padStart(9, '0')}`,
+      is_approval: false,
+      nonce: 0,
+      receiver_account_id: to.id,
+      sender_account_id: from?.id ?? null,
+      transaction_id: `${payer.id}-${this.nowSeconds}-${nanos}`,
+      type: 'CRYPTOTRANSFER',
+    });
+    this.nftRows.set(serial, rows);
   }
 
   // ----- inspection -----
@@ -529,7 +558,7 @@ export class FakeWorld implements ChainReader {
           const m = call.args[0];
           if (BigInt(m.deadline) < BigInt(this.nowSeconds)) throw new Revert('Transaction too old');
           const pool = this.poolByTokens(m.token0 as string, m.token1 as string, Number(m.fee));
-          const fee = (this.mintFeeTinycents * BigInt(this.rate.hbar_equivalent)) / BigInt(this.rate.cent_equivalent);
+          const fee = this.mintFeeTinybar();
           if (valueLeft < fee) throw new Revert('MF');
           valueLeft -= fee;
           const out = mintOutcome(pool.sqrtPriceX96, sqrtRatioAtTick(Number(m.tickLower)), sqrtRatioAtTick(Number(m.tickUpper)), BigInt(m.amount0Desired), BigInt(m.amount1Desired));
@@ -550,6 +579,46 @@ export class FakeWorld implements ChainReader {
           const serial = this.state.nextSerial++;
           this.state.positions.set(serial, { owner: recipient, pool: pool.id, tickLower: Number(m.tickLower), tickUpper: Number(m.tickUpper), liquidity: out.liquidity, owed: [0n, 0n] });
           results.push(positionManagerAbi.encodeFunctionResult('mint', [serial, out.liquidity, out.amount0, out.amount1]));
+          break;
+        }
+        case 'increaseLiquidity': {
+          // As the real manager: no owner check, no range check and no liquidity check on the position. Anyone
+          // may add to any serial, closed or out of range, and the liquidity belongs to whoever holds the NFT.
+          // The checks run in the real contract's order.
+          const add = call.args[0];
+          // live: 'refuses a past deadline'
+          if (BigInt(add.deadline) < BigInt(this.nowSeconds)) throw new Revert('Transaction too old');
+          // live: 'refuses a serial that does not exist, with no reason'. Its pool key is empty.
+          const p = this.state.positions.get(Number(add.tokenSN));
+          if (!p) throw new Revert('');
+          const pool = this.poolById(p.pool);
+          // live: 'refuses an addition sent with no value'. The fee is charged before any token moves.
+          const fee = this.mintFeeTinybar();
+          if (valueLeft < fee) throw new Revert('MF');
+          valueLeft -= fee;
+          const out = mintOutcome(pool.sqrtPriceX96, sqrtRatioAtTick(p.tickLower), sqrtRatioAtTick(p.tickUpper), BigInt(add.amount0Desired), BigInt(add.amount1Desired));
+          if (out.liquidity === 0n) throw new Revert('zero liquidity');
+          // The real manager settles the fees the position earned at its old liquidity into what it is owed
+          // before it adds. Here each swap pays a position's share straight into `owed`, so that is already done
+          // and the addition leaves `owed` as it is.
+          // live: 'refuses a value that covers the fee but not the HBAR side'. The HBAR side is wrapped from what
+          // is left of the value after the fee; short of that, the manager pulls wrapped HBAR from the caller,
+          // who holds none and never approved any.
+          for (const [tokenId, amount] of [[pool.token0, out.amount0], [pool.token1, out.amount1]] as const) {
+            if (amount === 0n) continue;
+            if (tokenId === this.cfg.tokens.whbar && valueLeft >= amount) {
+              valueLeft -= amount; // wrapped from the call's value
+              this.credit(tokenId, pool.address, amount);
+            } else {
+              this.pull(tokenId, from, this.manager, pool.address, amount);
+            }
+          }
+          // live: 'refuses minimums above what the addition takes'. Checked after the tokens are paid in.
+          if (out.amount0 < BigInt(add.amount0Min) || out.amount1 < BigInt(add.amount1Min)) throw new Revert('Price slippage check');
+          // live: 'adds from an account that does not hold the NFT, to a position out of its range', and '..., to a
+          // closed position'. The dry run runs to the end: no NFT is made.
+          p.liquidity += out.liquidity;
+          results.push(positionManagerAbi.encodeFunctionResult('increaseLiquidity', [out.liquidity, out.amount0, out.amount1]));
           break;
         }
         case 'refundETH':
@@ -686,18 +755,27 @@ export class FakeWorld implements ChainReader {
     this.creditHbar(recipient, balance);
   }
 
+  /** The venue's fee for a mint or an addition, in tinybars at the current rate. */
+  private mintFeeTinybar(): bigint {
+    return (this.mintFeeTinycents * BigInt(this.rate.hbar_equivalent)) / BigInt(this.rate.cent_equivalent);
+  }
+
   private ownedPosition(from: string, serial: number): FakePosition {
     const p = this.state.positions.get(serial);
     if (!p || p.owner !== from) throw new Revert('not authorized');
     return p;
   }
 
-  /** transferFrom by a contract: needs the owner's allowance to that contract, and the balance. */
+  /**
+   * transferFrom by a contract: needs the balance, and the owner's allowance to that contract. The token service
+   * looks at the balance first: an account holding none of the token is refused for its balance, whatever its
+   * allowance (live: 'refuses a value that covers the fee but not the HBAR side').
+   */
   private pull(tokenId: string, owner: string, spender: string, to: string, amount: bigint): void {
     const key = `${tokenId}|${owner}|${spender}`;
     const allowed = this.state.allowances.get(key) ?? 0n;
-    if (allowed < amount) throw new Revert('SPENDER_DOES_NOT_HAVE_ALLOWANCE');
     if (this.tokenOf(tokenId, owner) < amount) throw new Revert('INSUFFICIENT_TOKEN_BALANCE');
+    if (allowed < amount) throw new Revert('SPENDER_DOES_NOT_HAVE_ALLOWANCE');
     this.state.allowances.set(key, allowed - amount);
     this.state.tokens.set(`${tokenId}|${owner}`, this.tokenOf(tokenId, owner) - amount);
     this.credit(tokenId, to, amount);

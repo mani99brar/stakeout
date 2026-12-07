@@ -171,6 +171,7 @@ describe('what it refuses before sending anything', () => {
     ['an amount of "everything"', enter(MAX), 'bad-action'],
     ['an amount that is a number', enter(USD, { give: [{ token: USDC_BASE, amount: 1_000_000 }] }), 'bad-action'],
     ['a price range on a loan', enter(USD, { range: { tickLower: -10, tickUpper: 10 } }), 'bad-action'],
+    ['an enter that adds to a pool position by serial', enter(USD, { into: { tokenSerial: 7, liquidity: 1_000n } }), 'not-supported'],
     ['a minimum in another token', enter(USD, { min: [{ token: AAVE_V3_BASE.aUsdc, amount: 1n }] }), 'bad-action'],
     ['a minimum above the amount given', enter(USD, { min: [{ token: USDC_BASE, amount: USD + 1n }] }), 'minimum-not-reachable'],
     ['a missing minimum list', enter(USD, { min: undefined }), 'bad-action'],
