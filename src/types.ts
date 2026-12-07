@@ -217,9 +217,22 @@ export interface PublishedCall {
 
 // ---------- actions (the only things that can move money) ----------
 
-/** The full list. The action module builds one of these from a published call and nothing else. */
+/**
+ * The full list. The action module builds one of these from a published call and nothing else.
+ *
+ * An enter opens a new position unless it carries `into`. With `into` it adds to the agent's own open pool
+ * position of that serial, in that position's range, and to no other: `liquidity` is what the position held
+ * when the action was planned, so an adapter can refuse an addition to a position that has changed since.
+ */
 export type Action =
-  | { kind: 'enter'; venueId: string; give: TokenAmount[]; min: TokenAmount[]; range?: { tickLower: number; tickUpper: number } }
+  | {
+      kind: 'enter';
+      venueId: string;
+      give: TokenAmount[];
+      min: TokenAmount[];
+      range?: { tickLower: number; tickUpper: number };
+      into?: { tokenSerial: number; liquidity: bigint };
+    }
   | { kind: 'exit'; venueId: string; fractionBps: number; min: TokenAmount[] }
   | { kind: 'collect'; venueId: string }
   // A swap inside one allowed venue: the loss stop's sale, or turning one placement's tokens into another's.
