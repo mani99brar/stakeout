@@ -15,7 +15,9 @@
 // An addition. Given `into`, the agent's own open pool position, planEntry and planEnter plan an enter that adds
 // to that position in its own range, which must be given; both are carried unchanged into the enter. It is
 // refused 'out-of-range' unless the price stays inside that range after the allowed move either way, on the
-// pool's price and again on the price the planned swap would leave, before any swap is planned.
+// pool's price and again on the price the planned swap would leave, before any swap is planned. That second
+// price is worked out from the pool's liquidity as read, which holds only between the two multiples of the tick
+// spacing around the pool's tick; a swap estimated to reach either is refused 'swap-crosses-tick'.
 //
 // Minimums. A swap's minimum is the pool's spot price less the pool fee, less `slippageBps`. An enter's and an
 // exit's minimums are what the pool would still take or pay if the price moved `slippageBps` either way first.
@@ -31,6 +33,8 @@ import {
   amountsForLiquidity,
   exitMinimums,
   insideWithMargin,
+  MAX_TICK,
+  MIN_TICK,
   mintMinimums,
   priceToken1PerToken0,
   Q96,
@@ -73,6 +77,9 @@ export type PlanRefusal =
   // an addition to an open position whose range the price is not inside with the allowed move to spare, now or
   // after the planned swap: outside it, on an edge, or within that move of one
   | 'out-of-range'
+  // an addition whose balancing swap would carry the pool's price to or past a tick where the pool's liquidity
+  // can change, so the price it would leave cannot be worked out from the liquidity read
+  | 'swap-crosses-tick'
   | 'no-position'; // there is no open position to exit
 
 /** The planner could not make a plan. Nothing was sent; nothing is ever sent from here. */
@@ -338,8 +345,9 @@ function mustBeInside(sqrtPriceX96: bigint, range: TickRange, slippageBps: numbe
 /**
  * The pool's sqrt price after a swap of `amountIn` of one token, worked out from the swap's size, less the pool
  * fee, and the pool's liquidity in range, as the pool moves its price within one stretch of liquidity. The
- * state lists no ticks where that liquidity changes, so the estimate holds it constant over the whole move.
- * Rounded toward the larger move. Null when the state carries no liquidity in range to work it out from.
+ * estimate holds that liquidity constant over the whole move, which is true only while the price stays inside
+ * liquidityStretch; the caller checks that. Rounded toward the larger move. Null when the state carries no
+ * liquidity in range to work it out from.
  */
 function priceAfterSwap(view: PoolView, sell: 0 | 1, amountIn: bigint): bigint | null {
   const liquidity = view.liquidity;
@@ -354,6 +362,31 @@ function priceAfterSwap(view: PoolView, sell: 0 | 1, amountIn: bigint): bigint |
   // token1 in: it rises.
   const step = amount * Q96;
   return price + step / liquidity + (step % liquidity === 0n ? 0n : 1n);
+}
+
+/**
+ * Where a swap through the pool is estimated to leave its price: the estimate planEntry holds an addition's
+ * balancing swap to (see priceAfterSwap), for the same pool state. Null when the state carries no liquidity in
+ * range to work it out from. It decides nothing: a caller weighs what the price it gives would leave to add.
+ */
+export function swapLeavesPrice(venue: VenueRef, state: VenueState, swap: SwapAction): bigint | null {
+  const view = poolView(venue, state);
+  const sell = view.labels.indexOf(labelOn(venue.network, swap.give.token));
+  if (sell !== 0 && sell !== 1) throw new PlanRefused('not-a-venue-token', `${swap.give.token} is not a token of ${venue.id}`);
+  return priceAfterSwap(view, sell, swap.give.amount);
+}
+
+/**
+ * The ticks between which the pool's liquidity in range is known to stay as read: the two multiples of the tick
+ * spacing around the pool's tick. That liquidity changes only at a tick where a position starts or ends, and
+ * positions start and end only on multiples of the spacing. The pool's own tick is used, not one worked out
+ * from its price: a pool whose price came down exactly onto a multiple keeps the tick below it, and its
+ * liquidity is that of the stretch below. Held to the ticks a price can have.
+ */
+function liquidityStretch(view: PoolView): { lower: number; upper: number } {
+  const lower = Math.floor(view.tick / view.tickSpacing) * view.tickSpacing;
+  const bounded = (tick: number): number => Math.min(MAX_TICK, Math.max(MIN_TICK, tick));
+  return { lower: bounded(lower), upper: bounded(lower + view.tickSpacing) };
 }
 
 function enterFromAmounts(view: PoolView, venue: VenueRef, range: TickRange, give: [bigint, bigint], slippageBps: number, into?: AddTo): EnterAction {
@@ -444,7 +477,9 @@ export function planEnter(input: Omit<EntryInput, 'tradedThrough'>): EntryPlan {
  * An addition to an open position (`into`, with that position's own `range`): the same, balanced to that range
  * rather than one around the price. Before the swap is planned the price must be inside the range with the
  * allowed move to spare, on the pool's price and on the price the swap itself would leave; otherwise the plan
- * is refused 'out-of-range' and nothing is planned.
+ * is refused 'out-of-range' and nothing is planned. Where that swap would carry the price to or past a multiple
+ * of the tick spacing around the pool's tick, where the pool's liquidity can change, the price it would leave
+ * cannot be worked out from the liquidity read: the plan is refused 'swap-crosses-tick' and nothing is planned.
  *
  * A token holding: the enter alone; it buys the token through its one pool. Its `give` must be the token that
  * pool pairs it with. A holding paired with HBAR cannot be planned from USDC: the USDC would first have to be
@@ -473,6 +508,17 @@ export function planEntry(input: EntryInput): EntryPlan {
       const moved = priceAfterSwap(view, balance.sell, balance.amount);
       if (moved === null) throw new PlanRefused('out-of-range', `the state of ${input.venue.id} carries no liquidity in range to tell where the swap would leave the price`);
       mustBeInside(moved, range, slippageBps, `the price the swap of ${balance.amount} of ${view.labels[balance.sell]} would leave in ${input.venue.id}`);
+      // That price holds the liquidity read constant, so it stands only strictly between the two ticks where that
+      // liquidity can change. One that lands on either of them counts as past it.
+      const stretch = liquidityStretch(view);
+      if (!(moved > sqrtRatioAtTick(stretch.lower) && moved < sqrtRatioAtTick(stretch.upper))) {
+        throw new PlanRefused(
+          'swap-crosses-tick',
+          `the swap of ${balance.amount} of ${view.labels[balance.sell]} that balances the addition would move the price of ${input.venue.id} ` +
+            "to or past a tick where the pool's liquidity can change, so the price it would leave cannot be worked out from the liquidity read, " +
+            `which holds only between ticks ${stretch.lower} and ${stretch.upper}: nothing is planned`,
+        );
+      }
     }
     if (least > 0n) {
       swap = {

@@ -14,7 +14,7 @@ import {
 import { LIMITS } from '../../src/config.js';
 import { minOut, type PoolQuote } from '../../src/rules/sale.js';
 import type { PositionState, TokenAmount, VenueRef, VenueState } from '../../src/types.js';
-import { amount0ForLiquidity, amount1ForLiquidity, amountsForLiquidity, exitMinimums, mintOutcome, rangeAroundTick, sqrtRatioAtTick } from '../../src/venues/v3-math.js';
+import { amount0ForLiquidity, amount1ForLiquidity, amountsForLiquidity, exitMinimums, mintOutcome, Q96, rangeAroundTick, sqrtRatioAtTick, tickAtSqrtRatio } from '../../src/venues/v3-math.js';
 
 // Testnet ids, as in src/config.ts. The pool is USDC (token0, 6 decimals) against wrapped HBAR (token1, 8).
 const USDC = '0.0.5449';
@@ -264,6 +264,15 @@ describe('adding to an open position in a pool', () => {
     const perUnit = sell === 0 ? amount0ForLiquidity(to, from, unit, true) : amount1ForLiquidity(from, to, unit, true);
     return (lessFee * unit) / perUnit;
   };
+  /** Where selling `amountIn` of one side, less the pool fee, leaves the sqrt price at an unchanged liquidity, rounded toward the larger move. */
+  const priceAfter = (price: bigint, liquidity: bigint, sell: 0 | 1, amountIn: bigint): bigint => {
+    const lessFee = (amountIn * 997_000n) / 1_000_000n;
+    if (sell === 0) return (liquidity * Q96 * price) / (liquidity * Q96 + lessFee * price);
+    const step = lessFee * Q96;
+    return price + step / liquidity + (step % liquidity === 0n ? 0n : 1n);
+  };
+  /** The pool at any sqrt price, with its tick as the pool would report it there. */
+  const poolAt = (price: bigint, liquidity: bigint): VenueState => poolState(tickAtSqrtRatio(price), { sqrtPriceX96: price, liquidity });
 
   it("balances to the position's own range, not one around the price, and carries into and range into the enter", () => {
     const plan = planEntry(addition());
@@ -323,7 +332,8 @@ describe('adding to an open position in a pool', () => {
   });
 
   it('goes ahead with the price a little more than the allowed move inside either edge', () => {
-    for (const tick of [37080, 38940]) {
+    // 70 ticks inside each edge, and off the multiples of the spacing, where the pool's liquidity can change.
+    for (const tick of [37090, 38930]) {
       for (const give of [[usdcAmount('testnet', 5)], [{ token: HBAR, amount: 4n * ONE_HBAR }]]) {
         const plan = planEntry(addition({ state: poolState(tick), give }));
         expect(plan.enter).toMatchObject({ range: OWN, into: INTO });
@@ -349,8 +359,9 @@ describe('adding to an open position in a pool', () => {
     expect(refused(() => planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(sold.amount, 0, tick, 36900) }) })))).toBe('out-of-range');
     // With no liquidity in range to tell, it is not taken as inside.
     expect(refused(() => planEntry(addition({ state: poolState(tick, { liquidity: 0n }) })))).toBe('out-of-range');
-    // Where the swap ends 60 ticks above the edge, past the margin, the same swap is planned.
-    const fits = planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(sold.amount, 0, tick, 37080) }) }));
+    // Where the swap ends 70 ticks above the edge, past the margin and short of the multiple of the spacing at
+    // 37080, the same swap is planned.
+    const fits = planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(sold.amount, 0, tick, 37090) }) }));
     expect(fits.swap!.give).toEqual(sold);
     expect(fits.enter.into).toEqual(INTO);
   });
@@ -362,8 +373,134 @@ describe('adding to an open position in a pool', () => {
     const sold = planEntry(addition({ state: poolState(tick), give })).swap!.give;
     expect(sold.token).toBe(HBAR);
     expect(refused(() => planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(sold.amount, 1, tick, 38960) }), give })))).toBe('out-of-range');
-    const fits = planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(sold.amount, 1, tick, 38940) }), give }));
+    // 70 ticks below the edge, past the margin and short of the multiple at 38940: the same swap is planned.
+    const fits = planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(sold.amount, 1, tick, 38930) }), give }));
     expect(fits.swap!.give).toEqual(sold);
+  });
+
+  describe("a swap that would carry the price past a multiple of the tick spacing, where the pool's liquidity can change", () => {
+    // The pool's tick is 37530 and its spacing 60, so the liquidity read holds between ticks 37500 and 37560.
+    const tick = 37530;
+    const HBAR_IN = [{ token: HBAR, amount: 4n * ONE_HBAR }];
+    const soldUsdc = (): TokenAmount => planEntry(addition({ state: poolState(tick) })).swap!.give;
+    const soldHbar = (): TokenAmount => planEntry(addition({ state: poolState(tick), give: HBAR_IN })).swap!.give;
+    function refusal(run: () => unknown): PlanRefused {
+      try {
+        run();
+      } catch (err) {
+        expect(err).toBeInstanceOf(PlanRefused);
+        return err as PlanRefused;
+      }
+      throw new Error('the plan was made');
+    }
+
+    it.each([
+      ['selling USDC, past one multiple', USDC, 37530, 37400],
+      ['selling USDC, past four multiples', USDC, 37930, 37700],
+      ['selling HBAR, past one multiple', HBAR, 37530, 37580],
+      ['selling HBAR, past three multiples', HBAR, 37530, 37700],
+    ] as [string, string, number, number][])('refuses an addition whose swap ends far inside the range but %s', (_what, token, from, to) => {
+      const give = token === HBAR ? HBAR_IN : [usdcAmount('testnet', 5)];
+      const sell = token === HBAR ? 1 : 0;
+      const sold = planEntry(addition({ state: poolState(from), give })).swap!.give;
+      expect(sold.token).toBe(token);
+      const liquidity = liquidityMoving(sold.amount, sell, from, to);
+      // At the liquidity read, the swap would end about at `to`: far inside the range, with the allowed move to spare.
+      const end = tickAtSqrtRatio(priceAfter(sqrtRatioAtTick(from), liquidity, sell, sold.amount));
+      expect(Math.abs(end - to)).toBeLessThanOrEqual(1);
+      const err = refusal(() => planEntry(addition({ state: poolState(from, { liquidity }), give })));
+      expect(err.code).toBe('swap-crosses-tick');
+      expect(err.message).toMatch(/past a tick where the pool's liquidity can change/);
+      expect(err.message).toMatch(/cannot be worked out/);
+      expect(err.message).not.toMatch(/inside ticks/);
+    });
+
+    it('plans a swap that ends between the two multiples around the price, the same swap as in a deep pool', () => {
+      const usdc = soldUsdc();
+      const down = planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(usdc.amount, 0, tick, 37505) }) }));
+      expect(down.swap!.give).toEqual(usdc);
+      expect(down.enter).toMatchObject({ range: OWN, into: INTO });
+      const hbar = soldHbar();
+      const up = planEntry(addition({ state: poolState(tick, { liquidity: liquidityMoving(hbar.amount, 1, tick, 37555) }), give: HBAR_IN }));
+      expect(up.swap!.give).toEqual(hbar);
+      expect(up.enter).toMatchObject({ range: OWN, into: INTO });
+    });
+
+    it('refuses an estimate exactly on the multiple below, and plans one a unit above it', () => {
+      const lower = sqrtRatioAtTick(37500);
+      const sold = soldUsdc();
+      const liquidity = liquidityMoving(sold.amount, 0, tick, 37500);
+      const lessFee = (sold.amount * 997_000n) / 1_000_000n;
+      // The least start price from which selling `sold` leaves the sqrt price at `target` or above.
+      const startFor = (target: bigint): bigint => {
+        const top = target * liquidity * Q96;
+        const bottom = liquidity * Q96 - target * lessFee;
+        return top / bottom + (top % bottom === 0n ? 0n : 1n);
+      };
+      const onEdge = startFor(lower);
+      expect(priceAfter(onEdge, liquidity, 0, sold.amount)).toBe(lower);
+      expect(priceAfter(onEdge - 1n, liquidity, 0, sold.amount) < lower).toBe(true);
+      expect(tickAtSqrtRatio(onEdge)).toBe(tick); // the pool's tick, and so its stretch, is the same
+      expect(planEntry(addition({ state: poolAt(onEdge, 120_000_000_000n) })).swap!.give).toEqual(sold); // and so is the swap
+      expect(refused(() => planEntry(addition({ state: poolAt(onEdge, liquidity) })))).toBe('swap-crosses-tick');
+
+      const aboveEdge = startFor(lower + 1n);
+      expect(priceAfter(aboveEdge, liquidity, 0, sold.amount)).toBe(lower + 1n);
+      const plan = planEntry(addition({ state: poolAt(aboveEdge, liquidity) }));
+      expect(plan.swap!.give).toEqual(sold);
+      expect(plan.enter.into).toEqual(INTO);
+    });
+
+    it('refuses an estimate exactly on the multiple above, and plans one a unit below it', () => {
+      const upper = sqrtRatioAtTick(37560);
+      // A start price 2^88 under the multiple, about 12 ticks; at a liquidity of what the swap pays in (less the
+      // fee) times 2^8, the swap moves the sqrt price up by exactly 2^96 / 2^8 = 2^88.
+      const start = upper - (1n << 88n);
+      expect(Math.floor(tickAtSqrtRatio(start) / 60) * 60).toBe(37500);
+      const sold = planEntry(addition({ state: poolAt(start, 120_000_000_000n), give: HBAR_IN })).swap!.give;
+      expect(sold.token).toBe(HBAR);
+      const liquidity = ((sold.amount * 997_000n) / 1_000_000n) << 8n;
+      expect(priceAfter(start, liquidity, 1, sold.amount)).toBe(upper);
+      expect(refused(() => planEntry(addition({ state: poolAt(start, liquidity), give: HBAR_IN })))).toBe('swap-crosses-tick');
+
+      expect(priceAfter(start - 1n, liquidity, 1, sold.amount)).toBe(upper - 1n);
+      const plan = planEntry(addition({ state: poolAt(start - 1n, liquidity), give: HBAR_IN }));
+      expect(plan.swap!.give).toEqual(sold);
+      expect(plan.enter.into).toEqual(INTO);
+    });
+
+    it("takes the stretch from the pool's own tick: a price that came down onto a multiple is in the stretch below it", () => {
+      // A swap that ends exactly on 37500 going down leaves the pool at that price with tick 37499, and the
+      // liquidity it reports is that of the ticks below 37500.
+      const state = poolState(37499, { sqrtPriceX96: sqrtRatioAtTick(37500) });
+      // Selling HBAR raises the price at once past 37500: refused, however deep the pool.
+      expect(refused(() => planEntry(addition({ state, give: HBAR_IN })))).toBe('swap-crosses-tick');
+      // Selling USDC lowers it into the ticks the liquidity read is for: planned.
+      expect(planEntry(addition({ state })).enter).toMatchObject({ range: OWN, into: INTO });
+    });
+
+    it('rounds a negative tick down to its multiple: at tick -35 the liquidity read holds between -60 and 0', () => {
+      // A price below 1, as a pair of dollar tokens can have; no dollar prices, so the pool price alone is used.
+      const state: VenueState = { ...poolState(-35), priceUsd: {} };
+      const around = { range: { tickLower: -600, tickUpper: 600 }, into: INTO };
+      // Selling USDC lowers the price from -35, further from 0 and well short of -60: planned.
+      const plan = planEntry(entry({ state, ...around }));
+      expect(plan.swap!.give.token).toBe(USDC);
+      expect(plan.enter).toMatchObject(around);
+    });
+
+    it('still plans the same swap for a new position, which names no position to add to', () => {
+      // The pool of the first case above: thin enough that this swap, as an addition, would end near 37400.
+      const sold = soldUsdc();
+      const thin = poolState(tick, { liquidity: liquidityMoving(sold.amount, 0, tick, 37400) });
+      // The same range and money without `into`: planned, and planned exactly as in a deep pool.
+      const fresh = planEntry(entry({ state: thin, range: OWN }));
+      expect(fresh).toEqual(planEntry(entry({ state: poolState(tick), range: OWN })));
+      expect(fresh.swap!.give).toEqual(sold);
+      expect('into' in fresh.enter).toBe(false);
+      // And with the range the planner picks around the price.
+      expect(planEntry(entry({ state: thin }))).toEqual(planEntry(entry({ state: poolState(tick) })));
+    });
   });
 
   it('keeps the fee reserve when HBAR is offered, trimming the offer rather than the reserve', () => {
