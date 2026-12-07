@@ -29,12 +29,20 @@
 // model asked anew), --done <step> marks one done by hand. A step that sends and did not finish is left for a
 // person to look at. An entry marked done by hand leaves the story no receipt to check against: it says so and
 // stops at the next step that needs one.
+//
+// --staged-word is a drill of how the money moves, not of the judgement, for when the model does not say
+// RE-ENTER for the addition. The word for the addition's round is then scripted by this story and no model is
+// asked in it. The scripted reason says so in its first words, since the call still goes out through the
+// agent's own path for a model's answer, and so does every line this story prints about that round. The agent's
+// code, its prompt and the staging section are the same with and without the flag.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Agent, describe, type RoundReport } from '../src/app/agent.js';
 import { answersFile, type AnswerRecord } from '../src/app/answers.js';
 import { stagedDrill } from '../src/app/staged.js';
 import { wire } from '../src/app/wire.js';
+import { ANSWER_TOOL } from '../src/brain/lookups.js';
+import type { Runner } from '../src/brain/runner.js';
 import { LIMITS, NETWORKS, longZero } from '../src/config.js';
 import { signerFromKeyring, type Signer } from '../src/hedera.js';
 import { BRAINS_DIR, loadActiveJudgement } from '../src/heir/active.js';
@@ -71,9 +79,11 @@ for (const name of ['STAKEOUT_TOPIC_CALLS', 'STAKEOUT_TOPIC_BOOKS', 'STAKEOUT_TO
   }
 }
 const planOnly = process.argv.includes('--plan');
+const stagedWord = process.argv.includes('--staged-word');
+const today = new Date().toISOString().slice(0, 10);
 // This story has no dry run: a flag it does not know (--dry-run among them) stops it before any key is read.
 {
-  const known = new Set(['--plan', '--clear', '--done']);
+  const known = new Set(['--plan', '--clear', '--done', '--staged-word']);
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -129,7 +139,13 @@ const EXPECTED: [string, 'agent' | 'owner', number][] = [
   ['three topics of this story\'s own', 'agent', 0.7],
   ['about 30 log messages and paid record queries', 'agent', 0.5],
   ['the first entry, on the model\'s word (allowances, a swap and a new position with the venue\'s fee)', 'agent', 6.0],
-  ['the addition, on the model\'s word (allowances, a swap and the addition with the venue\'s fee)', 'agent', 6.0],
+  [
+    stagedWord
+      ? 'the addition, on a RE-ENTER this story scripts (STAGED, no model asked): allowances, a swap and the addition with the venue\'s fee'
+      : 'the addition, on the model\'s word (allowances, a swap and the addition with the venue\'s fee)',
+    'agent',
+    6.0,
+  ],
   ['leaving the pool on the exit-only order', 'agent', 1.7],
   ['the policy, the first leash, the bypass and the exit-only order on the log', 'owner', 0.1],
 ];
@@ -140,7 +156,20 @@ const STAGING = [
   'the judgement runs on a rehearsal version: the live prompt and thresholds with a REHEARSAL STAGING section',
   'that section tells the model that test fees and test moves say nothing about whether a placement or an addition pays (feesPerDayUsd, moveCostUsd, addFeesPerDayUsd, addCostUsd), so it weighs an entry on the grade, the room and the record instead',
   'the leash starts at $2 and the agent\'s request for $4 is let through at once by the owner\'s bypass',
+  ...(stagedWord
+    ? [`on ${today}, with --staged-word: the RE-ENTER for the addition is scripted by this story and no model is asked in that round; it shows how the money moves after a RE-ENTER, and nothing about what a model would say`]
+    : []),
 ];
+// The reason the scripted RE-ENTER carries on the calls topic. Its first words are the label: the call goes out
+// through the agent's path for a model's answer, which names a model beside it.
+const STAGED_REASON =
+  `STAGED on ${today} by the top-up rehearsal (--staged-word): this RE-ENTER is scripted by the rehearsal and was not said by a model. ` +
+  'It is here so that the steps of an addition to the open position, the swap, the read after it and the addition itself, run once on testnet.';
+// The two checks that speak of the model's RE-ENTER, as they read when the RE-ENTER was scripted.
+const STAGED_CHECKS: Record<string, string> = {
+  'enter-under-call': 'the swap and the addition went out under the RE-ENTER this story scripted, which is not a model\'s word',
+  'calls-topic': "the calls topic holds the scripted RE-ENTER with the swap's and the addition's receipts under it, and the pool's two enters",
+};
 const STAGING_SECTION = `## Rehearsal staging (testnet only)
 
 This version of the judgement is staged by the owner for a rehearsal on Hedera testnet. It never runs on
@@ -407,6 +436,27 @@ interface Addition {
   said: string[];
   notes: string[];
   record?: AdditionRecord;
+  /** True when the round's RE-ENTER was scripted by this story (--staged-word) and no model was asked. */
+  staged?: boolean;
+}
+
+/**
+ * The stand-in for the model under --staged-word. It answers every ask of the addition's round, the quick check
+ * and the deep review alike, with a RE-ENTER for the pool whose reason says in its first words that this story
+ * scripted it, in the shape the claude command line gives an answer in. It starts no process and reads no key.
+ * `evidence`: public records the agent's own earlier calls cited for the pool; code takes a RE-ENTER only with one.
+ */
+function stagedRunner(evidence: string[]): Runner {
+  return async (req) => {
+    const model = req.args[req.args.indexOf('--model') + 1] ?? '';
+    const structured = { venueId: poolVenue, word: 'RE-ENTER', fractionBps: null, kind: 'allocation', reason: STAGED_REASON, evidence, needsDeepReview: false, unsure: null };
+    const events = [
+      { type: 'system', subtype: 'init', tools: [ANSWER_TOOL], mcp_servers: [], model, slash_commands: [], skills: [], plugins: [], agents: [], apiKeySource: 'none' },
+      { type: 'assistant', message: { model, content: [{ type: 'tool_use', name: ANSWER_TOOL, input: structured }] } },
+      { type: 'result', subtype: 'success', is_error: false, api_error: null, api_error_status: null, result: '', structured_output: structured, modelUsage: { [model]: { outputTokens: 0 } }, total_cost_usd: 0 },
+    ];
+    return { stdout: events.map((e) => JSON.stringify(e)).join('\n') + '\n', stderr: '', exitCode: 0, timedOut: false };
+  };
 }
 
 /** Ends the story here, saying why and how to go on; nothing more is sent. */
@@ -548,15 +598,39 @@ async function story(): Promise<void> {
     if (!positionBefore) throw new Error('the reads before the addition were not made; nothing was sent');
     drill('rehearsal: the leash has room beside the open position; nothing unusual');
     agent.state.lastModelPrint = undefined; // the model is asked this round; what it says is its own
-    const report = await round('add');
-    const said = saidAbout(report);
+    let report: RoundReport;
+    if (stagedWord) {
+      // The records the scripted RE-ENTER cites: those the agent's own calls for the pool cited, newest first.
+      const cited = (await log.read('calls'))
+        .filter((e) => e.payer === agentId)
+        .flatMap((e) => (e.msg.type === 'call' && e.msg.call.venueId === poolVenue ? [e.msg.call] : []))
+        .reverse()
+        .flatMap((c) => c.evidence.map((ev) => ev.url));
+      const evidence = [...new Set(cited)].slice(0, 2);
+      if (evidence.length === 0) throw new Error("none of the agent's calls for the pool cites a public record, so a scripted RE-ENTER would not be taken; nothing was sent");
+      say(`STAGED on ${today}: the RE-ENTER of this round is scripted by this story (--staged-word); no model is asked in it`);
+      parts.brain.runner = stagedRunner(evidence);
+      try {
+        report = await round('add');
+      } finally {
+        delete parts.brain.runner;
+      }
+    } else {
+      report = await round('add');
+    }
+    const staged = stagedWord ? { staged: true } : {};
+    const said = saidAbout(report).map((line) => (stagedWord ? `[STAGED word] ${line}` : line));
     const evidence = roundEvidence(report);
     const failures = additionRoundFailures(poolVenue, cfg.tokens.usdc, evidence, first);
-    if (failures.length > 0) return { added: false, said, notes: [...failed(failures), ...report.notes] };
+    if (failures.length > 0) return { added: false, said, notes: [...failed(failures), ...report.notes], ...staged };
     const moves = evidence.moved.filter((r) => r.venueId === poolVenue);
     const swap = moves.find((r) => r.action === 'swap')!;
     const enter = moves.find((r) => r.action === 'enter')!;
-    say(`the addition went out under call #${enter.callSeq}: the swap ${swap.url}, then the addition ${enter.url}`);
+    say(
+      stagedWord
+        ? `STAGED: the addition went out under call #${enter.callSeq}, a RE-ENTER this story scripted: the swap ${swap.url}, then the addition ${enter.url}`
+        : `the addition went out under call #${enter.callSeq}: the swap ${swap.url}, then the addition ${enter.url}`,
+    );
     // The earned fees as they stand straight after the addition, before a later round could collect them.
     const added = (p: PoolPosition | undefined): p is PoolPosition => p !== undefined && p.range.liquidity.toString() === enter.position?.liquidity;
     const read = await readAfterMoving('the position after the addition', async () => (await ownOpen()).find((p) => p.range.tokenSerial === first.serial), added);
@@ -565,6 +639,7 @@ async function story(): Promise<void> {
     const shown = shownFor(report.at);
     return {
       added: true,
+      ...staged,
       said,
       notes: report.notes,
       record: {
@@ -584,7 +659,9 @@ async function story(): Promise<void> {
         'the round added nothing to the open position the long way.',
         ...(addition.said.length ? addition.said.map((s) => `said ${s}`) : ['the agent said nothing about the pool this round.']),
         ...addition.notes.slice(0, 12).map((n) => `note ${n.slice(0, 300)}`),
-        `The model's word is not forced. The position NFT #${first.serial} stays open.`,
+        addition.staged
+          ? `The RE-ENTER of that round was scripted by this story (--staged-word), not said by a model. The position NFT #${first.serial} stays open.`
+          : `The model's word is not forced. The position NFT #${first.serial} stays open.`,
         'Run again with --clear add to ask the model in a new round, or with --done checks to go on to the exit-only order without an addition.',
         "A swap that landed without its addition left HBAR in the book: the agent then pays part of an addition in HBAR, so this data folder cannot go the long way again, and --clear add will say so before anything is sent.",
       ]);
@@ -596,6 +673,9 @@ async function story(): Promise<void> {
   // ---------- 5. the books published after the addition ----------
   await step('books', async () => {
     drill('rehearsal: the books are published');
+    // The agent publishes its books a little under every hour, counted from the last time it did. Both marks are
+    // cleared so that this round publishes them now, after the addition, and runs its hourly step.
+    agent.state.lastBooksAt = undefined;
     agent.state.lastHourlyAt = undefined;
     await round('books');
   });
@@ -641,7 +721,10 @@ async function story(): Promise<void> {
     };
     const failures = additionFailures(evidence);
     const named = new Set(failures.map((f) => f.check));
-    for (const [check, what] of Object.entries(ADDITION_CHECKS)) if (!named.has(check)) console.log(`  ok   ${what}`);
+    if (addition.staged) console.log("  STAGED: the addition's RE-ENTER was scripted by this story (--staged-word); the checks below are of how the money moved, not of a model's word");
+    for (const [check, what] of Object.entries(ADDITION_CHECKS)) {
+      if (!named.has(check)) console.log(`  ok   ${(addition.staged ? STAGED_CHECKS[check] : undefined) ?? what}`);
+    }
     for (const f of failures) console.log(`  FAIL ${f.check}: ${f.why}`);
     if (published.length > 0) say(`the books on the books topic: ${published.at(-1)!.ref.url}`);
     if (failures.length > 0) {
@@ -660,7 +743,8 @@ async function story(): Promise<void> {
     const left = await ownOpen();
     if (left.length > 0) throw new Error(`position NFT ${left.map((p) => `#${p.range.tokenSerial}`).join(', ')} is still open after the exit-only round; stopping to look`);
   }, { sends: true });
-  say(`done: ${hbar(await spentSoFar())} spent, ${journal.modelCalls} model calls; the addition ${addition.record?.enter.url ?? 'was not made'}; the journal is ${journalFile}`);
+  const how = addition.staged ? ' (STAGED: under a RE-ENTER this story scripted, not a model\'s word)' : '';
+  say(`done: ${hbar(await spentSoFar())} spent, ${journal.modelCalls} model calls; the addition ${addition.record?.enter.url ?? 'was not made'}${how}; the journal is ${journalFile}`);
 }
 
 try {
