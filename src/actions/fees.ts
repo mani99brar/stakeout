@@ -22,7 +22,10 @@ export const FEE_USD = {
   allowance: usd(1.02), // setting or taking back a token allowance
   newPosition: usd(1.02), // the venue's own charge, sent with the call: the same for a new pool position and for an addition to one
   mint: usd(1.24), // the mint call itself: a pool entry is about 6.0 HBAR all in with its swap, allowances and the charge above
-  increase: usd(1.24), // the call that adds to an open pool position: not measured yet, so the mint's figure until it is
+  // The call that adds to an open pool position. On testnet it was charged 0.67 HBAR (396,227 gas, December
+  // 2026), about half of a mint there. It is kept at the mint's figure: on mainnet a mint used about twice the
+  // gas it used on testnet, and no addition has been measured there.
+  increase: usd(1.24),
   poolLeave: usd(1.7),
   collect: usd(1.5),
   swapPayingHbar: usd(0.4), // HBAR in, a token out: a token buy

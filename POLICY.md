@@ -66,9 +66,11 @@ shown. **(draft)**
 Where the agent already holds a pool position in its range, a RE-ENTER adds the room the leash leaves to that
 same position, in its range. It never opens a second position, and no rule adds money by itself. **(ruling)**
 An addition goes only into the position the agent opened itself and still holds, and adds up to that room:
-what the agent holds and the HBAR kept for fees can make it less. It counts as an entry toward the two a day.
-The wait after money left for a reason other than price runs after part of the money left too, not only after
-all of it. The venue charges for an addition as it does for a new position. **(draft)**
+what the agent holds, the HBAR kept for fees and the room the model was shown when it was asked can make it
+less. It counts as an entry toward the two a day. The wait after money left for a reason other than price
+runs after part of the money left too, not only after all of it, and also where an exit was sent or tried and
+the agent's record does not show that nothing left. The venue charges for an addition as it does for a new
+position. **(draft)**
 A quick check's RE-ENTER moves no money by itself: the deep review is always asked, money goes in only where
 it says RE-ENTER, and when it gives no word nothing goes in. **(draft)**
 

@@ -130,9 +130,19 @@ These rules hold wherever two parts meet. Each part is tested against them.
    the swaps inside that venue's own pool needed for the entry's ratio, or for a held token, buying it
    through its trading pool. Where the agent's own pool position there is open and in its range, not within
    the allowed price move of its edge, the entry adds to that same position, in its range, with the swaps
-   inside the pool its ratio needs, and a second position is never opened. Entries go ahead only when the
-   model gave a usable word for every venue it was shown. A held token earns no fees: the model may buy it on
-   its own judgement, and code sizes it under the leash's caps. Nothing else moves money.
+   inside the pool its ratio needs, and a second position is never opened. Code refuses such an addition, and
+   sends nothing, when the swap that balances it would move the pool's price to or past a tick where the
+   pool's liquidity can change, since the price it would leave cannot then be worked out. The model is shown
+   this or any other refusal of the addition's plan by the planner on the round's read as the entry's block,
+   and a RE-ENTER for it is not said. Before the swap that balances an addition is sent, code works out what
+   the addition would place after it: at the price the swap is estimated to leave, with only the HBAR held
+   above the fee reserve going in, and within the rooms left with the position valued at that price. Under
+   the smallest move, nothing is sent. That weighing against the smallest move is not foreseen for the model:
+   it is made when the addition is carried out, after its RE-ENTER is said, and nothing is sent then either.
+   An addition never places more than the room the model was shown for the venue, even where the leash
+   leaves more when the money moves; the rest waits in the agent's own account. Entries go ahead only when
+   the model gave a usable word for every venue it was shown. A held token earns no fees: the model may buy
+   it on its own judgement, and code sizes it under the leash's caps. Nothing else moves money.
 5. **A slow log.** Every call is published with a deadline. When an exit's call misses it, the exit goes
    ahead and the agent reports the late call. When any other call misses it, nothing moves and the round is
    tried again. A slow log alone never causes an exit. An exit whose late call and report are both on the
@@ -174,7 +184,15 @@ These rules hold wherever two parts meet. Each part is tested against them.
     same transaction, once, marked as taken from the chain with no receipt and with the transaction id.
     Nothing is booked for a transaction it did not send, from a balance difference alone, or when the record
     cannot be read or the transaction failed: then the book may read low and the loss stop may fire. The
-    booking changes neither the hold, nor its incident, nor what `resolved` does.
+    booking changes neither the hold, nor its incident, nor what `resolved` does. A PARTIAL that is not a
+    security one starts the wait after money left once its partial exit was sent, unless it is proven that
+    nothing moved (the venue refused it before sending, or the network at its precheck): the record of sent
+    actions keeps that exit on disk, so this holds with no receipt, booked from the chain or not, before or
+    after `resolved`, and after a restart. It holds too for an exit that timed out and never landed, for one
+    whose transaction failed on the chain, and for one that failed on a read before anything was sent: the
+    wait then runs although nothing left, which errs on the side of not going back in, and its reason says
+    that an exit was sent or tried and that the record does not show nothing left. Of the exits with no
+    receipt, the tier gate keeps only one booked from the chain.
 12. **The policy on the log.** The rule is at the top of [POLICY.md](POLICY.md): it holds while the owner's
     sha256 of `POLICY.md` on the governance topic is missing or differs from the agent's file. A model
     RE-ENTER is then not said, no market is opened, no leash request is made and an heir's trial does not move

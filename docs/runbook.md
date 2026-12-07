@@ -280,6 +280,11 @@ What it costs to run:
   position, the position, and the pool's own charge for a new position (about 1 HBAR). An exit: about 1.7
   HBAR (about $0.08). Collecting fees: about 1.5 HBAR. Buying a held token with HBAR: about 0.4 HBAR;
   selling it: about 2.7 HBAR with its allowance.
+- Adding to an open pool position: about 2.7 HBAR (about $0.13) where no swap is needed, measured once on
+  testnet: an allowance (about 1 HBAR), the call (about 0.7 HBAR) and the pool's own charge, the same as
+  for a new position (about 1 HBAR). A swap before it costs what a swap costs. No addition has been made
+  on mainnet, where the call for a new position used about twice the gas it used on testnet, so the call
+  may cost more there.
 - A market: about 0.3 HBAR to open and settle, plus the reward the agent puts in, which is never more
   than 0.4% of the total of the leash in force, rounded down to the cent ($2 under a $500 leash), and
   never more than `STAKEOUT_MAX_REWARD_USD` when that is set (0 there opens no market).
@@ -437,10 +442,12 @@ the idle money, the fees to expect and what a move costs, and answers each venue
 reasons. RE-ENTER is how money goes in, the first entry too. Code refuses an entry under the smallest
 move, more than two entries into one venue within a day, not counting its first ever (an addition to an
 open pool position is an entry), an entry inside the wait after money left for a reason other than price
-(all of it or part, by a LEAVE or a PARTIAL), and an addition to a pool position that is out of its range
-or within the allowed price move (0.5%) of its edge. Where the agent's own pool position is open and in
-its range, a RE-ENTER adds the room the leash leaves to that same position, in its range; it never opens a
-second position. With no answer from the model, nothing is entered; the plain rules can only take money
+(all of it or part, by a LEAVE or a PARTIAL; the wait also runs where a PARTIAL's exit was sent or tried
+and the agent's record does not show that nothing left), and an addition to a pool position that is out of
+its range or within the allowed price move (0.5%) of its edge. Where the agent's own pool position is open
+and in its range, a RE-ENTER adds the room the leash leaves to that same position, in its range, and never
+more than the room the model was shown when it was asked; it never opens a second position. With no answer
+from the model, nothing is entered; the plain rules can only take money
 out. With nothing placed and nothing allowed in (a policy fingerprint that is missing or differs, or a
 send in doubt), the model is not asked.
 
@@ -509,6 +516,10 @@ Claude plan nothing is billed per call.
   within the allowed price move of its edge, and to move the range the model leaves first and enters
   again. When the price gets that close to an edge or past it, or the position changes, between the swap
   and the addition, the addition is not sent and the swapped tokens wait in the account as idle money.
+  Before the swap, code works out what the addition would place after it and sends nothing when that is
+  under the smallest move; a price moved by others, a change in the venue's fee or a leash changed while
+  the swap lands can still leave a swap with no addition. After a PARTIAL whose exit failed or whose
+  outcome is not known, the wait before the next entry runs although nothing may have left.
 - A late-call report whose publish fails is not retried, and a late exit's call that never landed is not
   published again; such an exit counts against a promise after an hour.
 - Loss stops above the lowest tier compound with no step from you: each stop drops one tier, and once its
